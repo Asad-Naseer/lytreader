@@ -29,6 +29,8 @@ export interface SyncHighlight {
   text: string;
   chapter?: string;
   percentage?: number;
+  note?: string;
+  noteUpdatedAt?: number;
   createdAt: number;
   deletedAt?: number;
 }
@@ -85,6 +87,8 @@ interface StoredHighlightItem {
   text: string;
   chapter?: string;
   percentage?: number;
+  note?: string;
+  noteUpdatedAt?: number;
   createdAt?: number;
 }
 
@@ -480,6 +484,10 @@ const normalizeStoredHighlights = (
       text: h.text,
       ...(h.chapter !== undefined ? { chapter: h.chapter } : {}),
       ...(h.percentage !== undefined ? { percentage: h.percentage } : {}),
+      ...(h.note !== undefined && h.note !== "" ? { note: h.note } : {}),
+      ...(h.noteUpdatedAt !== undefined
+        ? { noteUpdatedAt: h.noteUpdatedAt }
+        : {}),
       createdAt: h.createdAt ?? 0,
     }))
     .sort((a, b) => a.cfi.localeCompare(b.cfi));
@@ -564,6 +572,10 @@ const buildLocalCloudData = async (): Promise<{
         text: hl.text,
         ...(hl.chapter !== undefined ? { chapter: hl.chapter } : {}),
         ...(hl.percentage !== undefined ? { percentage: hl.percentage } : {}),
+        ...(hl.note !== undefined && hl.note !== "" ? { note: hl.note } : {}),
+        ...(hl.noteUpdatedAt !== undefined
+          ? { noteUpdatedAt: hl.noteUpdatedAt }
+          : {}),
         createdAt: hl.createdAt ?? 0,
       });
     }
@@ -571,7 +583,10 @@ const buildLocalCloudData = async (): Promise<{
     const deletedMap = meta.deletedHighlights[id] ?? {};
     for (const [cfi, hlDeletedAt] of Object.entries(deletedMap)) {
       const existing = hlMap.get(cfi);
-      if (!existing || hlDeletedAt >= existing.createdAt) {
+      const existingActivity = existing
+        ? Math.max(existing.createdAt, existing.noteUpdatedAt ?? 0)
+        : -1;
+      if (!existing || hlDeletedAt >= existingActivity) {
         hlMap.set(cfi, {
           cfi,
           text: "",
@@ -811,11 +826,16 @@ const mergeCloudData = (
       }
 
       const createdAt = Math.max(l.createdAt ?? 0, r.createdAt ?? 0);
+      const maxNoteUpdatedAt = Math.max(
+        l.noteUpdatedAt ?? 0,
+        r.noteUpdatedAt ?? 0,
+      );
+      const latestActivity = Math.max(createdAt, maxNoteUpdatedAt);
       const lDel = l.deletedAt ?? -1;
       const rDel = r.deletedAt ?? -1;
       const maxDel = Math.max(lDel, rDel);
 
-      if (maxDel >= 0 && maxDel >= createdAt) {
+      if (maxDel >= 0 && maxDel >= latestActivity) {
         mergedHighlights.push({
           cfi,
           text: "",
@@ -828,11 +848,25 @@ const mergeCloudData = (
         const text = primary.text || fallback.text;
         const chapter = primary.chapter ?? fallback.chapter;
         const percentage = primary.percentage ?? fallback.percentage;
+
+        const lNoteTs = l.noteUpdatedAt ?? (l.note ? (l.createdAt ?? 0) : -1);
+        const rNoteTs = r.noteUpdatedAt ?? (r.note ? (r.createdAt ?? 0) : -1);
+        let note: string | undefined;
+        if (lNoteTs > rNoteTs) {
+          note = l.note;
+        } else if (rNoteTs > lNoteTs) {
+          note = r.note;
+        } else {
+          note = l.note || r.note;
+        }
+
         mergedHighlights.push({
           cfi,
           text,
           ...(chapter !== undefined ? { chapter } : {}),
           ...(percentage !== undefined ? { percentage } : {}),
+          ...(note !== undefined && note !== "" ? { note } : {}),
+          ...(maxNoteUpdatedAt > 0 ? { noteUpdatedAt: maxNoteUpdatedAt } : {}),
           createdAt,
         });
       }
@@ -1072,16 +1106,32 @@ const applyMergedStateLocally = (
         const mergedIsDeleted =
           mergedHl !== undefined &&
           mergedHl.deletedAt !== undefined &&
-          mergedHl.deletedAt >= mergedHl.createdAt;
+          mergedHl.deletedAt >=
+            Math.max(mergedHl.createdAt, mergedHl.noteUpdatedAt ?? 0);
         const mergedCreatedAt =
           mergedHl && !mergedIsDeleted ? mergedHl.createdAt : -1;
         const freshCreatedAt = freshHl ? (freshHl.createdAt ?? 0) : -1;
         const maxCreatedAt = Math.max(mergedCreatedAt, freshCreatedAt);
 
+        const mergedNoteTs =
+          mergedHl && !mergedIsDeleted
+            ? (mergedHl.noteUpdatedAt ??
+                (mergedHl.note ? mergedHl.createdAt : -1))
+            : -1;
+        const freshNoteTs = freshHl
+          ? (freshHl.noteUpdatedAt ??
+              (freshHl.note ? (freshHl.createdAt ?? 0) : -1))
+          : -1;
+        const maxHighlightActivity = Math.max(
+          maxCreatedAt,
+          mergedNoteTs,
+          freshNoteTs,
+        );
+
         const mergedDelAt = mergedIsDeleted ? mergedHl!.deletedAt! : -1;
         const maxDelAt = Math.max(mergedDelAt, freshDel ?? -1);
 
-        if (maxDelAt >= 0 && maxDelAt >= maxCreatedAt) {
+        if (maxDelAt >= 0 && maxDelAt >= maxHighlightActivity) {
           deletedMap[cfi] = maxDelAt;
         } else if (maxCreatedAt >= 0) {
           const useFresh = Boolean(freshHl && freshCreatedAt > mergedCreatedAt);
@@ -1094,11 +1144,29 @@ const applyMergedStateLocally = (
           const percentage = useFresh
             ? (freshHl!.percentage ?? mergedHl?.percentage)
             : (mergedHl?.percentage ?? freshHl?.percentage);
+
+          let note: string | undefined;
+          if (freshNoteTs > mergedNoteTs) {
+            note = freshHl?.note;
+          } else if (mergedNoteTs > freshNoteTs) {
+            note = mergedHl?.note;
+          } else {
+            note = freshHl?.note || mergedHl?.note;
+          }
+          const maxNoteUpdatedAt = Math.max(
+            mergedHl?.noteUpdatedAt ?? 0,
+            freshHl?.noteUpdatedAt ?? 0,
+          );
+
           activeHighlights.push({
             cfi,
             text,
             ...(chapter !== undefined ? { chapter } : {}),
             ...(percentage !== undefined ? { percentage } : {}),
+            ...(note !== undefined && note !== "" ? { note } : {}),
+            ...(maxNoteUpdatedAt > 0
+              ? { noteUpdatedAt: maxNoteUpdatedAt }
+              : {}),
             createdAt: maxCreatedAt,
           });
         }

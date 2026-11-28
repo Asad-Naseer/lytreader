@@ -295,13 +295,53 @@ function App() {
     document.body.style.backgroundColor = bg;
   }, [shelfTheme, activeBook]);
 
-  const handleToggleShelfTheme = () => {
+  const handleToggleShelfTheme = useCallback(() => {
     setShelfTheme((prev) => {
       const next: ShelfTheme = prev === "dark" ? "light" : "dark";
       void localforage.setItem(SHELF_THEME_KEY, next);
       return next;
     });
-  };
+  }, []);
+
+  // Shelf-only keyboard shortcuts (Dropbox sync with `s`, theme toggle with `Shift+T` or CapsLock+`t`)
+  useEffect(() => {
+    if (activeBook) return;
+
+    const handleShelfKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      const isToggleThemeKey =
+        e.key === "T" ||
+        (e.key.toLowerCase() === "t" &&
+          (e.shiftKey || e.getModifierState?.("CapsLock")));
+      if (isToggleThemeKey) {
+        e.preventDefault();
+        handleToggleShelfTheme();
+        return;
+      }
+
+      if (!e.shiftKey && e.key.toLowerCase() === "s") {
+        if (isLoggedInDropbox) {
+          e.preventDefault();
+          void runSync();
+        }
+      }
+    };
+
+    window.addEventListener("keydown", handleShelfKeyDown);
+    return () => window.removeEventListener("keydown", handleShelfKeyDown);
+  }, [activeBook, isLoggedInDropbox, handleToggleShelfTheme, runSync]);
 
   const handleOpenBook = (book: Book) => {
     activeBookRef.current = book;
