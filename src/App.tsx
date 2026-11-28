@@ -26,6 +26,15 @@ export type Book = {
 
 export type ShelfTheme = "dark" | "light";
 
+export interface ReaderSyncUpdate {
+  id: number;
+  bookId: string;
+  progressCfi?: string;
+  highlightsUpdated?: boolean;
+  fontSize?: number;
+  theme?: "dark" | "light";
+}
+
 interface SyncToastState {
   status: "syncing" | "success" | "error";
   message: string;
@@ -36,6 +45,8 @@ const SHELF_THEME_KEY = "shelf-theme";
 function App() {
   const [books, setBooks] = useState<Book[]>([]);
   const [activeBook, setActiveBook] = useState<Book | null>(null);
+  const [readerSyncUpdate, setReaderSyncUpdate] =
+    useState<ReaderSyncUpdate | null>(null);
   const [pinnedIds, setPinnedIds] = useState<Set<string>>(new Set());
   const [bookStats, setBookStats] = useState<Record<string, BookDailyStat[]>>(
     {},
@@ -50,10 +61,16 @@ function App() {
   const syncInFlightRef = useRef<boolean>(false);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pinnedIdsRef = useRef<Set<string>>(pinnedIds);
+  const activeBookRef = useRef<Book | null>(activeBook);
+  const readerSyncIdRef = useRef<number>(0);
 
   useEffect(() => {
     pinnedIdsRef.current = pinnedIds;
   }, [pinnedIds]);
+
+  useEffect(() => {
+    activeBookRef.current = activeBook;
+  }, [activeBook]);
 
   const showToast = useCallback(
     (toast: SyncToastState, autoDismissMs?: number) => {
@@ -113,6 +130,59 @@ function App() {
         );
         return sortBooksList([...remaining, ...additions], timestamps, pinned);
       });
+
+      const currentActive = activeBookRef.current;
+      if (currentActive && deletedSet.has(currentActive.id)) {
+        activeBookRef.current = null;
+        setActiveBook(null);
+        setReaderSyncUpdate(null);
+        showToast(
+          {
+            status: "success",
+            message: `"${currentActive.name}" was removed by Dropbox sync`,
+          },
+          5000,
+        );
+        return;
+      }
+
+      if (currentActive) {
+        const bookUpdate = result.appliedChanges.bookUpdates[currentActive.id];
+        const hasFontSizeUpdate =
+          result.appliedChanges.fontSize !== undefined;
+        const hasThemeUpdate = result.appliedChanges.theme !== undefined;
+        const hasProgressUpdate = bookUpdate?.progressCfi !== undefined;
+        const hasHighlightsUpdate = Boolean(bookUpdate?.highlightsUpdated);
+
+        if (
+          hasProgressUpdate ||
+          hasHighlightsUpdate ||
+          hasFontSizeUpdate ||
+          hasThemeUpdate
+        ) {
+          setReaderSyncUpdate({
+            id: ++readerSyncIdRef.current,
+            bookId: currentActive.id,
+            ...(hasProgressUpdate
+              ? { progressCfi: bookUpdate.progressCfi }
+              : {}),
+            ...(hasHighlightsUpdate ? { highlightsUpdated: true } : {}),
+            ...(hasFontSizeUpdate
+              ? { fontSize: result.appliedChanges.fontSize }
+              : {}),
+            ...(hasThemeUpdate
+              ? { theme: result.appliedChanges.theme }
+              : {}),
+          });
+        }
+
+        if (toastTimerRef.current) {
+          clearTimeout(toastTimerRef.current);
+          toastTimerRef.current = null;
+        }
+        setSyncToast(null);
+        return;
+      }
 
       const parts: string[] = [];
       if (result.uploadedBooksCount > 0) {
@@ -234,6 +304,8 @@ function App() {
   };
 
   const handleOpenBook = (book: Book) => {
+    activeBookRef.current = book;
+    setReaderSyncUpdate(null);
     setActiveBook(book);
     void touchBookLastOpenedMeta(book.id);
     setBooks((prev) => {
@@ -249,7 +321,9 @@ function App() {
   };
 
   const handleCloseBook = async () => {
+    activeBookRef.current = null;
     setActiveBook(null);
+    setReaderSyncUpdate(null);
     await loadLibraryMetadata();
     if (isLoggedInDropbox) {
       void runSync();
@@ -430,7 +504,11 @@ function App() {
           )}
         </div>
       ) : (
-        <Reader onClose={handleCloseBook} bookData={activeBook} />
+        <Reader
+          onClose={handleCloseBook}
+          bookData={activeBook}
+          syncUpdate={readerSyncUpdate}
+        />
       )}
     </>
   );

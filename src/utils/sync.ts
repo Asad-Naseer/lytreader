@@ -88,17 +88,41 @@ interface StoredHighlightItem {
   createdAt?: number;
 }
 
+export interface SyncBookUpdates {
+  progressCfi?: string;
+  highlightsUpdated?: boolean;
+  statsUpdated?: boolean;
+}
+
+export interface SyncAppliedChanges {
+  fontSize?: number;
+  theme?: "dark" | "light";
+  bookUpdates: Record<string, SyncBookUpdates>;
+}
+
 export interface SyncResult {
   uploadedBooksCount: number;
   downloadedBooks: Book[];
   deletedFromCloudCount: number;
   deletedBookIds: string[];
   metadataChanged: boolean;
+  appliedChanges: SyncAppliedChanges;
 }
 
 // Serialize local sync-meta and reading-stats updates so rapid scrolled `relocated` events never race
 let metaWriteQueue: Promise<void> = Promise.resolve();
 let statsWriteQueue: Promise<void> = Promise.resolve();
+
+const runSerializedForSyncApply = <T>(fn: () => Promise<T>): Promise<T> => {
+  const next = Promise.all([metaWriteQueue, statsWriteQueue]).then(() => fn());
+  const swallow = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  metaWriteQueue = swallow;
+  statsWriteQueue = swallow;
+  return next;
+};
 
 const getLocalDateKey = (date = new Date()): string => {
   const year = date.getFullYear();
@@ -446,6 +470,19 @@ const normalizeStatsList = (list: BookDailyStat[]): BookDailyStat[] =>
       updatedAt: s.updatedAt ?? 0,
     }))
     .sort((a, b) => b.date.localeCompare(a.date));
+
+const normalizeStoredHighlights = (
+  list: StoredHighlightItem[],
+): StoredHighlightItem[] =>
+  [...list]
+    .map((h) => ({
+      cfi: h.cfi,
+      text: h.text,
+      ...(h.chapter !== undefined ? { chapter: h.chapter } : {}),
+      ...(h.percentage !== undefined ? { percentage: h.percentage } : {}),
+      createdAt: h.createdAt ?? 0,
+    }))
+    .sort((a, b) => a.cfi.localeCompare(b.cfi));
 
 const buildLocalCloudData = async (): Promise<{
   localData: CloudData;
@@ -845,116 +882,288 @@ const downloadCloudData = async (
   }
 };
 
-const applyMergedStateLocally = async (
+const applyMergedStateLocally = (
   merged: CloudData,
-  localState: Awaited<ReturnType<typeof buildLocalCloudData>>,
-): Promise<string[]> => {
-  const newMeta: LocalSyncMeta = {
-    bookAddedAt: {},
-    bookLastOpenedAt: {},
-    pinnedBooks: {},
-    deletedBooks: { ...(merged.deletedBooks ?? {}) },
-    progressUpdatedAt: {},
-    deletedHighlights: {},
-    fontSizeUpdatedAt: merged.settings.fontSize?.updatedAt ?? 0,
-    themeUpdatedAt: merged.settings.theme?.updatedAt ?? 0,
-  };
+): Promise<{
+  deletedBookIds: string[];
+  appliedChanges: SyncAppliedChanges;
+}> =>
+  runSerializedForSyncApply(async () => {
+    const freshMeta = await getSyncMeta();
+    const [freshFontSize, freshTheme] = await Promise.all([
+      localforage.getItem<number>("reader-font-size"),
+      localforage.getItem<"dark" | "light">("reader-theme"),
+    ]);
 
-  if (
-    merged.settings.fontSize &&
-    merged.settings.fontSize.value !== localState.localFontSize
-  ) {
-    await localforage.setItem("reader-font-size", merged.settings.fontSize.value);
-  }
+    const newMeta: LocalSyncMeta = {
+      bookAddedAt: {},
+      bookLastOpenedAt: {},
+      pinnedBooks: {},
+      deletedBooks: {},
+      progressUpdatedAt: {},
+      deletedHighlights: {},
+      fontSizeUpdatedAt: freshMeta.fontSizeUpdatedAt,
+      themeUpdatedAt: freshMeta.themeUpdatedAt,
+    };
 
-  if (
-    merged.settings.theme &&
-    merged.settings.theme.value !== localState.localTheme
-  ) {
-    await localforage.setItem("reader-theme", merged.settings.theme.value);
-  }
+    const appliedChanges: SyncAppliedChanges = {
+      bookUpdates: {},
+    };
 
-  const deletedBookIds: string[] = [];
-  for (const bookId of Object.keys(merged.deletedBooks ?? {})) {
-    const hadBook = Boolean(localState.localBooks[bookId]);
-    const hadProgress = Boolean(localState.localProgress[bookId]);
-    const hadHighlights = Boolean(localState.localHighlights[bookId]);
-    const hadStats = Boolean(localState.localStats[bookId]);
-
-    if (hadBook || hadProgress || hadHighlights || hadStats) {
-      await Promise.all([
-        localforage.removeItem(bookId),
-        localforage.removeItem(`progress-${bookId}`),
-        localforage.removeItem(`highlights-${bookId}`),
-        localforage.removeItem(`locations-${bookId}`),
-        localforage.removeItem(`stats-${bookId}`),
-      ]);
-    }
-    if (hadBook) {
-      deletedBookIds.push(bookId);
-    }
-  }
-
-  for (const [bookId, bookState] of Object.entries(merged.books)) {
-    if (bookState.addedAt && bookState.addedAt > 0) {
-      newMeta.bookAddedAt[bookId] = bookState.addedAt;
-    }
-    if (bookState.lastOpenedAt && bookState.lastOpenedAt > 0) {
-      newMeta.bookLastOpenedAt[bookId] = bookState.lastOpenedAt;
-    }
-    if (bookState.pinned) {
-      newMeta.pinnedBooks[bookId] = {
-        pinned: bookState.pinned.value,
-        updatedAt: bookState.pinned.updatedAt,
-      };
-    }
-
-    if (bookState.progress) {
-      newMeta.progressUpdatedAt[bookId] = bookState.progress.updatedAt;
-      if (bookState.progress.cfi !== localState.localProgress[bookId]) {
-        await localforage.setItem(`progress-${bookId}`, bookState.progress.cfi);
-      }
-    }
-
-    const activeHighlights: StoredHighlightItem[] = [];
-    const deletedMap: Record<string, number> = {};
-
-    for (const h of bookState.highlights) {
-      if (h.deletedAt !== undefined && h.deletedAt >= h.createdAt) {
-        deletedMap[h.cfi] = h.deletedAt;
+    if (merged.settings.fontSize) {
+      const mergedFsTs = merged.settings.fontSize.updatedAt ?? 0;
+      if (freshMeta.fontSizeUpdatedAt > mergedFsTs) {
+        newMeta.fontSizeUpdatedAt = freshMeta.fontSizeUpdatedAt;
       } else {
-        activeHighlights.push({
-          cfi: h.cfi,
-          text: h.text,
-          ...(h.chapter !== undefined ? { chapter: h.chapter } : {}),
-          ...(h.percentage !== undefined ? { percentage: h.percentage } : {}),
-          createdAt: h.createdAt,
-        });
+        newMeta.fontSizeUpdatedAt = mergedFsTs;
+        if (merged.settings.fontSize.value !== freshFontSize) {
+          await localforage.setItem(
+            "reader-font-size",
+            merged.settings.fontSize.value,
+          );
+          appliedChanges.fontSize = merged.settings.fontSize.value;
+        }
       }
     }
 
-    if (Object.keys(deletedMap).length > 0) {
-      newMeta.deletedHighlights[bookId] = deletedMap;
-    }
-
-    const existingList = localState.localHighlights[bookId] ?? [];
-    if (!canonicalEqual(activeHighlights, existingList)) {
-      if (activeHighlights.length > 0 || localState.localHighlights[bookId]) {
-        await localforage.setItem(`highlights-${bookId}`, activeHighlights);
+    if (merged.settings.theme) {
+      const mergedThemeTs = merged.settings.theme.updatedAt ?? 0;
+      if (freshMeta.themeUpdatedAt > mergedThemeTs) {
+        newMeta.themeUpdatedAt = freshMeta.themeUpdatedAt;
+      } else {
+        newMeta.themeUpdatedAt = mergedThemeTs;
+        if (merged.settings.theme.value !== freshTheme) {
+          await localforage.setItem("reader-theme", merged.settings.theme.value);
+          appliedChanges.theme = merged.settings.theme.value;
+        }
       }
     }
 
-    const mergedStats = normalizeStatsList(bookState.dailyStats ?? []);
-    const existingStats = localState.localStats[bookId] ?? [];
-    if (!canonicalEqual(mergedStats, existingStats)) {
-      if (mergedStats.length > 0 || localState.localStats[bookId]) {
-        await localforage.setItem(`stats-${bookId}`, mergedStats);
+    const deletedBookIds: string[] = [];
+    for (const [bookId, deletedAt] of Object.entries(
+      merged.deletedBooks ?? {},
+    )) {
+      const freshAddedAt = freshMeta.bookAddedAt[bookId] ?? 0;
+      if (freshAddedAt > deletedAt) {
+        newMeta.bookAddedAt[bookId] = freshAddedAt;
+        continue;
+      }
+
+      newMeta.deletedBooks[bookId] = deletedAt;
+      const [freshBook, freshProg, freshHl, freshSt] = await Promise.all([
+        localforage.getItem<Book>(bookId),
+        localforage.getItem<string>(`progress-${bookId}`),
+        localforage.getItem<StoredHighlightItem[]>(`highlights-${bookId}`),
+        localforage.getItem<BookDailyStat[]>(`stats-${bookId}`),
+      ]);
+      const hadBook = Boolean(freshBook);
+
+      if (freshBook || freshProg || freshHl || freshSt) {
+        await Promise.all([
+          localforage.removeItem(bookId),
+          localforage.removeItem(`progress-${bookId}`),
+          localforage.removeItem(`highlights-${bookId}`),
+          localforage.removeItem(`locations-${bookId}`),
+          localforage.removeItem(`stats-${bookId}`),
+        ]);
+      }
+      if (hadBook) {
+        deletedBookIds.push(bookId);
       }
     }
+
+    for (const [bookId, bookState] of Object.entries(merged.books)) {
+      const freshDeletedBookAt = freshMeta.deletedBooks[bookId] ?? -1;
+      const maxAddedAt = Math.max(
+        bookState.addedAt ?? 0,
+        freshMeta.bookAddedAt[bookId] ?? 0,
+      );
+      if (freshDeletedBookAt >= 0 && freshDeletedBookAt >= maxAddedAt) {
+        newMeta.deletedBooks[bookId] = freshDeletedBookAt;
+        continue;
+      }
+
+      if (maxAddedAt > 0) {
+        newMeta.bookAddedAt[bookId] = maxAddedAt;
+      }
+      const maxLastOpenedAt = Math.max(
+        bookState.lastOpenedAt ?? 0,
+        freshMeta.bookLastOpenedAt[bookId] ?? 0,
+      );
+      if (maxLastOpenedAt > 0) {
+        newMeta.bookLastOpenedAt[bookId] = maxLastOpenedAt;
+      }
+
+      const freshPin = freshMeta.pinnedBooks[bookId];
+      if (
+        freshPin &&
+        freshPin.updatedAt > (bookState.pinned?.updatedAt ?? -1)
+      ) {
+        newMeta.pinnedBooks[bookId] = freshPin;
+      } else if (bookState.pinned) {
+        newMeta.pinnedBooks[bookId] = {
+          pinned: bookState.pinned.value,
+          updatedAt: bookState.pinned.updatedAt,
+        };
+      }
+
+      const bookUpdates: SyncBookUpdates = {};
+
+      const freshProgress = await localforage.getItem<string>(
+        `progress-${bookId}`,
+      );
+      const freshProgressTs = freshMeta.progressUpdatedAt[bookId] ?? 0;
+      if (bookState.progress) {
+        if (
+          freshProgress &&
+          freshProgressTs > (bookState.progress.updatedAt ?? 0)
+        ) {
+          newMeta.progressUpdatedAt[bookId] = freshProgressTs;
+        } else {
+          newMeta.progressUpdatedAt[bookId] = bookState.progress.updatedAt;
+          if (bookState.progress.cfi !== freshProgress) {
+            await localforage.setItem(
+              `progress-${bookId}`,
+              bookState.progress.cfi,
+            );
+            bookUpdates.progressCfi = bookState.progress.cfi;
+          }
+        }
+      } else if (freshProgress) {
+        newMeta.progressUpdatedAt[bookId] = freshProgressTs;
+      }
+
+      const rawFreshHighlights = await localforage.getItem<StoredHighlightItem[]>(
+        `highlights-${bookId}`,
+      );
+      const freshHighlights = Array.isArray(rawFreshHighlights)
+        ? rawFreshHighlights
+        : [];
+      const freshDeletedHlMap = freshMeta.deletedHighlights[bookId] ?? {};
+
+      const hlByCfi = new Map<
+        string,
+        {
+          mergedHl?: SyncHighlight;
+          freshHl?: StoredHighlightItem;
+          freshDel?: number;
+        }
+      >();
+
+      for (const h of bookState.highlights) {
+        hlByCfi.set(h.cfi, { mergedHl: h });
+      }
+      for (const h of freshHighlights) {
+        const pair = hlByCfi.get(h.cfi) ?? {};
+        pair.freshHl = h;
+        hlByCfi.set(h.cfi, pair);
+      }
+      for (const [cfi, delAt] of Object.entries(freshDeletedHlMap)) {
+        const pair = hlByCfi.get(cfi) ?? {};
+        pair.freshDel = delAt;
+        hlByCfi.set(cfi, pair);
+      }
+
+      const activeHighlights: StoredHighlightItem[] = [];
+      const deletedMap: Record<string, number> = {};
+
+      for (const cfi of Array.from(hlByCfi.keys()).sort()) {
+        const { mergedHl, freshHl, freshDel } = hlByCfi.get(cfi)!;
+        const mergedIsDeleted =
+          mergedHl !== undefined &&
+          mergedHl.deletedAt !== undefined &&
+          mergedHl.deletedAt >= mergedHl.createdAt;
+        const mergedCreatedAt =
+          mergedHl && !mergedIsDeleted ? mergedHl.createdAt : -1;
+        const freshCreatedAt = freshHl ? (freshHl.createdAt ?? 0) : -1;
+        const maxCreatedAt = Math.max(mergedCreatedAt, freshCreatedAt);
+
+        const mergedDelAt = mergedIsDeleted ? mergedHl!.deletedAt! : -1;
+        const maxDelAt = Math.max(mergedDelAt, freshDel ?? -1);
+
+        if (maxDelAt >= 0 && maxDelAt >= maxCreatedAt) {
+          deletedMap[cfi] = maxDelAt;
+        } else if (maxCreatedAt >= 0) {
+          const useFresh = Boolean(freshHl && freshCreatedAt > mergedCreatedAt);
+          const text = useFresh
+            ? freshHl!.text
+            : mergedHl?.text || freshHl?.text || "";
+          const chapter = useFresh
+            ? (freshHl!.chapter ?? mergedHl?.chapter)
+            : (mergedHl?.chapter ?? freshHl?.chapter);
+          const percentage = useFresh
+            ? (freshHl!.percentage ?? mergedHl?.percentage)
+            : (mergedHl?.percentage ?? freshHl?.percentage);
+          activeHighlights.push({
+            cfi,
+            text,
+            ...(chapter !== undefined ? { chapter } : {}),
+            ...(percentage !== undefined ? { percentage } : {}),
+            createdAt: maxCreatedAt,
+          });
+        }
+      }
+
+      if (Object.keys(deletedMap).length > 0) {
+        newMeta.deletedHighlights[bookId] = deletedMap;
+      }
+
+      if (!canonicalEqual(activeHighlights, freshHighlights)) {
+        if (activeHighlights.length > 0 || rawFreshHighlights !== null) {
+          await localforage.setItem(`highlights-${bookId}`, activeHighlights);
+        }
+        if (
+          !canonicalEqual(
+            activeHighlights,
+            normalizeStoredHighlights(freshHighlights),
+          )
+        ) {
+          bookUpdates.highlightsUpdated = true;
+        }
+      }
+
+      const rawFreshStats = await localforage.getItem<BookDailyStat[]>(
+        `stats-${bookId}`,
+      );
+      const freshStats = Array.isArray(rawFreshStats) ? rawFreshStats : [];
+      const mergedStats = mergeDailyStats(freshStats, bookState.dailyStats ?? []);
+      if (!canonicalEqual(mergedStats, normalizeStatsList(freshStats))) {
+        if (mergedStats.length > 0 || rawFreshStats !== null) {
+          await localforage.setItem(`stats-${bookId}`, mergedStats);
+        }
+        bookUpdates.statsUpdated = true;
+      }
+
+      if (Object.keys(bookUpdates).length > 0) {
+        appliedChanges.bookUpdates[bookId] = bookUpdates;
+      }
+    }
+
+    await localforage.setItem(SYNC_META_KEY, newMeta);
+    return { deletedBookIds, appliedChanges };
+  });
+
+const mergeAppliedChanges = (
+  target: SyncAppliedChanges,
+  next: SyncAppliedChanges,
+): void => {
+  if (next.fontSize !== undefined) {
+    target.fontSize = next.fontSize;
   }
-
-  await localforage.setItem(SYNC_META_KEY, newMeta);
-  return deletedBookIds;
+  if (next.theme !== undefined) {
+    target.theme = next.theme;
+  }
+  for (const [bookId, upd] of Object.entries(next.bookUpdates)) {
+    const prev = target.bookUpdates[bookId] ?? {};
+    target.bookUpdates[bookId] = {
+      ...prev,
+      ...upd,
+      ...(prev.highlightsUpdated || upd.highlightsUpdated
+        ? { highlightsUpdated: true }
+        : {}),
+      ...(prev.statsUpdated || upd.statsUpdated ? { statsUpdated: true } : {}),
+    };
+  }
 };
 
 const syncMetadataFile = async (dbx: Dropbox): Promise<{
@@ -962,23 +1171,44 @@ const syncMetadataFile = async (dbx: Dropbox): Promise<{
   localBooks: Record<string, Book>;
   deletedBookIds: string[];
   metadataChanged: boolean;
+  appliedChanges: SyncAppliedChanges;
 }> => {
+  const combinedAppliedChanges: SyncAppliedChanges = {
+    bookUpdates: {},
+  };
+  const combinedDeletedBookIds = new Set<string>();
+
   for (let attempt = 0; attempt < 2; attempt++) {
     const localState = await buildLocalCloudData();
     const { data: remoteData, rev: remoteRev } = await downloadCloudData(dbx);
     const mergedData = mergeCloudData(localState.localData, remoteData);
 
-    const deletedBookIds = await applyMergedStateLocally(mergedData, localState);
+    const { deletedBookIds, appliedChanges } =
+      await applyMergedStateLocally(mergedData);
+
+    for (const id of deletedBookIds) {
+      combinedDeletedBookIds.add(id);
+    }
+    mergeAppliedChanges(combinedAppliedChanges, appliedChanges);
 
     const cloudNeedsUpdate =
       !remoteData || !canonicalEqual(mergedData, remoteData);
+
+    const hasAppliedLocalChanges =
+      combinedAppliedChanges.fontSize !== undefined ||
+      combinedAppliedChanges.theme !== undefined ||
+      Object.keys(combinedAppliedChanges.bookUpdates).length > 0 ||
+      combinedDeletedBookIds.size > 0;
 
     if (!cloudNeedsUpdate) {
       return {
         mergedData,
         localBooks: localState.localBooks,
-        deletedBookIds,
-        metadataChanged: !canonicalEqual(localState.localData, mergedData),
+        deletedBookIds: Array.from(combinedDeletedBookIds),
+        metadataChanged:
+          hasAppliedLocalChanges ||
+          !canonicalEqual(localState.localData, mergedData),
+        appliedChanges: combinedAppliedChanges,
       };
     }
 
@@ -998,8 +1228,9 @@ const syncMetadataFile = async (dbx: Dropbox): Promise<{
       return {
         mergedData,
         localBooks: localState.localBooks,
-        deletedBookIds,
+        deletedBookIds: Array.from(combinedDeletedBookIds),
         metadataChanged: true,
+        appliedChanges: combinedAppliedChanges,
       };
     } catch (err) {
       if (isDropboxConflictError(err) && attempt === 0) {
@@ -1154,8 +1385,13 @@ export const syncWithDropbox = async (): Promise<SyncResult> => {
   const dbx = await getDropboxClient();
 
   // 1. Merge tiny data.json first (highlights, reading positions, order, pins, stats, settings, deletions)
-  const { mergedData, localBooks, deletedBookIds, metadataChanged } =
-    await syncMetadataFile(dbx);
+  const {
+    mergedData,
+    localBooks,
+    deletedBookIds,
+    metadataChanged,
+    appliedChanges,
+  } = await syncMetadataFile(dbx);
 
   // 2. Compare /lytreader/books/ against local books
   const remoteBookEntries = await listRemoteBooks(dbx);
@@ -1229,5 +1465,6 @@ export const syncWithDropbox = async (): Promise<SyncResult> => {
     deletedFromCloudCount,
     deletedBookIds,
     metadataChanged,
+    appliedChanges,
   };
 };
