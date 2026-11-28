@@ -81,6 +81,46 @@ export default function Reader({ bookData, onClose }: readerProps) {
   const locationsPromiseRef = useRef<Promise<any> | null>(null);
   const pendingHighlight = useRef<{ cfi: string; contents: any } | null>(null);
   const lastTapViewportRef = useRef<{ x: number; y: number } | null>(null);
+  const highlightGestureRef = useRef<{
+    activeTouch: boolean;
+    startX: number;
+    startY: number;
+    startScrollTop: number;
+    startScrollLeft: number;
+    movedOrScrolled: boolean;
+    pointerStartX: number;
+    pointerStartY: number;
+    pointerMoved: boolean;
+    lastTouchEndAt: number;
+  }>({
+    activeTouch: false,
+    startX: 0,
+    startY: 0,
+    startScrollTop: 0,
+    startScrollLeft: 0,
+    movedOrScrolled: false,
+    pointerStartX: 0,
+    pointerStartY: 0,
+    pointerMoved: false,
+    lastTouchEndAt: 0,
+  });
+  const highlightClickClaimedRef = useRef<boolean>(false);
+  const lastTapDocRef = useRef<Document | null>(null);
+  const lastSelectedAtRef = useRef<number>(0);
+  const isMouseDownRef = useRef<boolean>(false);
+  const isTouchSelectingRef = useRef<boolean>(false);
+  const activeContentsRef = useRef<any>(null);
+  const pendingSelectionRef = useRef<{ cfi: string; contents: any } | null>(
+    null,
+  );
+  const committedSelectionCfiRef = useRef<string | null>(null);
+  const lastSelectionChangeAtRef = useRef<number>(0);
+  const selectionCommitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+  const selectionEmptyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
 
   const [selectionText, setSelectionText] = useState<string>("");
   const bookHighlightsKey = `highlights-${bookData.id}`;
@@ -181,6 +221,119 @@ export default function Reader({ bookData, onClose }: readerProps) {
     return null;
   };
 
+  const getScrollOffsets = (doc?: Document | null) => {
+    const epubContainer = viewerRef.current?.querySelector(".epub-container");
+    const docWin = doc?.defaultView;
+    return {
+      top:
+        (epubContainer?.scrollTop ?? 0) +
+        (docWin?.scrollY ?? doc?.documentElement?.scrollTop ?? 0),
+      left:
+        (epubContainer?.scrollLeft ?? 0) +
+        (docWin?.scrollX ?? doc?.documentElement?.scrollLeft ?? 0),
+    };
+  };
+
+  const clearSelectionCommitTimer = () => {
+    if (selectionCommitTimerRef.current) {
+      clearTimeout(selectionCommitTimerRef.current);
+      selectionCommitTimerRef.current = null;
+    }
+  };
+
+  const clearSelectionEmptyTimer = () => {
+    if (selectionEmptyTimerRef.current) {
+      clearTimeout(selectionEmptyTimerRef.current);
+      selectionEmptyTimerRef.current = null;
+    }
+  };
+
+  const openContextMenuForSelection = (
+    cfiRange: string,
+    contents: any,
+    range: Range,
+    text: string,
+  ) => {
+    lastSelectedAtRef.current = Date.now();
+    committedSelectionCfiRef.current = cfiRange;
+    const rect =
+      range?.getBoundingClientRect?.() || range?.getClientRects?.()?.[0];
+    const iframeEl =
+      contents?.window?.frameElement ||
+      viewerRef.current?.querySelector("iframe");
+
+    setDeleteMenu(null);
+    pendingHighlight.current = { cfi: cfiRange, contents };
+    setSelectionText(text);
+    setContextCardAnchor(getCardAnchorFromRect(rect, iframeEl));
+    setShowHeaderFooter(true);
+  };
+
+  const scheduleSelectionCommit = (
+    doc: Document | null | undefined,
+    contents: any,
+  ) => {
+    clearSelectionCommitTimer();
+    if (!doc || !contents) return;
+
+    const settleMs = isTouchSelectingRef.current ? 350 : 120;
+    const elapsedSinceChange = Date.now() - lastSelectionChangeAtRef.current;
+    const delay = Math.max(
+      isTouchSelectingRef.current ? 150 : 50,
+      settleMs - elapsedSinceChange,
+    );
+
+    selectionCommitTimerRef.current = setTimeout(() => {
+      selectionCommitTimerRef.current = null;
+
+      if (highlightGestureRef.current.activeTouch || isMouseDownRef.current) {
+        return;
+      }
+
+      if (!doc.defaultView) {
+        return;
+      }
+
+      const sel = doc.defaultView.getSelection();
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+        return;
+      }
+
+      const range = sel.getRangeAt(0);
+      const text = range.toString().trim();
+      if (!text) {
+        return;
+      }
+
+      const quietTime = Date.now() - lastSelectionChangeAtRef.current;
+      const requiredQuiet = isTouchSelectingRef.current ? 350 : 120;
+      if (quietTime < requiredQuiet) {
+        scheduleSelectionCommit(doc, contents);
+        return;
+      }
+
+      let cfiRange: string | null = null;
+      try {
+        const rawCfi = contents.cfiFromRange?.(range);
+        if (rawCfi) {
+          cfiRange = typeof rawCfi === "string" ? rawCfi : rawCfi.toString();
+        }
+      } catch {
+        // Fallback to pendingSelectionRef below
+      }
+
+      if (!cfiRange) {
+        cfiRange = pendingSelectionRef.current?.cfi || null;
+      }
+      if (!cfiRange) {
+        return;
+      }
+
+      pendingSelectionRef.current = null;
+      openContextMenuForSelection(cfiRange, contents, range, text);
+    }, delay);
+  };
+
   // Initialize book & rendition
   useEffect(() => {
     if (!viewerRef.current || !bookData.data) return;
@@ -194,8 +347,54 @@ export default function Reader({ bookData, onClose }: readerProps) {
     restoreIgnoreCfiRef.current = null;
     isClosingRef.current = false;
     latestRelocationIdRef.current = 0;
+    highlightGestureRef.current = {
+      activeTouch: false,
+      startX: 0,
+      startY: 0,
+      startScrollTop: 0,
+      startScrollLeft: 0,
+      movedOrScrolled: false,
+      pointerStartX: 0,
+      pointerStartY: 0,
+      pointerMoved: false,
+      lastTouchEndAt: 0,
+    };
+    highlightClickClaimedRef.current = false;
+    lastTapDocRef.current = null;
+    lastSelectedAtRef.current = 0;
+    isMouseDownRef.current = false;
+    isTouchSelectingRef.current = false;
+    activeContentsRef.current = null;
+    pendingSelectionRef.current = null;
+    committedSelectionCfiRef.current = null;
+    lastSelectionChangeAtRef.current = 0;
+    clearSelectionCommitTimer();
+    clearSelectionEmptyTimer();
 
     let isDestroyed = false;
+
+    const viewerEl = viewerRef.current;
+    const handleViewerScroll = () => {
+      if (highlightGestureRef.current.activeTouch) {
+        highlightGestureRef.current.movedOrScrolled = true;
+      }
+    };
+    viewerEl.addEventListener("scroll", handleViewerScroll, {
+      capture: true,
+      passive: true,
+    });
+
+    const handleWindowMouseUp = () => {
+      if (!isMouseDownRef.current) return;
+      isMouseDownRef.current = false;
+      const doc = lastTapDocRef.current;
+      const contents = activeContentsRef.current;
+      const sel = doc?.defaultView?.getSelection();
+      if (doc && contents && sel && !sel.isCollapsed && sel.toString().trim()) {
+        scheduleSelectionCommit(doc, contents);
+      }
+    };
+    window.addEventListener("mouseup", handleWindowMouseUp, true);
 
     const newBook = ePub(bookData.data);
     setBook(newBook);
@@ -208,6 +407,8 @@ export default function Reader({ bookData, onClose }: readerProps) {
     newRendition.hooks.content.register((contents: any) => {
       const doc = contents.document;
       const body = doc.body;
+      activeContentsRef.current = contents;
+      lastTapDocRef.current = doc;
 
       if (body) {
         body.setAttribute("tabindex", "-1");
@@ -243,11 +444,218 @@ export default function Reader({ bookData, onClose }: readerProps) {
           y: (iframeRect?.top ?? 0) + cy,
         };
       };
-      doc.addEventListener("touchstart", recordTapCoords, {
+
+      const handleTouchStart = (e: TouchEvent) => {
+        recordTapCoords(e);
+        lastTapDocRef.current = doc;
+        activeContentsRef.current = contents;
+        isMouseDownRef.current = false;
+        isTouchSelectingRef.current = true;
+        clearSelectionCommitTimer();
+        const g = highlightGestureRef.current;
+        if (e.touches.length > 1) {
+          g.movedOrScrolled = true;
+          return;
+        }
+        const t = e.touches[0];
+        if (!t) return;
+        const scroll = getScrollOffsets(doc);
+        g.activeTouch = true;
+        g.startX = t.screenX;
+        g.startY = t.screenY;
+        g.startScrollTop = scroll.top;
+        g.startScrollLeft = scroll.left;
+        g.movedOrScrolled = false;
+      };
+
+      const handleTouchMove = (e: TouchEvent) => {
+        const g = highlightGestureRef.current;
+        if (!g.activeTouch) return;
+        if (e.touches.length > 1) {
+          g.movedOrScrolled = true;
+          return;
+        }
+        const t = e.touches[0] || e.changedTouches[0];
+        if (!t) return;
+        if (
+          Number.isFinite(t.screenX) &&
+          Number.isFinite(t.screenY) &&
+          Math.hypot(t.screenX - g.startX, t.screenY - g.startY) > 10
+        ) {
+          g.movedOrScrolled = true;
+          return;
+        }
+        const scroll = getScrollOffsets(doc);
+        if (
+          Math.abs(scroll.top - g.startScrollTop) > 2 ||
+          Math.abs(scroll.left - g.startScrollLeft) > 2
+        ) {
+          g.movedOrScrolled = true;
+        }
+      };
+
+      const handleTouchEnd = (e: TouchEvent) => {
+        const g = highlightGestureRef.current;
+        const t = e.changedTouches?.[0];
+        if (
+          g.activeTouch &&
+          t &&
+          Number.isFinite(t.screenX) &&
+          Number.isFinite(t.screenY) &&
+          Math.hypot(t.screenX - g.startX, t.screenY - g.startY) > 10
+        ) {
+          g.movedOrScrolled = true;
+        }
+        const scroll = getScrollOffsets(doc);
+        if (
+          g.activeTouch &&
+          (Math.abs(scroll.top - g.startScrollTop) > 2 ||
+            Math.abs(scroll.left - g.startScrollLeft) > 2)
+        ) {
+          g.movedOrScrolled = true;
+        }
+        if (e.touches.length === 0) {
+          g.activeTouch = false;
+          g.lastTouchEndAt = Date.now();
+          const sel = doc.defaultView?.getSelection();
+          if (sel && !sel.isCollapsed && sel.toString().trim()) {
+            scheduleSelectionCommit(doc, contents);
+          }
+        }
+      };
+
+      const handleTouchCancel = () => {
+        const g = highlightGestureRef.current;
+        g.activeTouch = false;
+        g.movedOrScrolled = true;
+        g.lastTouchEndAt = Date.now();
+        isMouseDownRef.current = false;
+        clearSelectionCommitTimer();
+      };
+
+      const handleMouseDown = (e: MouseEvent) => {
+        recordTapCoords(e);
+        lastTapDocRef.current = doc;
+        activeContentsRef.current = contents;
+        const g = highlightGestureRef.current;
+        if (!g.activeTouch && Date.now() - g.lastTouchEndAt > 600) {
+          g.movedOrScrolled = false;
+          isTouchSelectingRef.current = false;
+          isMouseDownRef.current = true;
+          clearSelectionCommitTimer();
+        }
+        g.pointerStartX = e.screenX;
+        g.pointerStartY = e.screenY;
+        g.pointerMoved = false;
+      };
+
+      const handleMouseMove = (e: MouseEvent) => {
+        const g = highlightGestureRef.current;
+        if (!e.buttons) {
+          isMouseDownRef.current = false;
+          return;
+        }
+        if (
+          Math.hypot(e.screenX - g.pointerStartX, e.screenY - g.pointerStartY) >
+          6
+        ) {
+          g.pointerMoved = true;
+        }
+      };
+
+      const handleMouseUp = () => {
+        if (!isMouseDownRef.current) return;
+        isMouseDownRef.current = false;
+        const sel = doc.defaultView?.getSelection();
+        if (sel && !sel.isCollapsed && sel.toString().trim()) {
+          scheduleSelectionCommit(doc, contents);
+        }
+      };
+
+      const handleSelectionChange = () => {
+        activeContentsRef.current = contents;
+        lastTapDocRef.current = doc;
+
+        const sel = doc.defaultView?.getSelection();
+        const text = sel && !sel.isCollapsed ? sel.toString().trim() : "";
+
+        if (!text) {
+          clearSelectionCommitTimer();
+          pendingSelectionRef.current = null;
+          committedSelectionCfiRef.current = null;
+          if (pendingHighlight.current && !selectionEmptyTimerRef.current) {
+            selectionEmptyTimerRef.current = setTimeout(() => {
+              selectionEmptyTimerRef.current = null;
+              const currentSel = doc.defaultView?.getSelection();
+              const currentText =
+                currentSel && !currentSel.isCollapsed
+                  ? currentSel.toString().trim()
+                  : "";
+              if (!currentText && pendingHighlight.current) {
+                pendingHighlight.current = null;
+                setSelectionText("");
+                setContextCardAnchor(null);
+              }
+            }, 50);
+          }
+          return;
+        }
+
+        clearSelectionEmptyTimer();
+        lastSelectionChangeAtRef.current = Date.now();
+        pendingSelectionRef.current = null;
+        committedSelectionCfiRef.current = null;
+
+        setDeleteMenu(null);
+        if (pendingHighlight.current) {
+          pendingHighlight.current = null;
+        }
+        setSelectionText("");
+        setContextCardAnchor(null);
+
+        if (!highlightGestureRef.current.activeTouch && !isMouseDownRef.current) {
+          scheduleSelectionCommit(doc, contents);
+        }
+      };
+
+      const handleDocClick = () => {
+        lastTapDocRef.current = doc;
+        activeContentsRef.current = contents;
+      };
+
+      const handleDocScroll = () => {
+        if (highlightGestureRef.current.activeTouch) {
+          highlightGestureRef.current.movedOrScrolled = true;
+        }
+      };
+
+      doc.addEventListener("touchstart", handleTouchStart, {
         capture: true,
         passive: true,
       });
-      doc.addEventListener("mousedown", recordTapCoords, true);
+      doc.addEventListener("touchmove", handleTouchMove, {
+        capture: true,
+        passive: true,
+      });
+      doc.addEventListener("touchend", handleTouchEnd, {
+        capture: true,
+        passive: true,
+      });
+      doc.addEventListener("touchcancel", handleTouchCancel, {
+        capture: true,
+        passive: true,
+      });
+      doc.addEventListener("mousedown", handleMouseDown, true);
+      doc.addEventListener("mousemove", handleMouseMove, true);
+      doc.addEventListener("mouseup", handleMouseUp, true);
+      doc.addEventListener("selectionchange", handleSelectionChange, {
+        passive: true,
+      });
+      doc.addEventListener("click", handleDocClick, true);
+      doc.addEventListener("scroll", handleDocScroll, {
+        capture: true,
+        passive: true,
+      });
     });
 
     newRendition.themes.default({
@@ -541,6 +949,10 @@ export default function Reader({ bookData, onClose }: readerProps) {
 
     return () => {
       isDestroyed = true;
+      clearSelectionCommitTimer();
+      clearSelectionEmptyTimer();
+      window.removeEventListener("mouseup", handleWindowMouseUp, true);
+      viewerEl.removeEventListener("scroll", handleViewerScroll, true);
       newBook.destroy();
     };
   }, [bookData]);
@@ -581,6 +993,9 @@ export default function Reader({ bookData, onClose }: readerProps) {
   useEffect(() => {
     if (!rendition) return;
 
+    let isCancelled = false;
+    const clickTimers = new Set<ReturnType<typeof setTimeout>>();
+
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement;
       if (
@@ -599,36 +1014,48 @@ export default function Reader({ bookData, onClose }: readerProps) {
     };
 
     const handleClick = (e: any) => {
-      const iframeWindow = e.view || e.target?.ownerDocument?.defaultView;
-      if (iframeWindow?.getSelection()?.toString().trim()) {
+      if (highlightClickClaimedRef.current) {
         return;
       }
 
-      iframeWindow?.getSelection()?.removeAllRanges();
-      (iframeWindow?.document?.activeElement as HTMLElement | null)?.blur?.();
+      const timer = setTimeout(() => {
+        clickTimers.delete(timer);
+        if (isCancelled || highlightClickClaimedRef.current) {
+          return;
+        }
 
-      if (pendingHighlight.current) {
-        closeContextUI();
-        return;
-      }
+        const iframeWindow = e.view || e.target?.ownerDocument?.defaultView;
+        if (iframeWindow?.getSelection()?.toString().trim()) {
+          return;
+        }
 
-      setDeleteMenu(null);
-      setContextCardAnchor(null);
-      setShowFontMenu(false);
+        iframeWindow?.getSelection()?.removeAllRanges();
+        (iframeWindow?.document?.activeElement as HTMLElement | null)?.blur?.();
 
-      const viewerWidth = viewerRef.current
-        ? viewerRef.current.clientWidth
-        : window.innerWidth;
+        if (pendingHighlight.current) {
+          closeContextUI();
+          return;
+        }
 
-      const clickX = e.clientX % viewerWidth;
+        setDeleteMenu(null);
+        setContextCardAnchor(null);
+        setShowFontMenu(false);
 
-      if (clickX < viewerWidth * 0.01) {
-        rendition.prev();
-      } else if (clickX > viewerWidth * 0.99) {
-        rendition.next();
-      } else {
-        setShowHeaderFooter((prev) => !prev);
-      }
+        const viewerWidth = viewerRef.current
+          ? viewerRef.current.clientWidth
+          : window.innerWidth;
+
+        const clickX = e.clientX % viewerWidth;
+
+        if (clickX < viewerWidth * 0.01) {
+          rendition.prev();
+        } else if (clickX > viewerWidth * 0.99) {
+          rendition.next();
+        } else {
+          setShowHeaderFooter((prev) => !prev);
+        }
+      }, 0);
+      clickTimers.add(timer);
     };
 
     let touchStartX = 0;
@@ -656,6 +1083,9 @@ export default function Reader({ bookData, onClose }: readerProps) {
     rendition.on("touchend", handleTouchEnd);
 
     return () => {
+      isCancelled = true;
+      clickTimers.forEach((timer) => clearTimeout(timer));
+      clickTimers.clear();
       document.removeEventListener("keydown", handleKeyDown);
       rendition.off("keydown", handleKeyDown);
       rendition.off("click", handleClick);
@@ -706,6 +1136,46 @@ export default function Reader({ bookData, onClose }: readerProps) {
       cfi,
       {},
       (e: MouseEvent | TouchEvent) => {
+        if (e.type !== "click") {
+          return;
+        }
+
+        const activeDoc =
+          lastTapDocRef.current ||
+          viewerRef.current?.querySelector("iframe")?.contentDocument ||
+          null;
+        const g = highlightGestureRef.current;
+        const touchJustEnded =
+          g.activeTouch || Date.now() - g.lastTouchEndAt < 1000;
+        const scrollNow = getScrollOffsets(activeDoc);
+        const scrollChangedSinceTouch =
+          touchJustEnded &&
+          (Math.abs(scrollNow.top - g.startScrollTop) > 2 ||
+            Math.abs(scrollNow.left - g.startScrollLeft) > 2);
+
+        if (
+          (touchJustEnded && (g.movedOrScrolled || scrollChangedSinceTouch)) ||
+          g.pointerMoved ||
+          Date.now() - lastSelectedAtRef.current < 400
+        ) {
+          return;
+        }
+
+        const activeSelection =
+          activeDoc?.defaultView?.getSelection()?.toString().trim() || "";
+        if (activeSelection) {
+          return;
+        }
+
+        highlightClickClaimedRef.current = true;
+        setTimeout(() => {
+          highlightClickClaimedRef.current = false;
+          if (!pendingHighlight.current) {
+            activeDoc?.defaultView?.getSelection()?.removeAllRanges();
+            (activeDoc?.activeElement as HTMLElement | null)?.blur?.();
+          }
+        }, 0);
+
         const targetEl = e.target as Element | null;
         const iframeEl = targetEl?.ownerDocument?.defaultView?.frameElement;
         const rect = targetEl?.getBoundingClientRect?.();
@@ -747,6 +1217,8 @@ export default function Reader({ bookData, onClose }: readerProps) {
           ?.getSelection()
           ?.removeAllRanges();
         pendingHighlight.current = null;
+        activeDoc?.defaultView?.getSelection()?.removeAllRanges();
+        (activeDoc?.activeElement as HTMLElement | null)?.blur?.();
         setSelectionText("");
         setDeleteMenu({ cfi });
         setContextCardAnchor(anchor);
@@ -830,25 +1302,34 @@ export default function Reader({ bookData, onClose }: readerProps) {
   useEffect(() => {
     if (!rendition || !book) return;
     const handleSelected = (cfiRange: string, contents: any) => {
-      const range = rendition.getRange(cfiRange);
-      const text = range.toString().trim();
-      const rect =
-        range?.getBoundingClientRect?.() || range?.getClientRects?.()?.[0];
-      const iframeEl =
-        contents?.window?.frameElement ||
-        viewerRef.current?.querySelector("iframe");
+      lastSelectedAtRef.current = Date.now();
+      if (committedSelectionCfiRef.current === cfiRange) {
+        return;
+      }
+      const doc = contents?.document || lastTapDocRef.current;
+      if (doc) {
+        lastTapDocRef.current = doc;
+      }
+      if (contents) {
+        activeContentsRef.current = contents;
+      }
+      pendingSelectionRef.current = { cfi: cfiRange, contents };
 
-      setDeleteMenu(null);
-      pendingHighlight.current = { cfi: cfiRange, contents };
-      setSelectionText(text);
-      setContextCardAnchor(getCardAnchorFromRect(rect, iframeEl));
-      setShowHeaderFooter(true);
+      if (highlightGestureRef.current.activeTouch || isMouseDownRef.current) {
+        return;
+      }
+
+      if (!selectionCommitTimerRef.current) {
+        scheduleSelectionCommit(doc, contents);
+      }
     };
 
     rendition.on("selected", handleSelected);
 
     return () => {
       rendition.off("selected", handleSelected);
+      clearSelectionCommitTimer();
+      clearSelectionEmptyTimer();
     };
   }, [rendition, book]);
 
@@ -1037,6 +1518,8 @@ export default function Reader({ bookData, onClose }: readerProps) {
   };
 
   const openOverlayWithCfi = (setOverlayOpen: (open: boolean) => void) => {
+    clearSelectionCommitTimer();
+    clearSelectionEmptyTimer();
     if (restoreTimerRef.current) {
       clearTimeout(restoreTimerRef.current);
       restoreTimerRef.current = null;
@@ -1245,6 +1728,11 @@ export default function Reader({ bookData, onClose }: readerProps) {
   }, [rendition]);
 
   const closeContextUI = () => {
+    clearSelectionCommitTimer();
+    clearSelectionEmptyTimer();
+    pendingSelectionRef.current = null;
+    committedSelectionCfiRef.current = null;
+
     pendingHighlight.current?.contents?.window
       ?.getSelection()
       ?.removeAllRanges();
