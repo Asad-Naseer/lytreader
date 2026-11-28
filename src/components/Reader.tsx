@@ -60,6 +60,10 @@ export default function Reader({ bookData, onClose }: readerProps) {
   );
   const accumulatedActiveMsRef = useRef<number>(0);
   const skipNextReadingTrackRef = useRef<boolean>(false);
+  const hasUserMovedRef = useRef<boolean>(false);
+  const restoreIgnoreCfiRef = useRef<string | null>(null);
+  const isClosingRef = useRef<boolean>(false);
+  const latestRelocationIdRef = useRef<number>(0);
 
   const viewerRef = useRef<HTMLDivElement>(null);
   const readerContainerRef = useRef<HTMLDivElement>(null);
@@ -159,6 +163,24 @@ export default function Reader({ bookData, onClose }: readerProps) {
     };
   }, []);
 
+  const getPercentageForCfi = (
+    targetBook: any,
+    cfi: string | null | undefined,
+  ): number | null => {
+    if (!targetBook?.locations || !cfi) return null;
+    try {
+      if (targetBook.locations.length() > 0) {
+        const percentCfi = targetBook.locations.percentageFromCfi(cfi);
+        if (typeof percentCfi === "number" && Number.isFinite(percentCfi)) {
+          return Math.min(100, Math.max(0, Math.round(percentCfi * 100)));
+        }
+      }
+    } catch {
+      // Ignore if book/locations were destroyed
+    }
+    return null;
+  };
+
   // Initialize book & rendition
   useEffect(() => {
     if (!viewerRef.current || !bookData.data) return;
@@ -168,6 +190,12 @@ export default function Reader({ bookData, onClose }: readerProps) {
     visibleSinceRef.current =
       document.visibilityState === "visible" ? Date.now() : null;
     skipNextReadingTrackRef.current = false;
+    hasUserMovedRef.current = false;
+    restoreIgnoreCfiRef.current = null;
+    isClosingRef.current = false;
+    latestRelocationIdRef.current = 0;
+
+    let isDestroyed = false;
 
     const newBook = ePub(bookData.data);
     setBook(newBook);
@@ -238,7 +266,7 @@ export default function Reader({ bookData, onClose }: readerProps) {
     });
 
     newBook.loaded.navigation.then((nav: any) => {
-      setToc(nav.toc);
+      if (!isDestroyed) setToc(nav.toc);
     });
 
     let lastKnownCfi: string | null = null;
@@ -248,6 +276,7 @@ export default function Reader({ bookData, onClose }: readerProps) {
       const savedCfi = await localforage.getItem<string>(
         `progress-${bookData.id}`,
       );
+      if (isDestroyed) return;
       lastKnownCfi = savedCfi;
       if (savedCfi) {
         await newRendition.display(savedCfi);
@@ -256,6 +285,7 @@ export default function Reader({ bookData, onClose }: readerProps) {
       } else {
         await newRendition.display();
       }
+      if (isDestroyed) return;
       hasCompletedInitialDisplay = true;
 
       const currentLoc = newRendition.currentLocation() as any;
@@ -270,37 +300,52 @@ export default function Reader({ bookData, onClose }: readerProps) {
 
     loadSavedPositions();
 
-    newBook.ready
+    locationsPromiseRef.current = newBook.ready
       .then(async () => {
+        if (isDestroyed) return null;
         const savedLocations =
           await localforage.getItem<string>(bookLocationsKey);
+        if (isDestroyed) return null;
 
         if (savedLocations) {
           console.log("Found cached locations, loading instantly...");
           newBook.locations.load(savedLocations);
-          locationsPromiseRef.current = Promise.resolve(newBook.locations);
         } else {
           console.log(
             "No cached locations found. Generating (this might take a while)...",
           );
-          locationsPromiseRef.current = newBook.locations.generate(100);
-          await locationsPromiseRef.current;
-          await localforage.setItem(bookLocationsKey, newBook.locations.save());
-          console.log("Locations generated and cached.");
+          await newBook.locations.generate(100);
+          if (!isDestroyed) {
+            await localforage.setItem(
+              bookLocationsKey,
+              newBook.locations.save(),
+            );
+            console.log("Locations generated and cached.");
+          }
         }
 
-        return locationsPromiseRef.current;
+        return newBook.locations;
       })
-      .then((_locations: any) => {
+      .then((locations: any) => {
+        if (isDestroyed) return locations;
         const currentLocation = newRendition.currentLocation() as any;
         if (currentLocation && currentLocation.start.displayed.total) {
           setPageInfo(
             `${currentLocation.start.displayed.page} / ${currentLocation.start.displayed.total}`,
           );
         }
+        return locations;
+      })
+      .catch((err: unknown) => {
+        if (!isDestroyed) {
+          console.error("Error preparing book locations:", err);
+        }
+        return null;
       });
 
     newRendition.on("relocated", async (location: any) => {
+      if (isDestroyed) return;
+      const relocationId = ++latestRelocationIdRef.current;
       const now = Date.now();
       const newCfi: string = location.start.cfi;
 
@@ -308,8 +353,10 @@ export default function Reader({ bookData, onClose }: readerProps) {
       let wordsDelta = 0;
       let activeSecondsDelta = 0;
       let didUserReadMove = false;
+      let didUserNavigate = false;
+      const isOverlayOpen = overlayCfiRef.current !== null;
 
-      if (hasCompletedInitialDisplay) {
+      if (hasCompletedInitialDisplay && !isOverlayOpen) {
         const liveMs =
           visibleSinceRef.current !== null ? now - visibleSinceRef.current : 0;
         const elapsedSec = (accumulatedActiveMsRef.current + liveMs) / 1000;
@@ -319,11 +366,32 @@ export default function Reader({ bookData, onClose }: readerProps) {
           document.visibilityState === "visible" ? now : null;
 
         const prevAnchor = readingAnchorRef.current;
+        const isRestoringInitial =
+          restoreIgnoreCfiRef.current !== null &&
+          newCfi === restoreIgnoreCfiRef.current;
+
         if (skipNextReadingTrackRef.current || !prevAnchor) {
           skipNextReadingTrackRef.current = false;
+          if (!isRestoringInitial) {
+            if (
+              (prevAnchor && newCfi !== prevAnchor.cfi) ||
+              (lastKnownCfi && newCfi !== lastKnownCfi)
+            ) {
+              didUserNavigate = true;
+            }
+          }
+          if (isRestoringInitial) {
+            restoreIgnoreCfiRef.current = null;
+          }
           readingAnchorRef.current = { cfi: newCfi, timestamp: now };
         } else {
           didUserReadMove = newCfi !== prevAnchor.cfi;
+          if (!isRestoringInitial && didUserReadMove) {
+            didUserNavigate = true;
+          }
+          if (isRestoringInitial) {
+            restoreIgnoreCfiRef.current = null;
+          }
           try {
             const cfiHelper = (newRendition as any).epubcfi || new EpubCFI();
             const isForward = cfiHelper.compare(newCfi, prevAnchor.cfi) > 0;
@@ -363,6 +431,11 @@ export default function Reader({ bookData, onClose }: readerProps) {
           }
           readingAnchorRef.current = { cfi: newCfi, timestamp: now };
         }
+
+        if (didUserNavigate || wordsDelta > 0) {
+          restoreIgnoreCfiRef.current = null;
+          hasUserMovedRef.current = true;
+        }
       }
 
       localforage.setItem(`progress-${bookData.id}`, newCfi);
@@ -390,6 +463,7 @@ export default function Reader({ bookData, onClose }: readerProps) {
         const spineItem = newBook.spine.get(newCfi);
         if (spineItem) {
           const nav = await newBook.loaded.navigation;
+          if (isDestroyed) return;
           const bookToc = nav.toc;
 
           const searchToc = (
@@ -416,31 +490,47 @@ export default function Reader({ bookData, onClose }: readerProps) {
       } catch (error) {
         console.error("Error fetching current chapter:", error);
       }
+      if (isDestroyed) return;
       setCurrentChapter(chapter);
       setCurrentChapterHref(activeHref);
 
       // 2. Get Current Percentage
       let percent = 0;
+      let validPercent: number | null = null;
       try {
         if (locationsPromiseRef.current) {
           await locationsPromiseRef.current;
         }
-        if (newBook.locations && newBook.locations.length() > 0) {
-          const percentCfi = newBook.locations.percentageFromCfi(newCfi);
-          if (percentCfi > 0) {
-            percent = Math.round(percentCfi * 100);
+        if (!isDestroyed) {
+          validPercent = getPercentageForCfi(newBook, newCfi);
+          if (validPercent !== null) {
+            percent = validPercent;
           }
         }
       } catch (err) {
         console.error("Error waiting for locations to generate:", err);
       }
+      if (isDestroyed) return;
       setCurrentPercentage(percent);
 
-      // 3. Persist daily percentage reached & WPM when user actually reads/moves
-      if (hasCompletedInitialDisplay && (didUserReadMove || wordsDelta > 0)) {
+      // 3. Persist daily percentage & WPM when user actually reads/navigates
+      const shouldRecordPercentage =
+        !isClosingRef.current &&
+        relocationId === latestRelocationIdRef.current &&
+        validPercent !== null &&
+        !isOverlayOpen &&
+        (didUserReadMove || didUserNavigate);
+      const shouldRecordWords = wordsDelta > 0 && activeSecondsDelta > 0;
+
+      if (
+        hasCompletedInitialDisplay &&
+        (shouldRecordPercentage || shouldRecordWords)
+      ) {
         void recordBookReadingStat(bookData.id, {
-          percentage: percent,
-          ...(wordsDelta > 0 && activeSecondsDelta > 0
+          ...(shouldRecordPercentage && validPercent !== null
+            ? { percentage: validPercent }
+            : {}),
+          ...(shouldRecordWords
             ? { addedWords: wordsDelta, addedSeconds: activeSecondsDelta }
             : {}),
         });
@@ -450,6 +540,7 @@ export default function Reader({ bookData, onClose }: readerProps) {
     setRendition(newRendition);
 
     return () => {
+      isDestroyed = true;
       newBook.destroy();
     };
   }, [bookData]);
@@ -960,9 +1051,56 @@ export default function Reader({ bookData, onClose }: readerProps) {
     const cfi = overlayCfiRef.current;
     overlayCfiRef.current = null;
     overlayInputFocusedRef.current = false;
+    if (!hasUserMovedRef.current && cfi) {
+      restoreIgnoreCfiRef.current = cfi;
+    }
     setOverlayOpen(false);
     scheduleCfiRestore(cfi);
   };
+
+  const flushClosingPercentage = async () => {
+    if (!hasUserMovedRef.current || !rendition || !book) return;
+    const cfi =
+      overlayCfiRef.current ||
+      getCurrentCfi() ||
+      readingAnchorRef.current?.cfi;
+    const finalPercent = getPercentageForCfi(book, cfi);
+    if (finalPercent !== null) {
+      await recordBookReadingStat(bookData.id, { percentage: finalPercent });
+    }
+  };
+
+  const handleClose = async () => {
+    if (isClosingRef.current) return;
+    isClosingRef.current = true;
+    try {
+      await flushClosingPercentage();
+    } catch (err) {
+      console.error("Failed to record closing reading percentage:", err);
+    } finally {
+      onClose();
+    }
+  };
+
+  useEffect(() => {
+    const flushIfNeeded = () => {
+      if (isClosingRef.current || !hasUserMovedRef.current) return;
+      void flushClosingPercentage();
+    };
+
+    const handleVisibilityFlush = () => {
+      if (document.visibilityState === "hidden") {
+        flushIfNeeded();
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityFlush);
+    window.addEventListener("pagehide", flushIfNeeded);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityFlush);
+      window.removeEventListener("pagehide", flushIfNeeded);
+    };
+  }, [book, rendition, bookData.id]);
 
   const renderHighlights = () => {
     if (filteredHighlights.length === 0) {
@@ -1360,7 +1498,7 @@ export default function Reader({ bookData, onClose }: readerProps) {
             </button>
 
             <button
-              onClick={onClose}
+              onClick={handleClose}
               className={`rounded-xl px-3.5 py-2 text-xs sm:text-sm font-medium border transition-colors cursor-pointer ${
                 isLight
                   ? "bg-rose-600/12 hover:bg-rose-600/20 text-rose-700 border-rose-600/20"

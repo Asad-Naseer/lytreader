@@ -129,10 +129,6 @@ function Shelf({
   }
 
   const infoStats = infoBook ? (bookStats[infoBook.id] ?? []) : [];
-  const latestPercentage =
-    infoStats.length > 0
-      ? Math.max(...infoStats.map((s) => s.percentage))
-      : null;
 
   return (
     <>
@@ -397,8 +393,8 @@ function Shelf({
                 <h2 className="text-sm font-semibold leading-snug truncate">
                   {formatDisplayTitle(infoBook.name)}
                 </h2>
-                <div className="mt-1.5 flex flex-wrap items-center gap-2">
-                  {pinnedIds.has(infoBook.id) && (
+                {pinnedIds.has(infoBook.id) && (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-2">
                     <span
                       className={`text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full border ${
                         isLight
@@ -408,19 +404,8 @@ function Shelf({
                     >
                       Pinned
                     </span>
-                  )}
-                  {latestPercentage !== null && (
-                    <span
-                      className={`text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full border ${
-                        isLight
-                          ? "bg-blue-600/10 text-blue-700 border-blue-600/20"
-                          : "bg-blue-500/15 text-blue-300 border-blue-400/20"
-                      }`}
-                    >
-                      Peak: {latestPercentage}%
-                    </span>
-                  )}
-                </div>
+                  </div>
+                )}
               </div>
 
               <button

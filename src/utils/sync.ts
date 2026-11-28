@@ -217,6 +217,7 @@ export const recordBookReadingStat = (
 
     let entry = list.find((item) => item.date === today);
     const now = Date.now();
+    const isNewEntry = !entry;
     if (!entry) {
       entry = {
         date: today,
@@ -236,7 +237,7 @@ export const recordBookReadingStat = (
       Number.isFinite(params.percentage)
     ) {
       const clamped = Math.min(100, Math.max(0, Math.round(params.percentage)));
-      if (clamped > entry.percentage) {
+      if (isNewEntry || clamped !== entry.percentage) {
         entry.percentage = clamped;
         changed = true;
       }
@@ -653,7 +654,7 @@ const mergeDailyStats = (
 
     merged.push({
       date,
-      percentage: Math.max(l.percentage ?? 0, r.percentage ?? 0),
+      percentage: primary.percentage ?? 0,
       wpm: primary.wpm ?? 0,
       words: primary.words ?? 0,
       seconds: primary.seconds ?? 0,
