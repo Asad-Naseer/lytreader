@@ -15,12 +15,15 @@ const SYNC_META_KEY = "lytreader-sync-meta";
 const CHUNK_SIZE = 8 * 1024 * 1024; // 8 MB chunks for >140 MB EPUBs
 const SINGLE_UPLOAD_LIMIT = 140 * 1024 * 1024;
 
+export type HighlightColor = "blue" | "orange" | "pink";
+
 export interface BookDailyStat {
   date: string; // YYYY-MM-DD (local date)
   percentage: number;
   wpm: number;
   words: number;
   seconds: number;
+  readingSeconds?: number;
   updatedAt: number;
 }
 
@@ -29,6 +32,8 @@ export interface SyncHighlight {
   text: string;
   chapter?: string;
   percentage?: number;
+  color?: HighlightColor;
+  colorUpdatedAt?: number;
   note?: string;
   noteUpdatedAt?: number;
   createdAt: number;
@@ -87,6 +92,8 @@ interface StoredHighlightItem {
   text: string;
   chapter?: string;
   percentage?: number;
+  color?: HighlightColor;
+  colorUpdatedAt?: number;
   note?: string;
   noteUpdatedAt?: number;
   createdAt?: number;
@@ -112,6 +119,11 @@ export interface SyncResult {
   metadataChanged: boolean;
   appliedChanges: SyncAppliedChanges;
 }
+
+const normalizeHighlightColor = (color: unknown): HighlightColor | undefined =>
+  color === "blue" || color === "orange" || color === "pink"
+    ? color
+    : undefined;
 
 // Serialize local sync-meta and reading-stats updates so rapid scrolled `relocated` events never race
 let metaWriteQueue: Promise<void> = Promise.resolve();
@@ -233,7 +245,12 @@ export const sortBooksList = (
 
 export const recordBookReadingStat = (
   bookId: string,
-  params: { percentage?: number; addedWords?: number; addedSeconds?: number },
+  params: {
+    percentage?: number;
+    addedWords?: number;
+    addedSeconds?: number;
+    addedReadingSeconds?: number;
+  },
 ): Promise<BookDailyStat[]> => {
   const resultPromise = statsWriteQueue.then(async () => {
     const today = getLocalDateKey();
@@ -253,6 +270,7 @@ export const recordBookReadingStat = (
         wpm: 0,
         words: 0,
         seconds: 0,
+        readingSeconds: 0,
         updatedAt: now,
       };
       list.push(entry);
@@ -271,17 +289,36 @@ export const recordBookReadingStat = (
       }
     }
 
-    if (
+    const hasWordDelta =
       typeof params.addedWords === "number" &&
       params.addedWords > 0 &&
       typeof params.addedSeconds === "number" &&
-      params.addedSeconds > 0
-    ) {
-      entry.words += Math.round(params.addedWords);
-      entry.seconds += params.addedSeconds;
+      params.addedSeconds > 0;
+
+    if (hasWordDelta) {
+      entry.words += Math.round(params.addedWords!);
+      entry.seconds += params.addedSeconds!;
       if (entry.seconds >= 5) {
         entry.wpm = Math.round((entry.words / entry.seconds) * 60);
       }
+      changed = true;
+    }
+
+    const readingDelta =
+      typeof params.addedReadingSeconds === "number" &&
+      params.addedReadingSeconds > 0
+        ? params.addedReadingSeconds
+        : hasWordDelta
+          ? params.addedSeconds!
+          : 0;
+
+    if (readingDelta > 0) {
+      const priorSecondsWithoutCurrentWordDelta = hasWordDelta
+        ? Math.max(0, entry.seconds - params.addedSeconds!)
+        : entry.seconds;
+      const baseReadingSeconds =
+        entry.readingSeconds ?? priorSecondsWithoutCurrentWordDelta;
+      entry.readingSeconds = baseReadingSeconds + readingDelta;
       changed = true;
     }
 
@@ -471,6 +508,10 @@ const normalizeStatsList = (list: BookDailyStat[]): BookDailyStat[] =>
       wpm: Math.max(0, Math.round(s.wpm ?? 0)),
       words: Math.max(0, Math.round(s.words ?? 0)),
       seconds: Math.max(0, Number(s.seconds ?? 0)),
+      ...(typeof s.readingSeconds === "number" &&
+      Number.isFinite(s.readingSeconds)
+        ? { readingSeconds: Math.max(0, Number(s.readingSeconds)) }
+        : {}),
       updatedAt: s.updatedAt ?? 0,
     }))
     .sort((a, b) => b.date.localeCompare(a.date));
@@ -479,17 +520,24 @@ const normalizeStoredHighlights = (
   list: StoredHighlightItem[],
 ): StoredHighlightItem[] =>
   [...list]
-    .map((h) => ({
-      cfi: h.cfi,
-      text: h.text,
-      ...(h.chapter !== undefined ? { chapter: h.chapter } : {}),
-      ...(h.percentage !== undefined ? { percentage: h.percentage } : {}),
-      ...(h.note !== undefined && h.note !== "" ? { note: h.note } : {}),
-      ...(h.noteUpdatedAt !== undefined
-        ? { noteUpdatedAt: h.noteUpdatedAt }
-        : {}),
-      createdAt: h.createdAt ?? 0,
-    }))
+    .map((h) => {
+      const color = normalizeHighlightColor(h.color);
+      return {
+        cfi: h.cfi,
+        text: h.text,
+        ...(h.chapter !== undefined ? { chapter: h.chapter } : {}),
+        ...(h.percentage !== undefined ? { percentage: h.percentage } : {}),
+        ...(color !== undefined ? { color } : {}),
+        ...(h.colorUpdatedAt !== undefined
+          ? { colorUpdatedAt: h.colorUpdatedAt }
+          : {}),
+        ...(h.note !== undefined && h.note !== "" ? { note: h.note } : {}),
+        ...(h.noteUpdatedAt !== undefined
+          ? { noteUpdatedAt: h.noteUpdatedAt }
+          : {}),
+        createdAt: h.createdAt ?? 0,
+      };
+    })
     .sort((a, b) => a.cfi.localeCompare(b.cfi));
 
 const buildLocalCloudData = async (): Promise<{
@@ -567,11 +615,16 @@ const buildLocalCloudData = async (): Promise<{
 
     const hlMap = new Map<string, SyncHighlight>();
     for (const hl of localHighlights[id] ?? []) {
+      const color = normalizeHighlightColor(hl.color);
       hlMap.set(hl.cfi, {
         cfi: hl.cfi,
         text: hl.text,
         ...(hl.chapter !== undefined ? { chapter: hl.chapter } : {}),
         ...(hl.percentage !== undefined ? { percentage: hl.percentage } : {}),
+        ...(color !== undefined ? { color } : {}),
+        ...(hl.colorUpdatedAt !== undefined
+          ? { colorUpdatedAt: hl.colorUpdatedAt }
+          : {}),
         ...(hl.note !== undefined && hl.note !== "" ? { note: hl.note } : {}),
         ...(hl.noteUpdatedAt !== undefined
           ? { noteUpdatedAt: hl.noteUpdatedAt }
@@ -584,7 +637,11 @@ const buildLocalCloudData = async (): Promise<{
     for (const [cfi, hlDeletedAt] of Object.entries(deletedMap)) {
       const existing = hlMap.get(cfi);
       const existingActivity = existing
-        ? Math.max(existing.createdAt, existing.noteUpdatedAt ?? 0)
+        ? Math.max(
+            existing.createdAt,
+            existing.noteUpdatedAt ?? 0,
+            existing.colorUpdatedAt ?? 0,
+          )
         : -1;
       if (!existing || hlDeletedAt >= existingActivity) {
         hlMap.set(cfi, {
@@ -695,11 +752,15 @@ const mergeDailyStats = (
 
     const lTime = l.updatedAt ?? 0;
     const rTime = r.updatedAt ?? 0;
+    const lReading = l.readingSeconds ?? l.seconds ?? 0;
+    const rReading = r.readingSeconds ?? r.seconds ?? 0;
     let primary: BookDailyStat;
     if (lTime !== rTime) {
       primary = lTime > rTime ? l : r;
     } else if ((l.words ?? 0) !== (r.words ?? 0)) {
       primary = (l.words ?? 0) > (r.words ?? 0) ? l : r;
+    } else if (lReading !== rReading) {
+      primary = lReading > rReading ? l : r;
     } else {
       primary = (l.percentage ?? 0) >= (r.percentage ?? 0) ? l : r;
     }
@@ -710,6 +771,9 @@ const mergeDailyStats = (
       wpm: primary.wpm ?? 0,
       words: primary.words ?? 0,
       seconds: primary.seconds ?? 0,
+      ...(primary.readingSeconds !== undefined
+        ? { readingSeconds: primary.readingSeconds }
+        : {}),
       updatedAt: Math.max(lTime, rTime),
     });
   }
@@ -830,7 +894,15 @@ const mergeCloudData = (
         l.noteUpdatedAt ?? 0,
         r.noteUpdatedAt ?? 0,
       );
-      const latestActivity = Math.max(createdAt, maxNoteUpdatedAt);
+      const maxColorUpdatedAt = Math.max(
+        l.colorUpdatedAt ?? 0,
+        r.colorUpdatedAt ?? 0,
+      );
+      const latestActivity = Math.max(
+        createdAt,
+        maxNoteUpdatedAt,
+        maxColorUpdatedAt,
+      );
       const lDel = l.deletedAt ?? -1;
       const rDel = r.deletedAt ?? -1;
       const maxDel = Math.max(lDel, rDel);
@@ -860,11 +932,30 @@ const mergeCloudData = (
           note = l.note || r.note;
         }
 
+        const lColor = normalizeHighlightColor(l.color);
+        const rColor = normalizeHighlightColor(r.color);
+        const lColorTs =
+          l.colorUpdatedAt ?? (lColor ? (l.createdAt ?? 0) : -1);
+        const rColorTs =
+          r.colorUpdatedAt ?? (rColor ? (r.createdAt ?? 0) : -1);
+        let color: HighlightColor | undefined;
+        if (lColorTs > rColorTs) {
+          color = lColor;
+        } else if (rColorTs > lColorTs) {
+          color = rColor;
+        } else {
+          color = lColor || rColor;
+        }
+
         mergedHighlights.push({
           cfi,
           text,
           ...(chapter !== undefined ? { chapter } : {}),
           ...(percentage !== undefined ? { percentage } : {}),
+          ...(color !== undefined ? { color } : {}),
+          ...(maxColorUpdatedAt > 0
+            ? { colorUpdatedAt: maxColorUpdatedAt }
+            : {}),
           ...(note !== undefined && note !== "" ? { note } : {}),
           ...(maxNoteUpdatedAt > 0 ? { noteUpdatedAt: maxNoteUpdatedAt } : {}),
           createdAt,
@@ -1107,7 +1198,11 @@ const applyMergedStateLocally = (
           mergedHl !== undefined &&
           mergedHl.deletedAt !== undefined &&
           mergedHl.deletedAt >=
-            Math.max(mergedHl.createdAt, mergedHl.noteUpdatedAt ?? 0);
+            Math.max(
+              mergedHl.createdAt,
+              mergedHl.noteUpdatedAt ?? 0,
+              mergedHl.colorUpdatedAt ?? 0,
+            );
         const mergedCreatedAt =
           mergedHl && !mergedIsDeleted ? mergedHl.createdAt : -1;
         const freshCreatedAt = freshHl ? (freshHl.createdAt ?? 0) : -1;
@@ -1122,10 +1217,30 @@ const applyMergedStateLocally = (
           ? (freshHl.noteUpdatedAt ??
               (freshHl.note ? (freshHl.createdAt ?? 0) : -1))
           : -1;
+
+        const mergedColor =
+          mergedHl && !mergedIsDeleted
+            ? normalizeHighlightColor(mergedHl.color)
+            : undefined;
+        const freshColor = freshHl
+          ? normalizeHighlightColor(freshHl.color)
+          : undefined;
+        const mergedColorTs =
+          mergedHl && !mergedIsDeleted
+            ? (mergedHl.colorUpdatedAt ??
+                (mergedColor ? mergedHl.createdAt : -1))
+            : -1;
+        const freshColorTs = freshHl
+          ? (freshHl.colorUpdatedAt ??
+              (freshColor ? (freshHl.createdAt ?? 0) : -1))
+          : -1;
+
         const maxHighlightActivity = Math.max(
           maxCreatedAt,
           mergedNoteTs,
           freshNoteTs,
+          mergedColorTs,
+          freshColorTs,
         );
 
         const mergedDelAt = mergedIsDeleted ? mergedHl!.deletedAt! : -1;
@@ -1158,11 +1273,28 @@ const applyMergedStateLocally = (
             freshHl?.noteUpdatedAt ?? 0,
           );
 
+          let color: HighlightColor | undefined;
+          if (freshColorTs > mergedColorTs) {
+            color = freshColor;
+          } else if (mergedColorTs > freshColorTs) {
+            color = mergedColor;
+          } else {
+            color = freshColor || mergedColor;
+          }
+          const maxColorUpdatedAt = Math.max(
+            mergedHl?.colorUpdatedAt ?? 0,
+            freshHl?.colorUpdatedAt ?? 0,
+          );
+
           activeHighlights.push({
             cfi,
             text,
             ...(chapter !== undefined ? { chapter } : {}),
             ...(percentage !== undefined ? { percentage } : {}),
+            ...(color !== undefined ? { color } : {}),
+            ...(maxColorUpdatedAt > 0
+              ? { colorUpdatedAt: maxColorUpdatedAt }
+              : {}),
             ...(note !== undefined && note !== "" ? { note } : {}),
             ...(maxNoteUpdatedAt > 0
               ? { noteUpdatedAt: maxNoteUpdatedAt }

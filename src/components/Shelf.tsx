@@ -31,6 +31,17 @@ const formatStatDate = (dateStr: string): string => {
   });
 };
 
+const formatReadingDuration = (rawSeconds: number): string => {
+  const total = Math.max(0, Math.round(rawSeconds));
+  if (total === 0) return "0m";
+  if (total < 60) return `${total}s`;
+  const hours = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  if (hours === 0) return `${mins}m`;
+  if (mins === 0) return `${hours}h`;
+  return `${hours}h ${mins}m`;
+};
+
 function Shelf({
   books,
   totalBooksCount,
@@ -129,6 +140,10 @@ function Shelf({
   }
 
   const infoStats = infoBook ? (bookStats[infoBook.id] ?? []) : [];
+  const totalReadingSeconds = infoStats.reduce(
+    (sum, stat) => sum + (stat.readingSeconds ?? stat.seconds ?? 0),
+    0,
+  );
 
   return (
     <>
@@ -393,8 +408,8 @@ function Shelf({
                 <h2 className="text-sm font-semibold leading-snug truncate">
                   {formatDisplayTitle(infoBook.name)}
                 </h2>
-                {pinnedIds.has(infoBook.id) && (
-                  <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                  {pinnedIds.has(infoBook.id) && (
                     <span
                       className={`text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full border ${
                         isLight
@@ -404,8 +419,31 @@ function Shelf({
                     >
                       Pinned
                     </span>
-                  </div>
-                )}
+                  )}
+                  <span
+                    className={`inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full border ${
+                      isLight
+                        ? "bg-emerald-600/10 text-emerald-700 border-emerald-600/15"
+                        : "bg-emerald-500/15 text-emerald-300 border-emerald-400/20"
+                    }`}
+                  >
+                    <svg
+                      className="w-3 h-3 shrink-0"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <circle cx="12" cy="12" r="9" />
+                      <polyline points="12 7 12 12 15 14" />
+                    </svg>
+                    <span>
+                      Total time: {formatReadingDuration(totalReadingSeconds)}
+                    </span>
+                  </span>
+                </div>
               </div>
 
               <button
@@ -474,62 +512,86 @@ function Shelf({
                       isLight ? "text-stone-500" : "text-zinc-500"
                     }`}
                   >
-                    Open and read this book to track the percentage reached and
-                    your reading speed (WPM) for each day.
+                    Open and read this book to track the percentage reached,
+                    reading time, and your reading speed (WPM) for each day.
                   </p>
                 </div>
               ) : (
                 <div className="space-y-2">
-                  {infoStats.map((stat) => (
-                    <div
-                      key={stat.date}
-                      className={`rounded-xl border p-3 transition-colors ${
-                        isLight
-                          ? "bg-stone-900/[0.03] border-stone-900/[0.08]"
-                          : "bg-white/[0.04] border-white/[0.08]"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold">
-                          {formatStatDate(stat.date)}
-                        </span>
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={`text-[11px] font-medium px-2 py-0.5 rounded-md border ${
-                              isLight
-                                ? "bg-blue-600/10 text-blue-700 border-blue-600/15"
-                                : "bg-blue-500/15 text-blue-300 border-blue-400/20"
-                            }`}
-                          >
-                            {stat.percentage}% reached
-                          </span>
-                          <span
-                            className={`text-[11px] font-medium px-2 py-0.5 rounded-md border ${
-                              isLight
-                                ? "bg-stone-900/[0.05] text-stone-700 border-stone-900/10"
-                                : "bg-white/[0.07] text-zinc-200 border-white/10"
-                            }`}
-                          >
-                            {stat.wpm > 0 ? `${stat.wpm} WPM` : "— WPM"}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Slim progress indicator */}
+                  {infoStats.map((stat) => {
+                    const daySeconds = stat.readingSeconds ?? stat.seconds ?? 0;
+                    return (
                       <div
-                        className={`mt-2.5 h-1.5 w-full rounded-full overflow-hidden ${
-                          isLight ? "bg-stone-900/10" : "bg-white/10"
+                        key={stat.date}
+                        className={`rounded-xl border p-3 transition-colors ${
+                          isLight
+                            ? "bg-stone-900/[0.03] border-stone-900/[0.08]"
+                            : "bg-white/[0.04] border-white/[0.08]"
                         }`}
                       >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-semibold">
+                            {formatStatDate(stat.date)}
+                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`text-[11px] font-medium px-2 py-0.5 rounded-md border ${
+                                isLight
+                                  ? "bg-blue-600/10 text-blue-700 border-blue-600/15"
+                                  : "bg-blue-500/15 text-blue-300 border-blue-400/20"
+                              }`}
+                            >
+                              {stat.percentage}% reached
+                            </span>
+                            <span
+                              className={`inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-md border ${
+                                isLight
+                                  ? "bg-emerald-600/10 text-emerald-700 border-emerald-600/15"
+                                  : "bg-emerald-500/15 text-emerald-300 border-emerald-400/20"
+                              }`}
+                            >
+                              <svg
+                                className="w-3 h-3 shrink-0"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="2"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                              >
+                                <circle cx="12" cy="12" r="9" />
+                                <polyline points="12 7 12 12 15 14" />
+                              </svg>
+                              <span>{formatReadingDuration(daySeconds)}</span>
+                            </span>
+                            <span
+                              className={`text-[11px] font-medium px-2 py-0.5 rounded-md border ${
+                                isLight
+                                  ? "bg-stone-900/[0.05] text-stone-700 border-stone-900/10"
+                                  : "bg-white/[0.07] text-zinc-200 border-white/10"
+                              }`}
+                            >
+                              {stat.wpm > 0 ? `${stat.wpm} WPM` : "— WPM"}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Slim progress indicator */}
                         <div
-                          className={`h-full rounded-full transition-all ${
-                            isLight ? "bg-blue-600/80" : "bg-blue-400/80"
+                          className={`mt-2.5 h-1.5 w-full rounded-full overflow-hidden ${
+                            isLight ? "bg-stone-900/10" : "bg-white/10"
                           }`}
-                          style={{ width: `${stat.percentage}%` }}
-                        />
+                        >
+                          <div
+                            className={`h-full rounded-full transition-all ${
+                              isLight ? "bg-blue-600/80" : "bg-blue-400/80"
+                            }`}
+                            style={{ width: `${stat.percentage}%` }}
+                          />
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>

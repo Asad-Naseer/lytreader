@@ -8,6 +8,7 @@ import {
   clearHighlightTombstone,
   touchSettingsMeta,
   recordBookReadingStat,
+  type HighlightColor,
 } from "../utils/sync";
 
 interface readerProps {
@@ -28,6 +29,8 @@ interface highlightItem {
   text: string;
   chapter?: string;
   percentage?: number;
+  color?: HighlightColor;
+  colorUpdatedAt?: number;
   note?: string;
   noteUpdatedAt?: number;
   createdAt?: number;
@@ -57,6 +60,40 @@ interface ParsedCfiRange {
   start: ParsedPointCfi;
   end: ParsedPointCfi;
 }
+
+const HIGHLIGHT_COLORS: HighlightColor[] = ["blue", "orange", "pink"];
+
+const HIGHLIGHT_COLOR_CONFIG: Record<
+  HighlightColor,
+  {
+    label: string;
+    fill: string;
+    dotClass: string;
+    streakClass: string;
+  }
+> = {
+  blue: {
+    label: "Blue",
+    fill: "#3b82f6",
+    dotClass: "bg-blue-500",
+    streakClass: "bg-blue-500",
+  },
+  orange: {
+    label: "Orange",
+    fill: "#f97316",
+    dotClass: "bg-orange-500",
+    streakClass: "bg-orange-500",
+  },
+  pink: {
+    label: "Pink",
+    fill: "#ec4899",
+    dotClass: "bg-pink-500",
+    streakClass: "bg-pink-500",
+  },
+};
+
+const normalizeHighlightColor = (color: unknown): HighlightColor =>
+  color === "orange" || color === "pink" || color === "blue" ? color : "blue";
 
 const unwrapCfi = (cfi: string): string => {
   const trimmed = cfi.trim();
@@ -326,7 +363,9 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
   const pendingSyncUpdateRef = useRef<ReaderSyncUpdate | null>(null);
   const lastProcessedSyncIdRef = useRef<number>(0);
   const activeRenditionRef = useRef<any>(null);
-  const renderedHighlightCfisRef = useRef<Set<string>>(new Set());
+  const renderedHighlightColorsRef = useRef<Map<string, HighlightColor>>(
+    new Map(),
+  );
   const syncAppliedFontSizeRef = useRef<boolean>(false);
   const syncAppliedThemeRef = useRef<boolean>(false);
 
@@ -396,6 +435,8 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
   const [deleteMenu, setDeleteMenu] = useState<{
     cfi: string;
     hasNote?: boolean;
+    color: HighlightColor;
+    showColors?: boolean;
   } | null>(null);
   const highlightsByCfiRef = useRef<Map<string, highlightItem>>(new Map());
   const [noteModal, setNoteModal] = useState<{
@@ -457,6 +498,44 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
     targetTop: number;
     setAt: number;
   } | null>(null);
+
+  const consumeActiveElapsedSec = (now = Date.now()): number => {
+    const liveMs =
+      visibleSinceRef.current !== null ? now - visibleSinceRef.current : 0;
+    const elapsedSec = Math.max(
+      0,
+      (accumulatedActiveMsRef.current + liveMs) / 1000,
+    );
+    accumulatedActiveMsRef.current = 0;
+    visibleSinceRef.current =
+      document.visibilityState === "visible" &&
+      overlayCfiRef.current === null &&
+      !isClosingRef.current
+        ? now
+        : null;
+    return elapsedSec;
+  };
+
+  const pauseActiveReadingTimer = (now = Date.now()) => {
+    if (visibleSinceRef.current !== null) {
+      accumulatedActiveMsRef.current += Math.max(
+        0,
+        now - visibleSinceRef.current,
+      );
+      visibleSinceRef.current = null;
+    }
+  };
+
+  const resumeActiveReadingTimer = (now = Date.now()) => {
+    if (
+      document.visibilityState === "visible" &&
+      visibleSinceRef.current === null &&
+      overlayCfiRef.current === null &&
+      !isClosingRef.current
+    ) {
+      visibleSinceRef.current = now;
+    }
+  };
 
   const showReaderSyncNotice = (message: string) => {
     if (!message) return;
@@ -546,16 +625,10 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
   // Track tab visibility so backgrounded time never inflates/deflates WPM
   useEffect(() => {
     const handleVisibilityTrack = () => {
-      const now = Date.now();
       if (document.visibilityState === "hidden") {
-        if (visibleSinceRef.current !== null) {
-          accumulatedActiveMsRef.current += now - visibleSinceRef.current;
-          visibleSinceRef.current = null;
-        }
+        pauseActiveReadingTimer();
       } else if (document.visibilityState === "visible") {
-        if (visibleSinceRef.current === null) {
-          visibleSinceRef.current = now;
-        }
+        resumeActiveReadingTimer();
       }
     };
 
@@ -731,13 +804,20 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
     return { x, top: y, bottom: y };
   };
 
-  const attachHighlightAnnotation = (targetRendition: any, cfi: string) => {
+  const attachHighlightAnnotation = (
+    targetRendition: any,
+    cfi: string,
+    color?: HighlightColor,
+  ) => {
+    const resolvedColor = normalizeHighlightColor(color);
+    const colorStyle = HIGHLIGHT_COLOR_CONFIG[resolvedColor];
+
     try {
       targetRendition.annotations.remove(cfi, "highlight");
     } catch {
       // Ignore if annotation wasn't attached yet
     }
-    renderedHighlightCfisRef.current.add(cfi);
+    renderedHighlightColorsRef.current.set(cfi, resolvedColor);
     targetRendition.annotations.add(
       "highlight",
       cfi,
@@ -831,13 +911,15 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
         setDeleteMenu({
           cfi,
           hasNote: Boolean(existingHighlight?.note?.trim()),
+          color: normalizeHighlightColor(existingHighlight?.color),
+          showColors: false,
         });
         setContextCardAnchor(anchor);
         setShowHeaderFooter(true);
       },
       "epubjs-hl",
       {
-        fill: "#3b82f6",
+        fill: colorStyle.fill,
         "fill-opacity": "0.3",
         "mix-blend-mode": "normal",
       },
@@ -855,21 +937,24 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
     highlightsByCfiRef.current = nextMap;
     const nextCfis = new Set(savedHighlights.map((h) => h.cfi));
 
-    for (const existingCfi of Array.from(renderedHighlightCfisRef.current)) {
+    for (const existingCfi of Array.from(
+      renderedHighlightColorsRef.current.keys(),
+    )) {
       if (!nextCfis.has(existingCfi)) {
         try {
           targetRendition.annotations.remove(existingCfi, "highlight");
         } catch {
           // Ignore if view isn't rendered
         }
-        renderedHighlightCfisRef.current.delete(existingCfi);
+        renderedHighlightColorsRef.current.delete(existingCfi);
       }
     }
 
     savedHighlights.forEach((hl) => {
-      if (!renderedHighlightCfisRef.current.has(hl.cfi)) {
+      const nextColor = normalizeHighlightColor(hl.color);
+      if (renderedHighlightColorsRef.current.get(hl.cfi) !== nextColor) {
         try {
-          attachHighlightAnnotation(targetRendition, hl.cfi);
+          attachHighlightAnnotation(targetRendition, hl.cfi, nextColor);
         } catch {
           // Will also be applied on next `rendered` event
         }
@@ -882,9 +967,11 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
         setContextCardAnchor(null);
         return null;
       }
+      const updatedHl = nextMap.get(prev.cfi);
       return {
-        cfi: prev.cfi,
-        hasNote: Boolean(nextMap.get(prev.cfi)?.note?.trim()),
+        ...prev,
+        hasNote: Boolean(updatedHl?.note?.trim()),
+        color: normalizeHighlightColor(updatedHl?.color),
       };
     });
 
@@ -968,7 +1055,9 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
       readingAnchorRef.current = { cfi: settledCfi, timestamp: Date.now() };
       accumulatedActiveMsRef.current = 0;
       visibleSinceRef.current =
-        document.visibilityState === "visible" ? Date.now() : null;
+        document.visibilityState === "visible" && overlayCfiRef.current === null
+          ? Date.now()
+          : null;
 
       if (!hasUserInputRef.current) {
         await localforage.setItem(`progress-${bookData.id}`, update.progressCfi);
@@ -1000,7 +1089,7 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
     hasUserInputRef.current = false;
     lastKnownCfiRef.current = null;
     isApplyingSyncProgressRef.current = false;
-    renderedHighlightCfisRef.current = new Set();
+    renderedHighlightColorsRef.current = new Map();
     highlightsByCfiRef.current = new Map();
     scrollAnimTargetRef.current = null;
     if (
@@ -1506,7 +1595,10 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
         readingAnchorRef.current = { cfi: startCfi, timestamp: Date.now() };
         accumulatedActiveMsRef.current = 0;
         visibleSinceRef.current =
-          document.visibilityState === "visible" ? Date.now() : null;
+          document.visibilityState === "visible" &&
+          overlayCfiRef.current === null
+            ? Date.now()
+            : null;
       }
     };
 
@@ -1576,18 +1668,13 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
       // Capture active reading time & words traversed synchronously before async awaits
       let wordsDelta = 0;
       let activeSecondsDelta = 0;
+      let readingSecondsDelta = 0;
       let didUserReadMove = false;
       let didUserNavigate = false;
       const isOverlayOpen = overlayCfiRef.current !== null;
 
       if (isCompletedInitial && !isOverlayOpen && !isSyncJump) {
-        const liveMs =
-          visibleSinceRef.current !== null ? now - visibleSinceRef.current : 0;
-        const elapsedSec = (accumulatedActiveMsRef.current + liveMs) / 1000;
-
-        accumulatedActiveMsRef.current = 0;
-        visibleSinceRef.current =
-          document.visibilityState === "visible" ? now : null;
+        const elapsedSec = consumeActiveElapsedSec(now);
 
         const prevAnchor = readingAnchorRef.current;
         const isRestoringInitial =
@@ -1654,6 +1741,13 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
             }
           } catch {
             // Ignore transient range mismatch on chapter boundary
+          }
+          if (
+            (didUserReadMove || didUserNavigate) &&
+            elapsedSec > 0 &&
+            elapsedSec <= 300
+          ) {
+            readingSecondsDelta = elapsedSec;
           }
           readingAnchorRef.current = { cfi: newCfi, timestamp: now };
         }
@@ -1749,7 +1843,7 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
       if (isDestroyed) return;
       setCurrentPercentage(percent);
 
-      // 3. Persist daily percentage & WPM when user actually reads/navigates
+      // 3. Persist daily percentage, reading time & WPM when user actually reads/navigates
       const shouldRecordPercentage =
         !isClosingRef.current &&
         !isSyncJump &&
@@ -1759,10 +1853,12 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
         (didUserReadMove || didUserNavigate);
       const shouldRecordWords =
         !isSyncJump && wordsDelta > 0 && activeSecondsDelta > 0;
+      const shouldRecordReadingTime =
+        !isSyncJump && readingSecondsDelta > 0 && !isOverlayOpen;
 
       if (
         isCompletedInitial &&
-        (shouldRecordPercentage || shouldRecordWords)
+        (shouldRecordPercentage || shouldRecordWords || shouldRecordReadingTime)
       ) {
         void recordBookReadingStat(bookData.id, {
           ...(shouldRecordPercentage && validPercent !== null
@@ -1770,6 +1866,9 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
             : {}),
           ...(shouldRecordWords
             ? { addedWords: wordsDelta, addedSeconds: activeSecondsDelta }
+            : {}),
+          ...(shouldRecordReadingTime
+            ? { addedReadingSeconds: readingSecondsDelta }
             : {}),
         });
       }
@@ -2164,7 +2263,7 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
     contents?.window?.getSelection()?.removeAllRanges();
     pendingHighlight.current = null;
 
-    attachHighlightAnnotation(rendition, cfiRange);
+    attachHighlightAnnotation(rendition, cfiRange, "blue");
 
     const range = await book.getRange(cfiRange);
     const text = range.toString();
@@ -2217,6 +2316,7 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
         text: text,
         chapter,
         percentage,
+        color: "blue",
         createdAt: Date.now(),
       };
       existingHighlights.push(newHighlight);
@@ -2273,19 +2373,25 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
       highlightsByCfiRef.current = nextMap;
       const nextCfis = new Set(savedHighlights.map((h) => h.cfi));
 
-      for (const existingCfi of Array.from(renderedHighlightCfisRef.current)) {
+      for (const existingCfi of Array.from(
+        renderedHighlightColorsRef.current.keys(),
+      )) {
         if (!nextCfis.has(existingCfi)) {
           try {
             rendition.annotations.remove(existingCfi, "highlight");
           } catch {
             // Ignore
           }
-          renderedHighlightCfisRef.current.delete(existingCfi);
+          renderedHighlightColorsRef.current.delete(existingCfi);
         }
       }
 
       savedHighlights.forEach((hl) => {
-        attachHighlightAnnotation(rendition, hl.cfi);
+        attachHighlightAnnotation(
+          rendition,
+          hl.cfi,
+          normalizeHighlightColor(hl.color),
+        );
       });
 
       console.log(`Applied ${savedHighlights.length} highlights`);
@@ -2302,7 +2408,7 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
     if (!rendition) return;
 
     rendition.annotations.remove(cfi, "highlight");
-    renderedHighlightCfisRef.current.delete(cfi);
+    renderedHighlightColorsRef.current.delete(cfi);
     highlightsByCfiRef.current.delete(cfi);
 
     const existingHighlights: highlightItem[] =
@@ -2313,6 +2419,41 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
 
     setDeleteMenu(null);
     setContextCardAnchor(null);
+  };
+
+  const handleChangeHighlightColor = async (
+    cfi: string,
+    color: HighlightColor,
+  ) => {
+    if (!rendition) return;
+
+    attachHighlightAnnotation(rendition, cfi, color);
+
+    const existingHighlights: highlightItem[] =
+      (await localforage.getItem(bookHighlightsKey)) || [];
+    const now = Date.now();
+    const updatedHighlights = existingHighlights.map((item) =>
+      item.cfi === cfi
+        ? {
+            ...item,
+            color,
+            colorUpdatedAt: now,
+          }
+        : item,
+    );
+
+    await localforage.setItem(bookHighlightsKey, updatedHighlights);
+
+    const map = new Map<string, highlightItem>();
+    for (const h of updatedHighlights) {
+      map.set(h.cfi, h);
+    }
+    highlightsByCfiRef.current = map;
+    setHighlightsList(sortHighlightsDescending(updatedHighlights));
+
+    setDeleteMenu(null);
+    setContextCardAnchor(null);
+    setShowHeaderFooter(false);
   };
 
   useEffect(() => {
@@ -2472,6 +2613,20 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
     }, 250);
   };
 
+  const flushTrailingReadingTimeBeforeOverlay = () => {
+    if (hasCompletedInitialDisplayRef.current && hasUserMovedRef.current) {
+      const trailingSec = consumeActiveElapsedSec();
+      if (trailingSec > 0 && trailingSec <= 300) {
+        void recordBookReadingStat(bookData.id, {
+          addedReadingSeconds: trailingSec,
+        });
+      }
+    } else {
+      accumulatedActiveMsRef.current = 0;
+    }
+    visibleSinceRef.current = null;
+  };
+
   const openOverlayWithCfi = (setOverlayOpen: (open: boolean) => void) => {
     clearSelectionCommitTimer();
     clearSelectionEmptyTimer();
@@ -2479,6 +2634,7 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
       clearTimeout(restoreTimerRef.current);
       restoreTimerRef.current = null;
     }
+    flushTrailingReadingTimeBeforeOverlay();
     overlayCfiRef.current = getCurrentCfi();
     overlayInputFocusedRef.current = false;
     setOverlayOpen(true);
@@ -2493,6 +2649,7 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
       restoreIgnoreCfiRef.current = cfi;
     }
     setOverlayOpen(false);
+    resumeActiveReadingTimer();
     scheduleCfiRestore(cfi);
   };
 
@@ -2522,6 +2679,7 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
       clearTimeout(restoreTimerRef.current);
       restoreTimerRef.current = null;
     }
+    flushTrailingReadingTimeBeforeOverlay();
     overlayCfiRef.current = getCurrentCfi();
     overlayInputFocusedRef.current = false;
     setShowHeaderFooter(false);
@@ -2568,14 +2726,27 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
   };
 
   const flushClosingPercentage = async () => {
-    if (!hasUserMovedRef.current || !rendition || !book) return;
+    if (!rendition || !book) return;
+    if (!hasUserMovedRef.current) {
+      pauseActiveReadingTimer();
+      return;
+    }
+    const trailingSec = consumeActiveElapsedSec();
     const cfi =
       overlayCfiRef.current ||
       getCurrentCfi() ||
       readingAnchorRef.current?.cfi;
     const finalPercent = getPercentageForCfi(book, cfi);
-    if (finalPercent !== null) {
-      await recordBookReadingStat(bookData.id, { percentage: finalPercent });
+    const validTrailingSec =
+      trailingSec > 0 && trailingSec <= 300 ? trailingSec : 0;
+
+    if (finalPercent !== null || validTrailingSec > 0) {
+      await recordBookReadingStat(bookData.id, {
+        ...(finalPercent !== null ? { percentage: finalPercent } : {}),
+        ...(validTrailingSec > 0
+          ? { addedReadingSeconds: validTrailingSec }
+          : {}),
+      });
     }
   };
 
@@ -2629,69 +2800,78 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
 
     return (
       <div className="p-2 space-y-1">
-        {filteredHighlights.map((item, index) => (
-          <button
-            key={item.cfi || index}
-            className={`text-left w-full p-3 rounded-xl border transition-colors cursor-pointer ${
-              isLight
-                ? "border-stone-900/[0.06] hover:bg-stone-900/[0.05] text-stone-800"
-                : "border-white/[0.06] hover:bg-white/[0.06] text-zinc-200"
-            }`}
-            onClick={async () => {
-              const hadInputFocus = overlayInputFocusedRef.current;
-              overlayCfiRef.current = null;
-              overlayInputFocusedRef.current = false;
-              hasUserInputRef.current = true;
-              setShowSidebar(false);
-              await displayCfi(item.cfi);
-              if (hadInputFocus) {
-                scheduleCfiRestore(item.cfi);
-              }
-            }}
-          >
-            <div
-              className={`w-full flex justify-between items-start text-[10px] uppercase tracking-widest font-semibold mb-1.5 ${
-                isLight ? "text-stone-500" : "text-zinc-400"
+        {filteredHighlights.map((item, index) => {
+          const hlColor = normalizeHighlightColor(item.color);
+          const colorCfg = HIGHLIGHT_COLOR_CONFIG[hlColor];
+          return (
+            <button
+              key={item.cfi || index}
+              className={`relative overflow-hidden text-left w-full pt-3.5 px-3 pb-3 rounded-xl border transition-colors cursor-pointer ${
+                isLight
+                  ? "border-stone-900/[0.06] hover:bg-stone-900/[0.05] text-stone-800"
+                  : "border-white/[0.06] hover:bg-white/[0.06] text-zinc-200"
               }`}
+              onClick={async () => {
+                const hadInputFocus = overlayInputFocusedRef.current;
+                overlayCfiRef.current = null;
+                overlayInputFocusedRef.current = false;
+                hasUserInputRef.current = true;
+                resumeActiveReadingTimer();
+                setShowSidebar(false);
+                await displayCfi(item.cfi);
+                if (hadInputFocus) {
+                  scheduleCfiRestore(item.cfi);
+                }
+              }}
             >
-              <span className="truncate pr-2">
-                {item.chapter || "Unknown Chapter"}
-              </span>
-              <span className="shrink-0">
-                {item.percentage !== undefined ? `${item.percentage}%` : ""}
-              </span>
-            </div>
-
-            <p className="text-xs sm:text-sm italic leading-relaxed">
-              "{item.text}"
-            </p>
-
-            {item.note && (
+              <span
+                aria-hidden="true"
+                className={`absolute top-0 left-0 right-0 h-[3px] ${colorCfg.streakClass}`}
+              />
               <div
-                className={`mt-2.5 pt-2 border-t flex items-start gap-2 ${
-                  isLight ? "border-stone-900/[0.08]" : "border-white/[0.08]"
+                className={`w-full flex justify-between items-start text-[10px] uppercase tracking-widest font-semibold mb-1.5 ${
+                  isLight ? "text-stone-500" : "text-zinc-400"
                 }`}
               >
-                <span
-                  className={`text-[10px] uppercase tracking-wider font-semibold px-1.5 py-0.5 rounded shrink-0 mt-0.5 ${
-                    isLight
-                      ? "bg-amber-500/15 text-amber-800"
-                      : "bg-amber-500/20 text-amber-300"
-                  }`}
-                >
-                  Note
+                <span className="truncate pr-2">
+                  {item.chapter || "Unknown Chapter"}
                 </span>
-                <p
-                  className={`text-xs leading-relaxed whitespace-pre-wrap break-words ${
-                    isLight ? "text-stone-700" : "text-zinc-300"
+                <span className="shrink-0">
+                  {item.percentage !== undefined ? `${item.percentage}%` : ""}
+                </span>
+              </div>
+
+              <p className="text-xs sm:text-sm italic leading-relaxed">
+                "{item.text}"
+              </p>
+
+              {item.note && (
+                <div
+                  className={`mt-2.5 pt-2 border-t flex items-start gap-2 ${
+                    isLight ? "border-stone-900/[0.08]" : "border-white/[0.08]"
                   }`}
                 >
-                  {item.note}
-                </p>
-              </div>
-            )}
-          </button>
-        ))}
+                  <span
+                    className={`text-[10px] uppercase tracking-wider font-semibold px-1.5 py-0.5 rounded shrink-0 mt-0.5 ${
+                      isLight
+                        ? "bg-amber-500/15 text-amber-800"
+                        : "bg-amber-500/20 text-amber-300"
+                    }`}
+                  >
+                    Note
+                  </span>
+                  <p
+                    className={`text-xs leading-relaxed whitespace-pre-wrap break-words ${
+                      isLight ? "text-stone-700" : "text-zinc-300"
+                    }`}
+                  >
+                    {item.note}
+                  </p>
+                </div>
+              )}
+            </button>
+          );
+        })}
       </div>
     );
   };
@@ -2720,6 +2900,7 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
               hasUserInputRef.current = true;
               scrollAnimTargetRef.current = null;
               skipNextReadingTrackRef.current = true;
+              resumeActiveReadingTimer();
               await rendition.display(item.href);
               setShowSidebar(false);
               setShowHeaderFooter(false);
@@ -3310,6 +3491,7 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
                           overlayCfiRef.current = null;
                           overlayInputFocusedRef.current = false;
                           hasUserInputRef.current = true;
+                          resumeActiveReadingTimer();
                           setShowSearch(false);
                           await displayCfi(res.cfi);
                           if (hadInputFocus) {
@@ -3642,88 +3824,159 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
                 top: contextCardCoords ? `${contextCardCoords.top}px` : "0px",
                 visibility: contextCardCoords ? "visible" : "hidden",
               }}
-              className={`absolute z-[15] rounded-2xl p-1.5 flex items-center gap-1.5 shadow-2xl border backdrop-blur-xl whitespace-nowrap ${
+              className={`absolute z-[15] max-w-[calc(100%-16px)] rounded-2xl p-1.5 shadow-2xl border backdrop-blur-xl ${
                 isLight
                   ? "bg-[#fdfaf3]/95 text-stone-800 border-stone-900/10"
                   : "bg-[#1e1e24]/95 text-zinc-100 border-white/10"
               }`}
             >
               {deleteMenu ? (
-                <>
-                  <button
-                    onClick={() => void handleOpenNoteModal(deleteMenu.cfi)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 transition-colors cursor-pointer ${
-                      isLight
-                        ? "bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 border-amber-600/25"
-                        : "bg-amber-500/18 hover:bg-amber-500/28 text-amber-300 border-amber-400/25"
-                    }`}
-                  >
-                    <svg
-                      className="w-3.5 h-3.5"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex flex-wrap items-center justify-center gap-1.5">
+                    <button
+                      onClick={() => void handleOpenNoteModal(deleteMenu.cfi)}
+                      className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 transition-colors cursor-pointer ${
+                        isLight
+                          ? "bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 border-amber-600/25"
+                          : "bg-amber-500/18 hover:bg-amber-500/28 text-amber-300 border-amber-400/25"
+                      }`}
                     >
-                      <path d="M12 20h9" />
-                      <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
-                    </svg>
-                    <span>{deleteMenu.hasNote ? "Edit Note" : "Add Note"}</span>
-                  </button>
-                  <button
-                    onClick={() => handleRemoveHighlight(deleteMenu.cfi)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 transition-colors cursor-pointer ${
-                      isLight
-                        ? "bg-rose-600/12 hover:bg-rose-600/20 text-rose-700 border-rose-600/20"
-                        : "bg-rose-500/18 hover:bg-rose-500/28 text-rose-300 border-rose-400/25"
-                    }`}
-                  >
-                    <svg
-                      className="w-3.5 h-3.5"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
+                      <svg
+                        className="w-3.5 h-3.5"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d="M12 20h9" />
+                        <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+                      </svg>
+                      <span>{deleteMenu.hasNote ? "Edit Note" : "Add Note"}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDeleteMenu((prev) =>
+                          prev
+                            ? { ...prev, showColors: !prev.showColors }
+                            : prev,
+                        )
+                      }
+                      aria-expanded={Boolean(deleteMenu.showColors)}
+                      className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 transition-colors cursor-pointer ${
+                        deleteMenu.showColors
+                          ? isLight
+                            ? "bg-stone-900/[0.12] text-stone-900 border-stone-900/20"
+                            : "bg-white/[0.16] text-white border-white/20"
+                          : isLight
+                            ? "bg-stone-900/[0.06] hover:bg-stone-900/[0.12] text-stone-800 border-stone-900/10"
+                            : "bg-white/[0.08] hover:bg-white/[0.14] text-zinc-100 border-white/10"
+                      }`}
                     >
-                      <polyline points="3 6 5 6 21 6" />
-                      <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-                      <path d="M10 11v6" />
-                      <path d="M14 11v6" />
-                    </svg>
-                    <span>Delete Highlight</span>
-                  </button>
-                  <button
-                    onClick={() => {
-                      setDeleteMenu(null);
-                      setContextCardAnchor(null);
-                    }}
-                    aria-label="Close context card"
-                    className={`p-1.5 rounded-xl text-xs transition-colors cursor-pointer ${
-                      isLight
-                        ? "hover:bg-stone-900/[0.08] text-stone-500"
-                        : "hover:bg-white/[0.1] text-zinc-400"
-                    }`}
-                  >
-                    <svg
-                      className="w-3.5 h-3.5"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
+                      <span
+                        className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                          HIGHLIGHT_COLOR_CONFIG[deleteMenu.color].dotClass
+                        }`}
+                      />
+                      <span>Change Color</span>
+                    </button>
+
+                    <button
+                      onClick={() => handleRemoveHighlight(deleteMenu.cfi)}
+                      className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 transition-colors cursor-pointer ${
+                        isLight
+                          ? "bg-rose-600/12 hover:bg-rose-600/20 text-rose-700 border-rose-600/20"
+                          : "bg-rose-500/18 hover:bg-rose-500/28 text-rose-300 border-rose-400/25"
+                      }`}
                     >
-                      <line x1="18" y1="6" x2="6" y2="18" />
-                      <line x1="6" y1="6" x2="18" y2="18" />
-                    </svg>
-                  </button>
-                </>
+                      <svg
+                        className="w-3.5 h-3.5"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <polyline points="3 6 5 6 21 6" />
+                        <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                        <path d="M10 11v6" />
+                        <path d="M14 11v6" />
+                      </svg>
+                      <span>Delete Highlight</span>
+                    </button>
+
+                    <button
+                      onClick={() => {
+                        setDeleteMenu(null);
+                        setContextCardAnchor(null);
+                      }}
+                      aria-label="Close context card"
+                      className={`p-1.5 rounded-xl text-xs transition-colors cursor-pointer ${
+                        isLight
+                          ? "hover:bg-stone-900/[0.08] text-stone-500"
+                          : "hover:bg-white/[0.1] text-zinc-400"
+                      }`}
+                    >
+                      <svg
+                        className="w-3.5 h-3.5"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <line x1="18" y1="6" x2="6" y2="18" />
+                        <line x1="6" y1="6" x2="18" y2="18" />
+                      </svg>
+                    </button>
+                  </div>
+
+                  {deleteMenu.showColors && (
+                    <div
+                      className={`pt-1.5 border-t flex flex-wrap items-center justify-center gap-1.5 ${
+                        isLight ? "border-stone-900/10" : "border-white/10"
+                      }`}
+                    >
+                      {HIGHLIGHT_COLORS.map((colorKey) => {
+                        const cfg = HIGHLIGHT_COLOR_CONFIG[colorKey];
+                        const isSelected = deleteMenu.color === colorKey;
+                        return (
+                          <button
+                            key={colorKey}
+                            type="button"
+                            onClick={() =>
+                              void handleChangeHighlightColor(
+                                deleteMenu.cfi,
+                                colorKey,
+                              )
+                            }
+                            className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 transition-colors cursor-pointer ${
+                              isSelected
+                                ? isLight
+                                  ? "bg-stone-900/[0.1] text-stone-900 border-stone-900/25"
+                                  : "bg-white/[0.15] text-white border-white/25"
+                                : isLight
+                                  ? "bg-stone-900/[0.04] hover:bg-stone-900/[0.09] text-stone-700 border-stone-900/10"
+                                  : "bg-white/[0.05] hover:bg-white/[0.12] text-zinc-200 border-white/10"
+                            }`}
+                          >
+                            <span
+                              className={`w-3 h-3 rounded-full shrink-0 ${cfg.dotClass}`}
+                            />
+                            <span>{cfg.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               ) : (
-                <>
+                <div className="flex items-center gap-1.5 whitespace-nowrap">
                   <button
                     onClick={handleDictionaryLookup}
                     className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 transition-colors cursor-pointer ${
@@ -3815,7 +4068,7 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
                       <line x1="6" y1="6" x2="18" y2="18" />
                     </svg>
                   </button>
-                </>
+                </div>
               )}
             </div>
           )}
