@@ -1,0 +1,565 @@
+export type TtsVoiceGender = "female" | "male";
+
+export interface PiperVoicePreset {
+  id: string;
+  label: string;
+}
+
+export const PIPER_VOICES: Record<TtsVoiceGender, PiperVoicePreset> = {
+  female: {
+    id: "en_GB-jenny_dioco-medium",
+    label: "Female",
+  },
+  male: {
+    id: "en_US-bryce-medium",
+    label: "Male",
+  },
+};
+
+export const TTS_SPEED_OPTIONS = [0.85, 1, 1.25, 1.5, 1.75, 2] as const;
+export const TTS_VOICE_STORAGE_KEY = "reader-tts-voice";
+export const TTS_SPEED_STORAGE_KEY = "reader-tts-speed";
+
+export interface ReadAloudSentence {
+  index: number;
+  text: string;
+  speechText: string;
+  range: Range;
+}
+
+interface CharLocation {
+  node: Text;
+  startOffset: number;
+  endOffset: number;
+}
+
+interface SegmenterCtor {
+  new (
+    locales?: string | string[],
+    options?: { granularity?: "grapheme" | "word" | "sentence" },
+  ): {
+    segment: (
+      input: string,
+    ) => Iterable<{ segment: string; index: number; input: string }>;
+  };
+}
+
+const SKIP_TAGS = new Set([
+  "SCRIPT",
+  "STYLE",
+  "NOSCRIPT",
+  "SVG",
+  "MATH",
+  "AUDIO",
+  "VIDEO",
+  "TEMPLATE",
+]);
+
+const BLOCK_TAGS = new Set([
+  "ADDRESS",
+  "ARTICLE",
+  "ASIDE",
+  "BLOCKQUOTE",
+  "CAPTION",
+  "DD",
+  "DETAILS",
+  "DIALOG",
+  "DIV",
+  "DL",
+  "DT",
+  "FIGCAPTION",
+  "FIGURE",
+  "FOOTER",
+  "FORM",
+  "H1",
+  "H2",
+  "H3",
+  "H4",
+  "H5",
+  "H6",
+  "HEADER",
+  "HGROUP",
+  "LI",
+  "MAIN",
+  "NAV",
+  "OL",
+  "P",
+  "PRE",
+  "SECTION",
+  "SUMMARY",
+  "TABLE",
+  "TD",
+  "TH",
+  "TR",
+  "UL",
+]);
+
+const BLOCK_DISPLAYS = new Set([
+  "block",
+  "flex",
+  "grid",
+  "list-item",
+  "table",
+  "table-caption",
+  "table-cell",
+  "table-row",
+]);
+
+const TTS_HIGHLIGHT_ATTR = "data-lyt-tts-highlight";
+const MAX_SENTENCE_CHARS = 320;
+const SOFT_HYPHEN_RE = /\u00AD/g;
+const ZERO_WIDTH_RE = /[\u200B-\u200D\uFEFF]/g;
+const SPEAKABLE_RE = /[\p{L}\p{N}]/u;
+
+const cleanTextForSpeech = (raw: string): string =>
+  raw
+    .replace(SOFT_HYPHEN_RE, "")
+    .replace(ZERO_WIDTH_RE, "")
+    .replace(/\u00A0/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+const segmentSentenceSpans = (
+  text: string,
+): Array<{ start: number; end: number }> => {
+  const spans: Array<{ start: number; end: number }> = [];
+  const Segmenter = (Intl as unknown as { Segmenter?: SegmenterCtor })
+    .Segmenter;
+
+  if (Segmenter) {
+    const segmenter = new Segmenter("en", { granularity: "sentence" });
+    for (const seg of segmenter.segment(text)) {
+      const segStart = seg.index;
+      const segEnd = segStart + seg.segment.length;
+      if (segEnd > segStart) {
+        spans.push({ start: segStart, end: segEnd });
+      }
+    }
+  } else {
+    const regex = /[^.!?…]+(?:[.!?…]+["'”’)\]]*|\s+|$)/g;
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(text)) !== null) {
+      if (match[0].length === 0) break;
+      spans.push({ start: match.index, end: match.index + match[0].length });
+    }
+  }
+
+  if (spans.length === 0 && text.length > 0) {
+    spans.push({ start: 0, end: text.length });
+  }
+
+  return spans;
+};
+
+const splitLongSpan = (
+  text: string,
+  start: number,
+  end: number,
+): Array<{ start: number; end: number }> => {
+  if (end - start <= MAX_SENTENCE_CHARS) {
+    return [{ start, end }];
+  }
+
+  const out: Array<{ start: number; end: number }> = [];
+  let cursor = start;
+
+  while (cursor < end) {
+    while (cursor < end && /\s/.test(text[cursor])) {
+      cursor++;
+    }
+    if (cursor >= end) break;
+
+    if (end - cursor <= MAX_SENTENCE_CHARS) {
+      out.push({ start: cursor, end });
+      break;
+    }
+
+    const windowEnd = Math.min(end, cursor + MAX_SENTENCE_CHARS);
+    let splitAt = -1;
+
+    // Prefer splitting at strong clause punctuation first
+    for (let i = windowEnd - 1; i >= cursor + 120; i--) {
+      const ch = text[i];
+      if (ch === ";" || ch === ":" || ch === "—" || ch === "–") {
+        splitAt = i + 1;
+        break;
+      }
+    }
+
+    // Fallback to comma
+    if (splitAt === -1) {
+      for (let i = windowEnd - 1; i >= cursor + 120; i--) {
+        if (text[i] === ",") {
+          splitAt = i + 1;
+          break;
+        }
+      }
+    }
+
+    // Fallback to whitespace boundary
+    if (splitAt === -1) {
+      for (let i = windowEnd - 1; i >= cursor + 80; i--) {
+        if (/\s/.test(text[i])) {
+          splitAt = i;
+          break;
+        }
+      }
+    }
+
+    if (splitAt === -1 || splitAt <= cursor) {
+      splitAt = windowEnd;
+    }
+
+    out.push({ start: cursor, end: splitAt });
+    cursor = splitAt;
+  }
+
+  return out;
+};
+
+export const extractChapterSentences = (
+  doc: Document | null | undefined,
+): ReadAloudSentence[] => {
+  if (!doc?.body) return [];
+
+  const win = doc.defaultView;
+  const sentences: ReadAloudSentence[] = [];
+  let currentTextNodes: Text[] = [];
+
+  const flushBlock = () => {
+    if (currentTextNodes.length === 0) return;
+
+    const nodes = currentTextNodes;
+    currentTextNodes = [];
+
+    let normalized = "";
+    const charMap: CharLocation[] = [];
+    let pendingSpace: CharLocation | null = null;
+
+    for (const textNode of nodes) {
+      const raw = textNode.nodeValue || "";
+      let i = 0;
+
+      while (i < raw.length) {
+        const ch = raw[i];
+
+        if (ch === "\u00AD" || ch === "\u200B" || ch === "\u200C" || ch === "\u200D" || ch === "\uFEFF") {
+          i++;
+          continue;
+        }
+
+        if (/\s|\u00A0/.test(ch)) {
+          const wsStart = i;
+          while (i < raw.length && /\s|\u00A0/.test(raw[i])) {
+            i++;
+          }
+          if (normalized.length > 0 && !pendingSpace) {
+            pendingSpace = {
+              node: textNode,
+              startOffset: wsStart,
+              endOffset: i,
+            };
+          }
+        } else {
+          if (pendingSpace) {
+            normalized += " ";
+            charMap.push(pendingSpace);
+            pendingSpace = null;
+          }
+          normalized += ch;
+          charMap.push({
+            node: textNode,
+            startOffset: i,
+            endOffset: i + 1,
+          });
+          i++;
+        }
+      }
+    }
+
+    if (!normalized || !SPEAKABLE_RE.test(normalized)) {
+      return;
+    }
+
+    const baseSpans = segmentSentenceSpans(normalized);
+    for (const baseSpan of baseSpans) {
+      const subSpans = splitLongSpan(normalized, baseSpan.start, baseSpan.end);
+
+      for (const span of subSpans) {
+        let start = span.start;
+        let end = span.end;
+
+        while (start < end && /\s/.test(normalized[start])) {
+          start++;
+        }
+        while (end > start && /\s/.test(normalized[end - 1])) {
+          end--;
+        }
+
+        if (end <= start) continue;
+
+        const slice = normalized.slice(start, end);
+        const speechText = cleanTextForSpeech(slice);
+        if (!speechText || !SPEAKABLE_RE.test(speechText)) continue;
+
+        const startRef = charMap[start];
+        const endRef = charMap[end - 1];
+        if (!startRef || !endRef) continue;
+
+        try {
+          const range = doc.createRange();
+          range.setStart(startRef.node, startRef.startOffset);
+          range.setEnd(endRef.node, endRef.endOffset);
+
+          sentences.push({
+            index: sentences.length,
+            text: slice,
+            speechText,
+            range,
+          });
+        } catch {
+          // Ignore invalid range edges
+        }
+      }
+    }
+  };
+
+  const walk = (node: Node) => {
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      const el = node as Element;
+      const tag = el.tagName.toUpperCase();
+
+      if (SKIP_TAGS.has(tag)) return;
+      if (el.getAttribute("aria-hidden") === "true") return;
+
+      const style = win ? win.getComputedStyle(el) : null;
+      if (
+        style &&
+        (style.display === "none" || style.visibility === "hidden")
+      ) {
+        return;
+      }
+
+      if (tag === "BR" || tag === "HR") {
+        flushBlock();
+        return;
+      }
+
+      const isBlock =
+        BLOCK_TAGS.has(tag) ||
+        (style ? BLOCK_DISPLAYS.has(style.display) : false);
+
+      if (isBlock) flushBlock();
+
+      for (let child = el.firstChild; child; child = child.nextSibling) {
+        walk(child);
+      }
+
+      if (isBlock) flushBlock();
+      return;
+    }
+
+    if (node.nodeType === Node.TEXT_NODE) {
+      currentTextNodes.push(node as Text);
+    }
+  };
+
+  walk(doc.body);
+  flushBlock();
+
+  return sentences;
+};
+
+export const findStartingSentenceIndex = (
+  sentences: ReadAloudSentence[],
+  viewerEl: HTMLElement | null | undefined,
+  doc: Document | null | undefined,
+): number => {
+  if (sentences.length === 0) return 0;
+  if (!viewerEl || !doc?.defaultView) return 0;
+
+  const epubContainer = viewerEl.querySelector(
+    ".epub-container",
+  ) as HTMLElement | null;
+  const viewportEl = epubContainer || viewerEl;
+  const viewportRect = viewportEl.getBoundingClientRect();
+  const iframeEl = doc.defaultView.frameElement as HTMLElement | null;
+  const iframeRect = iframeEl?.getBoundingClientRect();
+  const offsetTop = iframeRect ? iframeRect.top : 0;
+
+  for (let i = 0; i < sentences.length; i++) {
+    const rect = sentences[i].range.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) continue;
+
+    const bottomInViewport = offsetTop + rect.bottom - viewportRect.top;
+    if (bottomInViewport > 18) {
+      return i;
+    }
+  }
+
+  return 0;
+};
+
+interface SimpleRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+const mergeLineRects = (rects: DOMRect[]): SimpleRect[] => {
+  const filtered: SimpleRect[] = [];
+  for (const r of rects) {
+    if (r.width <= 1 || r.height <= 1) continue;
+    filtered.push({
+      left: r.left,
+      top: r.top,
+      right: r.right,
+      bottom: r.bottom,
+    });
+  }
+
+  if (filtered.length <= 1) return filtered;
+
+  filtered.sort((a, b) =>
+    Math.abs(a.top - b.top) < 4 ? a.left - b.left : a.top - b.top,
+  );
+
+  const merged: SimpleRect[] = [filtered[0]];
+  for (let i = 1; i < filtered.length; i++) {
+    const prev = merged[merged.length - 1];
+    const curr = filtered[i];
+
+    const sameLine =
+      Math.abs(prev.top - curr.top) <= 6 &&
+      Math.abs(prev.bottom - curr.bottom) <= 6;
+    const overlapsOrTouches = curr.left <= prev.right + 4;
+
+    if (sameLine && overlapsOrTouches) {
+      prev.left = Math.min(prev.left, curr.left);
+      prev.top = Math.min(prev.top, curr.top);
+      prev.right = Math.max(prev.right, curr.right);
+      prev.bottom = Math.max(prev.bottom, curr.bottom);
+    } else {
+      merged.push(curr);
+    }
+  }
+
+  return merged;
+};
+
+export const clearSentenceHighlight = (doc: Document | null | undefined) => {
+  if (!doc?.documentElement) return;
+  const existing = doc.documentElement.querySelectorAll(
+    `[${TTS_HIGHLIGHT_ATTR}="true"]`,
+  );
+  existing.forEach((el) => el.remove());
+};
+
+export const highlightSentenceRange = (
+  doc: Document | null | undefined,
+  range: Range | null | undefined,
+  isLight: boolean,
+) => {
+  if (!doc?.documentElement || !range) return;
+
+  clearSentenceHighlight(doc);
+
+  const win = doc.defaultView;
+  const scrollX = win?.scrollX ?? doc.documentElement.scrollLeft ?? 0;
+  const scrollY = win?.scrollY ?? doc.documentElement.scrollTop ?? 0;
+  const rects = mergeLineRects(Array.from(range.getClientRects()));
+
+  if (rects.length === 0) return;
+
+  const layer = doc.createElement("div");
+  layer.setAttribute(TTS_HIGHLIGHT_ATTR, "true");
+  layer.style.position = "absolute";
+  layer.style.top = "0";
+  layer.style.left = "0";
+  layer.style.width = "0";
+  layer.style.height = "0";
+  layer.style.pointerEvents = "none";
+  layer.style.zIndex = "1";
+
+  const bgColor = isLight
+    ? "rgba(217, 119, 6, 0.2)"
+    : "rgba(59, 130, 246, 0.25)";
+  const borderColor = isLight
+    ? "rgba(180, 83, 9, 0.55)"
+    : "rgba(96, 165, 250, 0.7)";
+
+  for (const r of rects) {
+    const box = doc.createElement("div");
+    box.style.position = "absolute";
+    box.style.left = `${r.left + scrollX - 2}px`;
+    box.style.top = `${r.top + scrollY}px`;
+    box.style.width = `${r.right - r.left + 4}px`;
+    box.style.height = `${r.bottom - r.top}px`;
+    box.style.backgroundColor = bgColor;
+    box.style.borderBottom = `1.5px solid ${borderColor}`;
+    box.style.borderRadius = "3px";
+    box.style.pointerEvents = "none";
+    layer.appendChild(box);
+  }
+
+  // Append to <html> after <body> so body DOM indices & CFIs remain untouched
+  doc.documentElement.appendChild(layer);
+};
+
+export const scrollSentenceIntoView = (
+  range: Range | null | undefined,
+  viewerEl: HTMLElement | null | undefined,
+  doc: Document | null | undefined,
+) => {
+  if (!range || !viewerEl || !doc?.defaultView) return;
+
+  const rect = range.getBoundingClientRect();
+  if (rect.width === 0 && rect.height === 0) return;
+
+  const epubContainer = viewerEl.querySelector(
+    ".epub-container",
+  ) as HTMLElement | null;
+  const docWin = doc.defaultView;
+  const docEl = doc.documentElement;
+
+  if (
+    epubContainer &&
+    epubContainer.scrollHeight > epubContainer.clientHeight + 2
+  ) {
+    const containerRect = epubContainer.getBoundingClientRect();
+    const iframeEl = docWin.frameElement as HTMLElement | null;
+    const iframeRect = iframeEl?.getBoundingClientRect();
+    const offsetTop = iframeRect ? iframeRect.top : 0;
+
+    const topInView = offsetTop + rect.top - containerRect.top;
+    const bottomInView = offsetTop + rect.bottom - containerRect.top;
+    const viewH = epubContainer.clientHeight;
+
+    if (topInView < 48 || bottomInView > viewH * 0.78) {
+      const targetOffset = viewH * 0.28;
+      const delta = topInView - targetOffset;
+      const maxTop = epubContainer.scrollHeight - viewH;
+      const nextTop = Math.max(
+        0,
+        Math.min(maxTop, epubContainer.scrollTop + delta),
+      );
+      epubContainer.scrollTo({ top: nextTop, behavior: "smooth" });
+    }
+    return;
+  }
+
+  if (docEl && docEl.scrollHeight > docEl.clientHeight + 2) {
+    const viewH = docEl.clientHeight || viewerEl.clientHeight;
+    if (rect.top < 48 || rect.bottom > viewH * 0.78) {
+      const targetOffset = viewH * 0.28;
+      const delta = rect.top - targetOffset;
+      const maxTop = docEl.scrollHeight - viewH;
+      const nextTop = Math.max(
+        0,
+        Math.min(maxTop, (docWin.scrollY ?? docEl.scrollTop ?? 0) + delta),
+      );
+      docWin.scrollTo({ top: nextTop, behavior: "smooth" });
+    }
+  }
+};

@@ -10,6 +10,23 @@ import {
   recordBookReadingStat,
   type HighlightColor,
 } from "../utils/sync";
+import {
+  PIPER_VOICES,
+  TTS_SPEED_OPTIONS,
+  TTS_SPEED_STORAGE_KEY,
+  TTS_VOICE_STORAGE_KEY,
+  clearSentenceHighlight,
+  extractChapterSentences,
+  findStartingSentenceIndex,
+  highlightSentenceRange,
+  scrollSentenceIntoView,
+  type ReadAloudSentence,
+  type TtsVoiceGender,
+} from "../utils/readAloud";
+import type {
+  WorkerInMessage,
+  WorkerOutMessage,
+} from "../utils/piperTtsWorker";
 
 interface readerProps {
   bookData: Book;
@@ -91,6 +108,9 @@ const HIGHLIGHT_COLOR_CONFIG: Record<
     streakClass: "bg-pink-500",
   },
 };
+
+const SILENT_WAV_DATA_URI =
+  "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
 
 const normalizeHighlightColor = (color: unknown): HighlightColor =>
   color === "orange" || color === "pink" || color === "blue" ? color : "blue";
@@ -480,6 +500,55 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
   const [showFontMenu, setShowFontMenu] = useState<boolean>(false);
   const [theme, setTheme] = useState<"dark" | "light">("dark");
 
+  // Read Aloud (Piper TTS) states & refs
+  const [ttsBarOpen, setTtsBarOpen] = useState<boolean>(false);
+  const [ttsIsPlaying, setTtsIsPlaying] = useState<boolean>(false);
+  const [ttsStage, setTtsStage] = useState<
+    "idle" | "downloading" | "loading" | "synthesizing" | "playing"
+  >("idle");
+  const [ttsDownloadPercent, setTtsDownloadPercent] = useState<number | null>(
+    null,
+  );
+  const [ttsVoice, setTtsVoice] = useState<TtsVoiceGender>("female");
+  const [ttsSpeed, setTtsSpeed] = useState<number>(1);
+  const [ttsError, setTtsError] = useState<string | null>(null);
+
+  const ttsWorkerRef = useRef<Worker | null>(null);
+  const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
+  const ttsAudioUnlockedRef = useRef<boolean>(false);
+  const ttsActiveBlobUrlRef = useRef<string | null>(null);
+  const ttsSessionGenRef = useRef<number>(0);
+  const ttsNextRequestIdRef = useRef<number>(0);
+  const ttsMinValidReqIdRef = useRef<number>(0);
+  const ttsPendingPromisesRef = useRef<
+    Map<
+      number,
+      {
+        resolve: (buf: ArrayBuffer) => void;
+        reject: (err: Error) => void;
+      }
+    >
+  >(new Map());
+  const ttsPrefetchMapRef = useRef<Map<string, Promise<ArrayBuffer>>>(
+    new Map(),
+  );
+  const ttsSentencesRef = useRef<ReadAloudSentence[]>([]);
+  const ttsDocRef = useRef<Document | null>(null);
+  const ttsIndexRef = useRef<number>(0);
+  const ttsChapterRunIdRef = useRef<number>(0);
+  const ttsVoiceRef = useRef<TtsVoiceGender>("female");
+  const ttsSpeedRef = useRef<number>(1);
+  const ttsIsPlayingRef = useRef<boolean>(false);
+  const ttsBarOpenRef = useRef<boolean>(false);
+  const ttsUserChangedVoiceRef = useRef<boolean>(false);
+  const ttsUserChangedSpeedRef = useRef<boolean>(false);
+  const ttsBookTitleRef = useRef<string>("");
+
+  ttsVoiceRef.current = ttsVoice;
+  ttsSpeedRef.current = ttsSpeed;
+  ttsIsPlayingRef.current = ttsIsPlaying;
+  ttsBarOpenRef.current = ttsBarOpen;
+
   // Keyboard navigation refs (avoid stale closures inside rendition listeners)
   const showSearchRef = useRef<boolean>(showSearch);
   showSearchRef.current = showSearch;
@@ -579,6 +648,720 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
     };
   };
 
+  // --- Read Aloud (Piper TTS) helpers ---
+
+  const getActiveReaderDoc = (): Document | null => {
+    const iframeDoc =
+      viewerRef.current?.querySelector("iframe")?.contentDocument ?? null;
+    if (iframeDoc?.body) return iframeDoc;
+    return activeContentsRef.current?.document ?? null;
+  };
+
+  const revokeTtsActiveBlobUrl = () => {
+    if (ttsActiveBlobUrlRef.current) {
+      URL.revokeObjectURL(ttsActiveBlobUrlRef.current);
+      ttsActiveBlobUrlRef.current = null;
+    }
+  };
+
+  const ensureTtsAudioElement = (): HTMLAudioElement => {
+    if (!ttsAudioRef.current) {
+      const audio = new Audio();
+      audio.preload = "auto";
+      ttsAudioRef.current = audio;
+    }
+    return ttsAudioRef.current;
+  };
+
+  const unlockTtsAudio = () => {
+    const audio = ensureTtsAudioElement();
+    if (ttsAudioUnlockedRef.current) return;
+    if (!audio.paused && audio.src) return;
+    try {
+      audio.src = SILENT_WAV_DATA_URI;
+      const playPromise = audio.play();
+      if (playPromise) {
+        playPromise
+          .then(() => {
+            ttsAudioUnlockedRef.current = true;
+          })
+          .catch(() => {});
+      }
+    } catch {
+      // Ignore audio unlock errors
+    }
+  };
+
+  const cancelPendingTtsWork = () => {
+    ttsSessionGenRef.current += 1;
+    ttsMinValidReqIdRef.current = ttsNextRequestIdRef.current + 1;
+
+    if (ttsWorkerRef.current) {
+      const cancelMsg: WorkerInMessage = {
+        type: "cancel",
+        minRequestId: ttsMinValidReqIdRef.current,
+      };
+      ttsWorkerRef.current.postMessage(cancelMsg);
+    }
+
+    ttsPendingPromisesRef.current.forEach(({ reject }) => {
+      reject(new Error("CANCELLED"));
+    });
+    ttsPendingPromisesRef.current.clear();
+    ttsPrefetchMapRef.current.clear();
+
+    const audio = ttsAudioRef.current;
+    if (audio) {
+      audio.onended = null;
+      audio.onerror = null;
+      audio.pause();
+      audio.removeAttribute("src");
+      audio.load();
+    }
+    revokeTtsActiveBlobUrl();
+  };
+
+  const ensureTtsWorker = (): Worker => {
+    if (ttsWorkerRef.current) return ttsWorkerRef.current;
+
+    const worker = new Worker(
+      new URL("../utils/piperTtsWorker.ts", import.meta.url),
+      { type: "module" },
+    );
+
+    worker.onmessage = (event: MessageEvent<WorkerOutMessage>) => {
+      const msg = event.data;
+      if (msg.requestId < ttsMinValidReqIdRef.current) {
+        return;
+      }
+
+      if (msg.type === "status") {
+        if (msg.stage === "downloading") {
+          setTtsStage("downloading");
+          setTtsDownloadPercent(0);
+        } else if (msg.stage === "loading") {
+          setTtsStage("loading");
+          setTtsDownloadPercent(null);
+        } else if (msg.stage === "ready") {
+          setTtsDownloadPercent(null);
+          if (ttsIsPlayingRef.current) {
+            setTtsStage("synthesizing");
+          }
+        }
+        return;
+      }
+
+      if (msg.type === "progress") {
+        setTtsStage("downloading");
+        setTtsDownloadPercent(msg.percent);
+        return;
+      }
+
+      if (msg.type === "result") {
+        const pending = ttsPendingPromisesRef.current.get(msg.requestId);
+        if (pending) {
+          ttsPendingPromisesRef.current.delete(msg.requestId);
+          pending.resolve(msg.buffer);
+        }
+        return;
+      }
+
+      if (msg.type === "error") {
+        const pending = ttsPendingPromisesRef.current.get(msg.requestId);
+        if (pending) {
+          ttsPendingPromisesRef.current.delete(msg.requestId);
+          pending.reject(new Error(msg.message));
+        }
+      }
+    };
+
+    worker.onerror = () => {
+      const err = new Error("Read Aloud speech engine encountered an error.");
+      ttsPendingPromisesRef.current.forEach(({ reject }) => reject(err));
+      ttsPendingPromisesRef.current.clear();
+      ttsPrefetchMapRef.current.clear();
+      setTtsIsPlaying(false);
+      setTtsStage("idle");
+      setTtsDownloadPercent(null);
+      setTtsError(err.message);
+    };
+
+    ttsWorkerRef.current = worker;
+    return worker;
+  };
+
+  const requestSentenceSynthesis = (
+    voice: TtsVoiceGender,
+    text: string,
+  ): Promise<ArrayBuffer> => {
+    const worker = ensureTtsWorker();
+    const requestId = ++ttsNextRequestIdRef.current;
+
+    return new Promise<ArrayBuffer>((resolve, reject) => {
+      ttsPendingPromisesRef.current.set(requestId, { resolve, reject });
+      const msg: WorkerInMessage = {
+        type: "synthesize",
+        requestId,
+        voiceId: PIPER_VOICES[voice].id,
+        text,
+      };
+      worker.postMessage(msg);
+    });
+  };
+
+  const getOrPrefetchSentenceAudio = (
+    chapterRunId: number,
+    index: number,
+    voice: TtsVoiceGender,
+  ): Promise<ArrayBuffer> | null => {
+    const sentence = ttsSentencesRef.current[index];
+    if (!sentence) return null;
+
+    const key = `${voice}::${chapterRunId}::${index}`;
+    const cached = ttsPrefetchMapRef.current.get(key);
+    if (cached) return cached;
+
+    // Prune older entries so RAM stays bounded during long reading sessions
+    for (const existingKey of Array.from(ttsPrefetchMapRef.current.keys())) {
+      const parts = existingKey.split("::");
+      const existingRun = Number(parts[1]);
+      const existingIdx = Number(parts[2]);
+      if (existingRun !== chapterRunId || existingIdx < index - 1) {
+        ttsPrefetchMapRef.current.delete(existingKey);
+      }
+    }
+
+    const promise = requestSentenceSynthesis(voice, sentence.speechText).catch(
+      (err) => {
+        ttsPrefetchMapRef.current.delete(key);
+        throw err;
+      },
+    );
+    ttsPrefetchMapRef.current.set(key, promise);
+    return promise;
+  };
+
+  const isRangeNearViewport = (
+    range: Range | null | undefined,
+    doc: Document | null | undefined,
+  ): boolean => {
+    if (!range || !viewerRef.current || !doc?.defaultView) return false;
+    const rect = range.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) return false;
+
+    const epubContainer = viewerRef.current.querySelector(
+      ".epub-container",
+    ) as HTMLElement | null;
+    const viewportEl = epubContainer || viewerRef.current;
+    const viewportRect = viewportEl.getBoundingClientRect();
+    const iframeEl = doc.defaultView.frameElement as HTMLElement | null;
+    const offsetTop = iframeEl ? iframeEl.getBoundingClientRect().top : 0;
+
+    const topInView = offsetTop + rect.top - viewportRect.top;
+    const bottomInView = offsetTop + rect.bottom - viewportRect.top;
+    return bottomInView > -120 && topInView < viewportRect.height + 120;
+  };
+
+  const prepareChapterSentences = (
+    doc: Document,
+    pickFromViewport: boolean,
+  ): number => {
+    const sentences = extractChapterSentences(doc);
+    ttsDocRef.current = doc;
+    ttsSentencesRef.current = sentences;
+    ttsChapterRunIdRef.current += 1;
+    ttsPrefetchMapRef.current.clear();
+
+    const startIdx = pickFromViewport
+      ? findStartingSentenceIndex(sentences, viewerRef.current, doc)
+      : 0;
+    ttsIndexRef.current = startIdx;
+    return startIdx;
+  };
+
+  const pauseReadAloud = (clearChapterSentences = false) => {
+    cancelPendingTtsWork();
+    setTtsIsPlaying(false);
+    setTtsStage("idle");
+    setTtsDownloadPercent(null);
+
+    if (clearChapterSentences) {
+      clearSentenceHighlight(ttsDocRef.current);
+      ttsSentencesRef.current = [];
+      ttsDocRef.current = null;
+      ttsIndexRef.current = 0;
+    }
+  };
+
+  const closeReadAloud = () => {
+    cancelPendingTtsWork();
+    clearSentenceHighlight(ttsDocRef.current);
+    ttsSentencesRef.current = [];
+    ttsDocRef.current = null;
+    ttsIndexRef.current = 0;
+    setTtsIsPlaying(false);
+    setTtsStage("idle");
+    setTtsDownloadPercent(null);
+    setTtsError(null);
+    setTtsBarOpen(false);
+  };
+
+  const terminateTtsEngine = () => {
+    cancelPendingTtsWork();
+    clearSentenceHighlight(ttsDocRef.current);
+    ttsSentencesRef.current = [];
+    ttsDocRef.current = null;
+    ttsIndexRef.current = 0;
+
+    if (ttsWorkerRef.current) {
+      ttsWorkerRef.current.terminate();
+      ttsWorkerRef.current = null;
+    }
+
+    if (ttsAudioRef.current) {
+      ttsAudioRef.current.onended = null;
+      ttsAudioRef.current.onerror = null;
+      ttsAudioRef.current.pause();
+      ttsAudioRef.current.removeAttribute("src");
+      ttsAudioRef.current = null;
+    }
+    ttsAudioUnlockedRef.current = false;
+  };
+
+  const advanceToNextChapterForTts = async (
+    prevDoc: Document | null,
+    expectedGen: number,
+  ): Promise<Document | null> => {
+    if (!rendition || !book) return null;
+
+    const currentLoc = rendition.currentLocation?.() as any;
+    const totalSpineItems = book.spine?.spineItems?.length ?? 0;
+    const currentSpineIndex = currentLoc?.start?.index;
+    if (
+      totalSpineItems > 0 &&
+      typeof currentSpineIndex === "number" &&
+      currentSpineIndex >= totalSpineItems - 1
+    ) {
+      return null;
+    }
+
+    hasUserInputRef.current = true;
+    scrollAnimTargetRef.current = null;
+
+    let settled = false;
+    let cleanupWait: () => void = () => {};
+
+    const renderedPromise = new Promise<Document | null>((resolve) => {
+      const onRendered = (_section: unknown, contents: any) => {
+        const doc =
+          contents?.document ||
+          viewerRef.current?.querySelector("iframe")?.contentDocument ||
+          null;
+        if (doc && doc !== prevDoc) {
+          settled = true;
+          cleanupWait?.();
+          resolve(doc);
+        }
+      };
+
+      const timeoutId = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          cleanupWait?.();
+          const fallbackDoc =
+            viewerRef.current?.querySelector("iframe")?.contentDocument || null;
+          resolve(fallbackDoc && fallbackDoc !== prevDoc ? fallbackDoc : null);
+        }
+      }, 2500);
+
+      cleanupWait = () => {
+        clearTimeout(timeoutId);
+        rendition.off("rendered", onRendered);
+      };
+
+      rendition.on("rendered", onRendered);
+    });
+
+    try {
+      await rendition.next();
+    } catch {
+      cleanupWait?.();
+      return null;
+    }
+
+    if (expectedGen !== ttsSessionGenRef.current || isClosingRef.current) {
+      cleanupWait?.();
+      return null;
+    }
+
+    const immediateDoc =
+      viewerRef.current?.querySelector("iframe")?.contentDocument || null;
+    if (immediateDoc && immediateDoc !== prevDoc && immediateDoc.body) {
+      cleanupWait?.();
+      return immediateDoc;
+    }
+
+    return renderedPromise;
+  };
+
+  const playSentenceAt = async (index: number, expectedGen: number) => {
+    if (expectedGen !== ttsSessionGenRef.current || isClosingRef.current) {
+      return;
+    }
+
+    // Handle reaching the end of the current chapter -> advance chapters seamlessly
+    if (index >= ttsSentencesRef.current.length) {
+      clearSentenceHighlight(ttsDocRef.current);
+
+      let nextDoc = await advanceToNextChapterForTts(
+        ttsDocRef.current,
+        expectedGen,
+      );
+      if (expectedGen !== ttsSessionGenRef.current || isClosingRef.current) {
+        return;
+      }
+
+      // Skip blank / image-only divider sections (up to 5)
+      let hops = 0;
+      while (nextDoc && hops < 5) {
+        await new Promise((r) => setTimeout(r, 80));
+        if (expectedGen !== ttsSessionGenRef.current || isClosingRef.current) {
+          return;
+        }
+        prepareChapterSentences(nextDoc, false);
+        if (ttsSentencesRef.current.length > 0) {
+          break;
+        }
+        hops += 1;
+        nextDoc = await advanceToNextChapterForTts(nextDoc, expectedGen);
+        if (expectedGen !== ttsSessionGenRef.current || isClosingRef.current) {
+          return;
+        }
+      }
+
+      if (!nextDoc || ttsSentencesRef.current.length === 0) {
+        setTtsIsPlaying(false);
+        setTtsStage("idle");
+        setTtsDownloadPercent(null);
+        return;
+      }
+
+      index = 0;
+    }
+
+    const sentence = ttsSentencesRef.current[index];
+    if (!sentence) {
+      setTtsIsPlaying(false);
+      setTtsStage("idle");
+      return;
+    }
+
+    ttsIndexRef.current = index;
+    const doc = ttsDocRef.current;
+    const chapterRunId = ttsChapterRunIdRef.current;
+    const voice = ttsVoiceRef.current;
+
+    highlightSentenceRange(doc, sentence.range, theme === "light");
+    scrollSentenceIntoView(sentence.range, viewerRef.current, doc);
+
+    setTtsError(null);
+    setTtsStage((prev) =>
+      prev === "downloading" || prev === "loading" ? prev : "synthesizing",
+    );
+
+    const synthPromise = getOrPrefetchSentenceAudio(chapterRunId, index, voice);
+    if (!synthPromise) {
+      setTtsIsPlaying(false);
+      setTtsStage("idle");
+      return;
+    }
+
+    // Look-ahead prefetch for the next sentence while this one prepares/plays
+    if (index + 1 < ttsSentencesRef.current.length) {
+      void getOrPrefetchSentenceAudio(chapterRunId, index + 1, voice);
+    }
+
+    let wavBuffer: ArrayBuffer;
+    try {
+      wavBuffer = await synthPromise;
+    } catch (err: unknown) {
+      if (
+        expectedGen !== ttsSessionGenRef.current ||
+        isClosingRef.current ||
+        (err instanceof Error && err.message === "CANCELLED")
+      ) {
+        return;
+      }
+
+      const message =
+        err instanceof Error ? err.message : "Failed to generate voice audio.";
+      const lower = message.toLowerCase();
+      if (
+        lower.includes("fetch") ||
+        lower.includes("network") ||
+        lower.includes("download") ||
+        lower.includes("failed to load")
+      ) {
+        setTtsError("Could not download voice. Check your internet connection.");
+        setTtsIsPlaying(false);
+        setTtsStage("idle");
+        setTtsDownloadPercent(null);
+        return;
+      }
+
+      // Skip isolated unpronounceable text edge cases cleanly
+      void playSentenceAt(index + 1, expectedGen);
+      return;
+    }
+
+    if (expectedGen !== ttsSessionGenRef.current || isClosingRef.current) {
+      return;
+    }
+
+    const audio = ensureTtsAudioElement();
+    revokeTtsActiveBlobUrl();
+    const blobUrl = URL.createObjectURL(
+      new Blob([wavBuffer], { type: "audio/wav" }),
+    );
+    ttsActiveBlobUrlRef.current = blobUrl;
+
+    audio.onended = () => {
+      if (expectedGen !== ttsSessionGenRef.current || isClosingRef.current) {
+        return;
+      }
+      revokeTtsActiveBlobUrl();
+      void playSentenceAt(index + 1, expectedGen);
+    };
+
+    audio.onerror = () => {
+      if (expectedGen !== ttsSessionGenRef.current || isClosingRef.current) {
+        return;
+      }
+      revokeTtsActiveBlobUrl();
+      void playSentenceAt(index + 1, expectedGen);
+    };
+
+    audio.src = blobUrl;
+    audio.defaultPlaybackRate = ttsSpeedRef.current;
+    audio.playbackRate = ttsSpeedRef.current;
+
+    try {
+      setTtsStage("playing");
+      setTtsDownloadPercent(null);
+      await audio.play();
+    } catch (err: unknown) {
+      if (expectedGen !== ttsSessionGenRef.current || isClosingRef.current) {
+        return;
+      }
+      const msg =
+        err instanceof Error && err.name === "NotAllowedError"
+          ? "Tap Play to resume audio."
+          : "Audio playback was interrupted.";
+      setTtsError(msg);
+      setTtsIsPlaying(false);
+      setTtsStage("idle");
+    }
+  };
+
+  const startOrResumeReadAloud = () => {
+    unlockTtsAudio();
+    hasUserInputRef.current = true;
+    setTtsBarOpen(true);
+    setTtsError(null);
+
+    const activeDoc = getActiveReaderDoc();
+    if (!activeDoc) {
+      setTtsError("Chapter is still loading. Try again in a moment.");
+      return;
+    }
+
+    let targetIndex = ttsIndexRef.current;
+    const sameDoc = ttsDocRef.current === activeDoc;
+    const hasSentences = ttsSentencesRef.current.length > 0;
+    const currentSentence = hasSentences
+      ? ttsSentencesRef.current[targetIndex]
+      : undefined;
+
+    if (
+      !sameDoc ||
+      !hasSentences ||
+      !currentSentence ||
+      !isRangeNearViewport(currentSentence.range, activeDoc)
+    ) {
+      targetIndex = prepareChapterSentences(activeDoc, true);
+    }
+
+    if (ttsSentencesRef.current.length === 0) {
+      setTtsError("No readable text found in this section.");
+      setTtsIsPlaying(false);
+      setTtsStage("idle");
+      return;
+    }
+
+    cancelPendingTtsWork();
+    const gen = ttsSessionGenRef.current;
+    setTtsIsPlaying(true);
+    void playSentenceAt(targetIndex, gen);
+  };
+
+  const handleOpenReadAloud = () => {
+    setShowFontMenu(false);
+    setShowHeaderFooter(false);
+    if (ttsBarOpenRef.current && ttsIsPlayingRef.current) {
+      return;
+    }
+    startOrResumeReadAloud();
+  };
+
+  const handleToggleTtsPlayPause = () => {
+    if (ttsIsPlayingRef.current) {
+      pauseReadAloud(false);
+      return;
+    }
+    startOrResumeReadAloud();
+  };
+
+  const handleStepTtsSentence = (delta: -1 | 1) => {
+    hasUserInputRef.current = true;
+    const activeDoc = getActiveReaderDoc();
+    if (!activeDoc) return;
+
+    if (ttsDocRef.current !== activeDoc || ttsSentencesRef.current.length === 0) {
+      prepareChapterSentences(activeDoc, true);
+    }
+
+    if (ttsSentencesRef.current.length === 0) return;
+
+    const currentIdx = ttsIndexRef.current;
+    const nextIdx =
+      delta < 0 ? Math.max(0, currentIdx - 1) : currentIdx + 1;
+
+    if (ttsIsPlayingRef.current) {
+      unlockTtsAudio();
+      cancelPendingTtsWork();
+      void playSentenceAt(nextIdx, ttsSessionGenRef.current);
+      return;
+    }
+
+    // When paused, let user step visually through sentences
+    const clampedIdx = Math.min(
+      Math.max(0, nextIdx),
+      ttsSentencesRef.current.length - 1,
+    );
+    ttsIndexRef.current = clampedIdx;
+    const sentence = ttsSentencesRef.current[clampedIdx];
+    if (sentence) {
+      highlightSentenceRange(ttsDocRef.current, sentence.range, theme === "light");
+      scrollSentenceIntoView(sentence.range, viewerRef.current, ttsDocRef.current);
+    }
+  };
+
+  const handleChangeTtsVoice = (nextVoice: TtsVoiceGender) => {
+    if (nextVoice === ttsVoiceRef.current) return;
+    ttsUserChangedVoiceRef.current = true;
+    const wasPlaying = ttsIsPlayingRef.current;
+    if (wasPlaying) {
+      unlockTtsAudio();
+    }
+
+    setTtsVoice(nextVoice);
+    ttsVoiceRef.current = nextVoice;
+    setTtsError(null);
+    void localforage.setItem(TTS_VOICE_STORAGE_KEY, nextVoice);
+
+    cancelPendingTtsWork();
+    if (wasPlaying) {
+      void playSentenceAt(ttsIndexRef.current, ttsSessionGenRef.current);
+    }
+  };
+
+  const cycleTtsSpeed = () => {
+    ttsUserChangedSpeedRef.current = true;
+    const idx = TTS_SPEED_OPTIONS.indexOf(
+      ttsSpeed as (typeof TTS_SPEED_OPTIONS)[number],
+    );
+    const nextSpeed = TTS_SPEED_OPTIONS[(idx + 1) % TTS_SPEED_OPTIONS.length];
+    setTtsSpeed(nextSpeed);
+    ttsSpeedRef.current = nextSpeed;
+    if (ttsAudioRef.current) {
+      ttsAudioRef.current.defaultPlaybackRate = nextSpeed;
+      ttsAudioRef.current.playbackRate = nextSpeed;
+    }
+    void localforage.setItem(TTS_SPEED_STORAGE_KEY, nextSpeed);
+  };
+
+  const ttsToggleRef = useRef<() => void>(() => {});
+  const ttsStepRef = useRef<(delta: -1 | 1) => void>(() => {});
+  const ttsCloseRef = useRef<() => void>(() => {});
+  ttsToggleRef.current = handleToggleTtsPlayPause;
+  ttsStepRef.current = handleStepTtsSentence;
+  ttsCloseRef.current = closeReadAloud;
+
+  // Keep active sentence highlight aligned after font size or theme changes
+  useEffect(() => {
+    if (!ttsBarOpen) return;
+    const doc = ttsDocRef.current;
+    const sentence = ttsSentencesRef.current[ttsIndexRef.current];
+    if (!doc || !sentence) return;
+
+    const timer = setTimeout(() => {
+      if (ttsDocRef.current === doc) {
+        highlightSentenceRange(doc, sentence.range, theme === "light");
+      }
+    }, 60);
+
+    return () => clearTimeout(timer);
+  }, [fontSize, theme, ttsBarOpen]);
+
+  // Sync MediaSession metadata & lock-screen / headset playback controls
+  useEffect(() => {
+    if (!("mediaSession" in navigator)) return;
+
+    if (!ttsBarOpen) {
+      try {
+        navigator.mediaSession.playbackState = "none";
+        navigator.mediaSession.setActionHandler("play", null);
+        navigator.mediaSession.setActionHandler("pause", null);
+        navigator.mediaSession.setActionHandler("previoustrack", null);
+        navigator.mediaSession.setActionHandler("nexttrack", null);
+        navigator.mediaSession.setActionHandler("stop", null);
+      } catch {
+        // Ignore unsupported actions
+      }
+      return;
+    }
+
+    try {
+      if (typeof MediaMetadata !== "undefined") {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: ttsBookTitleRef.current || "LytReader",
+          artist: currentChapter || "Read Aloud",
+          album: "LytReader",
+        });
+      }
+      navigator.mediaSession.playbackState = ttsIsPlaying
+        ? "playing"
+        : "paused";
+      navigator.mediaSession.setActionHandler("play", () => {
+        if (!ttsIsPlayingRef.current) ttsToggleRef.current();
+      });
+      navigator.mediaSession.setActionHandler("pause", () => {
+        if (ttsIsPlayingRef.current) ttsToggleRef.current();
+      });
+      navigator.mediaSession.setActionHandler("previoustrack", () => {
+        ttsStepRef.current(-1);
+      });
+      navigator.mediaSession.setActionHandler("nexttrack", () => {
+        ttsStepRef.current(1);
+      });
+      navigator.mediaSession.setActionHandler("stop", () => {
+        ttsCloseRef.current();
+      });
+    } catch {
+      // Ignore MediaSession errors on restricted browsers
+    }
+  }, [ttsBarOpen, ttsIsPlaying, currentChapter]);
+
   useEffect(() => {
     return () => {
       if (syncNoticeTimerRef.current) {
@@ -596,7 +1379,7 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
     return () => clearTimeout(t);
   }, [noteModal]);
 
-  // 1. Load saved font size and reader theme on initial mount
+  // 1. Load saved font size, reader theme, and local Read Aloud voice/speed on initial mount
   useEffect(() => {
     let cancelled = false;
     const loadSavedSettings = async () => {
@@ -614,6 +1397,31 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
         (savedTheme === "dark" || savedTheme === "light")
       ) {
         setTheme(savedTheme);
+      }
+      const savedVoice = await localforage.getItem<TtsVoiceGender>(
+        TTS_VOICE_STORAGE_KEY,
+      );
+      if (
+        !cancelled &&
+        !ttsUserChangedVoiceRef.current &&
+        (savedVoice === "female" || savedVoice === "male")
+      ) {
+        setTtsVoice(savedVoice);
+        ttsVoiceRef.current = savedVoice;
+      }
+      const savedSpeed = await localforage.getItem<number>(
+        TTS_SPEED_STORAGE_KEY,
+      );
+      if (
+        !cancelled &&
+        !ttsUserChangedSpeedRef.current &&
+        typeof savedSpeed === "number" &&
+        TTS_SPEED_OPTIONS.includes(
+          savedSpeed as (typeof TTS_SPEED_OPTIONS)[number],
+        )
+      ) {
+        setTtsSpeed(savedSpeed);
+        ttsSpeedRef.current = savedSpeed;
       }
     };
     loadSavedSettings();
@@ -1009,6 +1817,9 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
     }
 
     if (update.progressCfi) {
+      if (ttsBarOpenRef.current) {
+        pauseReadAloud(true);
+      }
       if (restoreTimerRef.current) {
         clearTimeout(restoreTimerRef.current);
         restoreTimerRef.current = null;
@@ -1092,6 +1903,7 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
     renderedHighlightColorsRef.current = new Map();
     highlightsByCfiRef.current = new Map();
     scrollAnimTargetRef.current = null;
+    ttsBookTitleRef.current = "";
     if (
       pendingSyncUpdateRef.current &&
       pendingSyncUpdateRef.current.bookId !== bookData.id
@@ -1215,6 +2027,14 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
       flow: "scrolled",
     } as any);
     activeRenditionRef.current = newRendition;
+
+    newBook.loaded.metadata
+      .then((meta: any) => {
+        if (!isDestroyed && meta?.title) {
+          ttsBookTitleRef.current = String(meta.title);
+        }
+      })
+      .catch(() => {});
 
     newRendition.hooks.content.register((contents: any) => {
       const doc = contents.document;
@@ -1878,6 +2698,12 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
 
     return () => {
       isDestroyed = true;
+      terminateTtsEngine();
+      setTtsBarOpen(false);
+      setTtsIsPlaying(false);
+      setTtsStage("idle");
+      setTtsDownloadPercent(null);
+      setTtsError(null);
       if (activeRenditionRef.current === newRendition) {
         activeRenditionRef.current = null;
       }
@@ -2753,6 +3579,7 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
   const handleClose = async () => {
     if (isClosingRef.current) return;
     isClosingRef.current = true;
+    closeReadAloud();
     try {
       await flushClosingPercentage();
     } catch (err) {
@@ -2812,6 +3639,9 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
                   : "border-white/[0.06] hover:bg-white/[0.06] text-zinc-200"
               }`}
               onClick={async () => {
+                if (ttsBarOpenRef.current) {
+                  pauseReadAloud(true);
+                }
                 const hadInputFocus = overlayInputFocusedRef.current;
                 overlayCfiRef.current = null;
                 overlayInputFocusedRef.current = false;
@@ -2895,6 +3725,9 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
             }`}
             style={{ paddingLeft: `${level * 1.1 + 0.75}rem` }}
             onClick={async () => {
+              if (ttsBarOpenRef.current) {
+                pauseReadAloud(true);
+              }
               overlayCfiRef.current = null;
               overlayInputFocusedRef.current = false;
               hasUserInputRef.current = true;
@@ -3181,6 +4014,12 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
 
     return () => clearTimeout(delayFn);
   }, [searchQuery, backwardsOnly, showSearch]);
+
+  const showTtsBar = ttsBarOpen && !showSidebar && !showSearch && !noteModal;
+  const isTtsBusy =
+    ttsStage === "downloading" ||
+    ttsStage === "loading" ||
+    ttsStage === "synthesizing";
 
   return (
     <>
@@ -3487,6 +4326,9 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
                       <button
                         key={i}
                         onClick={async () => {
+                          if (ttsBarOpenRef.current) {
+                            pauseReadAloud(true);
+                          }
                           const hadInputFocus = overlayInputFocusedRef.current;
                           overlayCfiRef.current = null;
                           overlayInputFocusedRef.current = false;
@@ -4073,11 +4915,251 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
             </div>
           )}
 
+        {/* FLOATING READ ALOUD MINI-PLAYER */}
+        {showTtsBar && (
+          <div
+            className={`fixed left-1/2 -translate-x-1/2 z-20 px-3 w-full max-w-md transition-all ${
+              showHeaderFooter ? "bottom-16" : "bottom-8"
+            }`}
+          >
+            <div
+              className={`rounded-2xl border shadow-2xl backdrop-blur-xl px-2.5 py-2 flex flex-col gap-1.5 ${
+                isLight
+                  ? "bg-[#fdfaf3]/95 text-stone-800 border-stone-900/10"
+                  : "bg-[#18181c]/95 text-zinc-100 border-white/10"
+              }`}
+            >
+              {(ttsStage === "downloading" || ttsStage === "loading") && (
+                <div className="px-1 flex flex-col gap-1">
+                  <div className="flex items-center justify-between text-[11px] font-medium">
+                    <span
+                      className={isLight ? "text-stone-600" : "text-zinc-300"}
+                    >
+                      {ttsStage === "downloading"
+                        ? `Downloading ${PIPER_VOICES[ttsVoice].label} voice...`
+                        : `Loading ${PIPER_VOICES[ttsVoice].label} voice...`}
+                    </span>
+                    {ttsStage === "downloading" &&
+                      ttsDownloadPercent !== null && (
+                        <span className="tabular-nums opacity-80">
+                          {ttsDownloadPercent}%
+                        </span>
+                      )}
+                  </div>
+                  <div
+                    className={`h-1 w-full rounded-full overflow-hidden ${
+                      isLight ? "bg-stone-900/10" : "bg-white/10"
+                    }`}
+                  >
+                    <div
+                      className={`h-full rounded-full transition-all duration-150 ${
+                        isLight ? "bg-blue-600" : "bg-blue-400"
+                      } ${
+                        ttsStage === "loading" || ttsDownloadPercent === null
+                          ? "w-full animate-pulse"
+                          : ""
+                      }`}
+                      style={
+                        ttsStage === "downloading" &&
+                        ttsDownloadPercent !== null
+                          ? { width: `${ttsDownloadPercent}%` }
+                          : undefined
+                      }
+                    />
+                  </div>
+                </div>
+              )}
+
+              {ttsError && (
+                <div
+                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-medium flex items-center justify-between gap-2 ${
+                    isLight
+                      ? "bg-rose-600/10 text-rose-700"
+                      : "bg-rose-500/15 text-rose-300"
+                  }`}
+                >
+                  <span className="leading-snug">{ttsError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setTtsError(null)}
+                    aria-label="Dismiss read aloud error"
+                    className="opacity-70 hover:opacity-100 cursor-pointer shrink-0 px-1"
+                  >
+                    ×
+                  </button>
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-1.5">
+                {/* Transport Controls */}
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handleStepTtsSentence(-1)}
+                    aria-label="Previous sentence"
+                    className={`p-1.5 rounded-xl border transition-colors cursor-pointer ${
+                      isLight
+                        ? "bg-stone-900/[0.04] hover:bg-stone-900/[0.1] border-stone-900/10 text-stone-700"
+                        : "bg-white/[0.06] hover:bg-white/[0.12] border-white/10 text-zinc-200"
+                    }`}
+                  >
+                    <svg
+                      className="w-3.5 h-3.5"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <polyline points="15 18 9 12 15 6" />
+                    </svg>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleToggleTtsPlayPause}
+                    aria-label={
+                      ttsIsPlaying ? "Pause read aloud" : "Play read aloud"
+                    }
+                    className={`w-8 h-8 rounded-xl border flex items-center justify-center transition-colors cursor-pointer ${
+                      isLight
+                        ? "bg-blue-600 hover:bg-blue-700 text-white border-blue-600"
+                        : "bg-blue-500 hover:bg-blue-600 text-white border-blue-500"
+                    }`}
+                  >
+                    {isTtsBusy && ttsIsPlaying ? (
+                      <span className="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin" />
+                    ) : ttsIsPlaying ? (
+                      <svg
+                        className="w-3.5 h-3.5"
+                        viewBox="0 0 24 24"
+                        fill="currentColor"
+                      >
+                        <rect x="6" y="5" width="4" height="14" rx="1" />
+                        <rect x="14" y="5" width="4" height="14" rx="1" />
+                      </svg>
+                    ) : (
+                      <svg
+                        className="w-3.5 h-3.5 translate-x-[0.5px]"
+                        viewBox="0 0 24 24"
+                        fill="currentColor"
+                      >
+                        <polygon points="6 4 20 12 6 20 6 4" />
+                      </svg>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleStepTtsSentence(1)}
+                    aria-label="Next sentence"
+                    className={`p-1.5 rounded-xl border transition-colors cursor-pointer ${
+                      isLight
+                        ? "bg-stone-900/[0.04] hover:bg-stone-900/[0.1] border-stone-900/10 text-stone-700"
+                        : "bg-white/[0.06] hover:bg-white/[0.12] border-white/10 text-zinc-200"
+                    }`}
+                  >
+                    <svg
+                      className="w-3.5 h-3.5"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <polyline points="9 18 15 12 9 6" />
+                    </svg>
+                  </button>
+                </div>
+
+                {/* Female / Male Voice Segmented Toggle */}
+                <div
+                  className={`p-0.5 rounded-xl grid grid-cols-2 gap-0.5 border ${
+                    isLight
+                      ? "bg-stone-900/[0.05] border-stone-900/10"
+                      : "bg-white/[0.05] border-white/10"
+                  }`}
+                >
+                  {(["female", "male"] as const).map((gender) => {
+                    const active = ttsVoice === gender;
+                    return (
+                      <button
+                        key={gender}
+                        type="button"
+                        onClick={() => handleChangeTtsVoice(gender)}
+                        className={`px-2 py-1 rounded-[10px] text-[11px] font-semibold transition-colors cursor-pointer ${
+                          active
+                            ? isLight
+                              ? "bg-white text-stone-900 shadow-sm"
+                              : "bg-white/15 text-white shadow-sm"
+                            : isLight
+                              ? "text-stone-500 hover:text-stone-800"
+                              : "text-zinc-400 hover:text-zinc-200"
+                        }`}
+                      >
+                        {PIPER_VOICES[gender].label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Speed & Close */}
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={cycleTtsSpeed}
+                    aria-label="Playback speed"
+                    className={`px-2 py-1.5 rounded-xl text-[11px] font-semibold tabular-nums border transition-colors cursor-pointer ${
+                      isLight
+                        ? "bg-stone-900/[0.04] hover:bg-stone-900/[0.1] border-stone-900/10 text-stone-700"
+                        : "bg-white/[0.06] hover:bg-white/[0.12] border-white/10 text-zinc-200"
+                    }`}
+                  >
+                    {ttsSpeed}×
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={closeReadAloud}
+                    aria-label="Close read aloud"
+                    className={`p-1.5 rounded-xl transition-colors cursor-pointer ${
+                      isLight
+                        ? "text-stone-500 hover:bg-stone-900/[0.08] hover:text-stone-800"
+                        : "text-zinc-400 hover:bg-white/[0.1] hover:text-white"
+                    }`}
+                  >
+                    <svg
+                      className="w-3.5 h-3.5"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <line x1="18" y1="6" x2="6" y2="18" />
+                      <line x1="6" y1="6" x2="18" y2="18" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* READER SYNC NOTIFICATION TOAST */}
         {syncNotice && (
           <div
             className={`fixed left-1/2 -translate-x-1/2 z-40 px-4 w-full max-w-md pointer-events-none transition-all ${
-              showHeaderFooter ? "bottom-16" : "bottom-9"
+              showTtsBar
+                ? showHeaderFooter
+                  ? "bottom-32"
+                  : "bottom-24"
+                : showHeaderFooter
+                  ? "bottom-16"
+                  : "bottom-9"
             }`}
           >
             <div
@@ -4170,7 +5252,7 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
                 : "bg-[#18181c]/92 text-zinc-100 border-white/[0.08]"
             }`}
           >
-            {/* Left Side: Typography & Reader Theme */}
+            {/* Left Side: Typography, Reader Theme & Read Aloud */}
             <div className="relative w-1/3">
               <button
                 onClick={() => setShowFontMenu(!showFontMenu)}
@@ -4233,6 +5315,40 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
                   >
                     {theme === "dark" ? "Light mode" : "Dark mode"}
                   </button>
+
+                  <div
+                    className={`border-t ${
+                      isLight ? "border-stone-900/10" : "border-white/10"
+                    }`}
+                  />
+
+                  <button
+                    onClick={handleOpenReadAloud}
+                    className={`w-full py-2 px-3 rounded-xl text-xs font-medium border transition-colors whitespace-nowrap flex items-center justify-center gap-1.5 cursor-pointer ${
+                      ttsBarOpen
+                        ? isLight
+                          ? "bg-blue-600/12 hover:bg-blue-600/20 text-blue-700 border-blue-600/20"
+                          : "bg-blue-500/18 hover:bg-blue-500/28 text-blue-300 border-blue-400/25"
+                        : isLight
+                          ? "bg-stone-900/[0.05] hover:bg-stone-900/[0.1] border-stone-900/10"
+                          : "bg-white/[0.07] hover:bg-white/[0.14] border-white/10"
+                    }`}
+                  >
+                    <svg
+                      className="w-3.5 h-3.5 shrink-0"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                      <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                      <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+                    </svg>
+                    <span>Read Aloud</span>
+                  </button>
                 </div>
               )}
             </div>
@@ -4241,6 +5357,9 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
             <div className="flex items-center gap-3 sm:gap-5">
               <button
                 onClick={() => {
+                  if (ttsBarOpenRef.current) {
+                    pauseReadAloud(true);
+                  }
                   hasUserInputRef.current = true;
                   scrollAnimTargetRef.current = null;
                   rendition?.prev();
@@ -4275,6 +5394,9 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
 
               <button
                 onClick={() => {
+                  if (ttsBarOpenRef.current) {
+                    pauseReadAloud(true);
+                  }
                   hasUserInputRef.current = true;
                   scrollAnimTargetRef.current = null;
                   rendition?.next();
