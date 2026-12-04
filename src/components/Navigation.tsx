@@ -21,6 +21,204 @@ interface NavigationProps {
   setIsLoggedInDropbox: React.Dispatch<React.SetStateAction<boolean>>;
   isSyncing: boolean;
   onSyncDropbox: () => void;
+  onOpenKeybinds: () => void;
+}
+
+interface KeybindsModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  isLight: boolean;
+}
+
+interface KeybindEntry {
+  keys: string[];
+  altKeys?: string[];
+  description: string;
+}
+
+const renderKeyCombo = (keys: string[], isLight: boolean) => (
+  <div className="flex items-center gap-1.5">
+    {keys.map((k, idx) => (
+      <span key={`${k}-${idx}`} className="flex items-center gap-1.5">
+        {idx > 0 && (
+          <span
+            className={`text-xs font-medium ${
+              isLight ? "text-stone-400" : "text-zinc-500"
+            }`}
+          >
+            +
+          </span>
+        )}
+        <kbd
+          className={`px-1.5 py-1 min-w-6 text-center rounded-md border text-xs leading-none font-mono font-semibold shadow-sm ${
+            isLight
+              ? "bg-white border-stone-900/15 text-stone-700"
+              : "bg-white/[0.08] border-white/15 text-zinc-200"
+          }`}
+        >
+          {k}
+        </kbd>
+      </span>
+    ))}
+  </div>
+);
+
+export function KeybindsModal({ isOpen, onClose, isLight }: KeybindsModalProps) {
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => window.removeEventListener("keydown", handleKeyDown, true);
+  }, [isOpen, onClose]);
+
+  if (!isOpen) return null;
+
+  const globalKeybinds: KeybindEntry[] = [
+    { keys: ["/"], description: "Open keyboard shortcuts" },
+  ];
+
+  const readerKeybinds: KeybindEntry[] = [
+    { keys: ["A"], description: "Scroll 30% up" },
+    { keys: ["S"], description: "Scroll 30% down" },
+    { keys: ["Space"], description: "Next page" },
+    { keys: ["Shift", "Space"], description: "Previous page" },
+    {
+      keys: ["Shift", "T"],
+      altKeys: ["Caps Lock", "T"],
+      description: "Toggle reader theme",
+    },
+    { keys: ["Esc"], description: "Close menu or return to shelf" },
+  ];
+
+  const readAloudKeybinds: KeybindEntry[] = [
+    { keys: ["Space"], description: "Play / pause Read Aloud" },
+    { keys: ["←"], description: "Previous line" },
+    { keys: ["→"], description: "Next line" },
+  ];
+
+  const shelfKeybinds: KeybindEntry[] = [
+    { keys: ["S"], description: "Sync library with Dropbox" },
+    {
+      keys: ["Shift", "T"],
+      altKeys: ["Caps Lock", "T"],
+      description: "Toggle shelf theme",
+    },
+    { keys: ["Esc"], description: "Close open menu, search, or modal" },
+  ];
+
+  const renderSection = (title: string, items: KeybindEntry[]) => (
+    <div className="space-y-2">
+      <p
+        className={`px-0.5 text-[10px] font-semibold uppercase tracking-widest ${
+          isLight ? "text-stone-500" : "text-zinc-400"
+        }`}
+      >
+        {title}
+      </p>
+      <div
+        className={`rounded-xl border divide-y ${
+          isLight
+            ? "bg-stone-900/[0.02] border-stone-900/[0.08] divide-stone-900/[0.06]"
+            : "bg-white/[0.03] border-white/[0.08] divide-white/[0.06]"
+        }`}
+      >
+        {items.map((item) => (
+          <div
+            key={`${title}-${item.description}`}
+            className="px-3.5 py-2.5 flex items-center justify-between gap-3"
+          >
+            <span
+              className={`text-xs sm:text-sm ${
+                isLight ? "text-stone-700" : "text-zinc-200"
+              }`}
+            >
+              {item.description}
+            </span>
+            <div className="flex flex-col items-end gap-1.5 shrink-0">
+              {renderKeyCombo(item.keys, isLight)}
+              {item.altKeys && (
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={`text-xs ${
+                      isLight ? "text-stone-500" : "text-zinc-400"
+                    }`}
+                  >
+                    or
+                  </span>
+                  {renderKeyCombo(item.altKeys, isLight)}
+                </div>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+
+  return (
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-sm p-4 flex items-center justify-center"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className={`w-full max-w-md max-h-[82vh] rounded-2xl border shadow-2xl flex flex-col overflow-hidden ${
+          isLight
+            ? "bg-[#fdfaf3] border-stone-900/10 text-stone-800"
+            : "bg-[#18181c] border-white/10 text-zinc-100"
+        }`}
+      >
+        {/* Card Header */}
+        <div
+          className={`px-4 py-3.5 border-b flex items-center justify-between ${
+            isLight ? "border-stone-900/[0.08]" : "border-white/[0.08]"
+          }`}
+        >
+          <h2 className="text-sm font-semibold tracking-tight">
+            Keyboard Shortcuts
+          </h2>
+          <button
+            type="button"
+            aria-label="Close keyboard shortcuts"
+            onClick={onClose}
+            className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+              isLight
+                ? "text-stone-500 hover:bg-stone-900/[0.07] hover:text-stone-800"
+                : "text-zinc-400 hover:bg-white/[0.08] hover:text-white"
+            }`}
+          >
+            <svg
+              className="w-4 h-4"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
+        </div>
+
+        {/* Card Body */}
+        <div className="flex-1 overflow-y-auto p-4 space-y-5">
+          {renderSection("Global", globalKeybinds)}
+          {renderSection("Reader", readerKeybinds)}
+          {renderSection("Read Aloud (When Active)", readAloudKeybinds)}
+          {renderSection("Shelf", shelfKeybinds)}
+        </div>
+      </div>
+    </div>
+  );
 }
 
 const computeBookId = async (
@@ -49,6 +247,7 @@ function Navigation({
   setIsLoggedInDropbox,
   isSyncing,
   onSyncDropbox,
+  onOpenKeybinds,
 }: NavigationProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const restoreInputRef = useRef<HTMLInputElement>(null);
@@ -56,7 +255,6 @@ function Navigation({
 
   const [showSidebar, setShowSidebar] = useState(false);
   const [showSearchBar, setShowSearchBar] = useState(false);
-  const [showKeybinds, setShowKeybinds] = useState(false);
 
   const isLight = shelfTheme === "light";
 
@@ -76,17 +274,6 @@ function Navigation({
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [showSidebar]);
-
-  useEffect(() => {
-    if (!showKeybinds) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setShowKeybinds(false);
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [showKeybinds]);
 
   const gatherAllData = async () => {
     const keys = await localforage.keys();
@@ -228,64 +415,6 @@ function Navigation({
       setShowSearchBar(true);
     }
   };
-
-  const readerKeybinds: {
-    keys: string[];
-    altKeys?: string[];
-    description: string;
-  }[] = [
-    { keys: ["A"], description: "Scroll 30% up" },
-    { keys: ["S"], description: "Scroll 30% down" },
-    { keys: ["Space"], description: "Next page" },
-    { keys: ["Shift", "Space"], description: "Previous page" },
-    {
-      keys: ["Shift", "T"],
-      altKeys: ["Caps Lock", "T"],
-      description: "Toggle reader theme",
-    },
-    { keys: ["Esc"], description: "Close menu or return to shelf" },
-  ];
-
-  const shelfKeybinds: {
-    keys: string[];
-    altKeys?: string[];
-    description: string;
-  }[] = [
-    { keys: ["S"], description: "Sync library with Dropbox" },
-    {
-      keys: ["Shift", "T"],
-      altKeys: ["Caps Lock", "T"],
-      description: "Toggle shelf theme",
-    },
-    { keys: ["Esc"], description: "Close open menu, search, or modal" },
-  ];
-
-  const renderKeyCombo = (keys: string[]) => (
-    <div className="flex items-center gap-1.5">
-      {keys.map((k, idx) => (
-        <span key={`${k}-${idx}`} className="flex items-center gap-1.5">
-          {idx > 0 && (
-            <span
-              className={`text-xs font-medium ${
-                isLight ? "text-stone-400" : "text-zinc-500"
-              }`}
-            >
-              +
-            </span>
-          )}
-          <kbd
-            className={`px-1.5 py-1 min-w-6 text-center rounded-md border text-xs leading-none font-mono font-semibold shadow-sm ${
-              isLight
-                ? "bg-white border-stone-900/15 text-stone-700"
-                : "bg-white/[0.08] border-white/15 text-zinc-200"
-            }`}
-          >
-            {k}
-          </kbd>
-        </span>
-      ))}
-    </div>
-  );
 
   return (
     <>
@@ -578,9 +707,7 @@ function Navigation({
 
                   <span
                     className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-                      isLight
-                        ? "bg-blue-600"
-                        : "bg-white/20"
+                      isLight ? "bg-blue-600" : "bg-white/20"
                     }`}
                   >
                     <span
@@ -751,7 +878,7 @@ function Navigation({
                   type="button"
                   onClick={() => {
                     setShowSidebar(false);
-                    setShowKeybinds(true);
+                    onOpenKeybinds();
                   }}
                   className={`w-full px-3.5 py-2.5 rounded-xl border text-sm font-medium flex items-center gap-2.5 transition-colors cursor-pointer ${
                     isLight
@@ -783,156 +910,6 @@ function Navigation({
               </div>
             </div>
           </aside>
-        </div>
-      )}
-
-      {/* FLOATING KEYBINDS CARD */}
-      {showKeybinds && (
-        <div
-          onClick={() => setShowKeybinds(false)}
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm p-4 flex items-center justify-center"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-md max-h-[82vh] rounded-2xl border shadow-2xl flex flex-col overflow-hidden ${
-              isLight
-                ? "bg-[#fdfaf3] border-stone-900/10 text-stone-800"
-                : "bg-[#18181c] border-white/10 text-zinc-100"
-            }`}
-          >
-            {/* Card Header */}
-            <div
-              className={`px-4 py-3.5 border-b flex items-center justify-between ${
-                isLight ? "border-stone-900/[0.08]" : "border-white/[0.08]"
-              }`}
-            >
-              <h2 className="text-sm font-semibold tracking-tight">
-                Keyboard Shortcuts
-              </h2>
-              <button
-                type="button"
-                aria-label="Close keyboard shortcuts"
-                onClick={() => setShowKeybinds(false)}
-                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-                  isLight
-                    ? "text-stone-500 hover:bg-stone-900/[0.07] hover:text-stone-800"
-                    : "text-zinc-400 hover:bg-white/[0.08] hover:text-white"
-                }`}
-              >
-                <svg
-                  className="w-4 h-4"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <line x1="18" y1="6" x2="6" y2="18" />
-                  <line x1="6" y1="6" x2="18" y2="18" />
-                </svg>
-              </button>
-            </div>
-
-            {/* Card Body */}
-            <div className="flex-1 overflow-y-auto p-4 space-y-5">
-              {/* Reader Shortcuts */}
-              <div className="space-y-2">
-                <p
-                  className={`px-0.5 text-[10px] font-semibold uppercase tracking-widest ${
-                    isLight ? "text-stone-500" : "text-zinc-400"
-                  }`}
-                >
-                  Reader
-                </p>
-                <div
-                  className={`rounded-xl border divide-y ${
-                    isLight
-                      ? "bg-stone-900/[0.02] border-stone-900/[0.08] divide-stone-900/[0.06]"
-                      : "bg-white/[0.03] border-white/[0.08] divide-white/[0.06]"
-                  }`}
-                >
-                  {readerKeybinds.map((item) => (
-                    <div
-                      key={item.description}
-                      className="px-3.5 py-2.5 flex items-center justify-between gap-3"
-                    >
-                      <span
-                        className={`text-xs sm:text-sm ${
-                          isLight ? "text-stone-700" : "text-zinc-200"
-                        }`}
-                      >
-                        {item.description}
-                      </span>
-                      <div className="flex flex-col items-end gap-1.5 shrink-0">
-                        {renderKeyCombo(item.keys)}
-                        {item.altKeys && (
-                          <div className="flex items-center gap-1.5">
-                            <span
-                              className={`text-xs ${
-                                isLight ? "text-stone-500" : "text-zinc-400"
-                              }`}
-                            >
-                              or
-                            </span>
-                            {renderKeyCombo(item.altKeys)}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Shelf Shortcuts */}
-              <div className="space-y-2">
-                <p
-                  className={`px-0.5 text-[10px] font-semibold uppercase tracking-widest ${
-                    isLight ? "text-stone-500" : "text-zinc-400"
-                  }`}
-                >
-                  Shelf
-                </p>
-                <div
-                  className={`rounded-xl border divide-y ${
-                    isLight
-                      ? "bg-stone-900/[0.02] border-stone-900/[0.08] divide-stone-900/[0.06]"
-                      : "bg-white/[0.03] border-white/[0.08] divide-white/[0.06]"
-                  }`}
-                >
-                  {shelfKeybinds.map((item) => (
-                    <div
-                      key={item.description}
-                      className="px-3.5 py-2.5 flex items-center justify-between gap-3"
-                    >
-                      <span
-                        className={`text-xs sm:text-sm ${
-                          isLight ? "text-stone-700" : "text-zinc-200"
-                        }`}
-                      >
-                        {item.description}
-                      </span>
-                      <div className="flex flex-col items-end gap-1.5 shrink-0">
-                        {renderKeyCombo(item.keys)}
-                        {item.altKeys && (
-                          <div className="flex items-center gap-1.5">
-                            <span
-                              className={`text-xs ${
-                                isLight ? "text-stone-500" : "text-zinc-400"
-                              }`}
-                            >
-                              or
-                            </span>
-                            {renderKeyCombo(item.altKeys)}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </div>
         </div>
       )}
     </>

@@ -11,17 +11,16 @@ import {
   type HighlightColor,
 } from "../utils/sync";
 import {
-  PIPER_VOICES,
+  PIPER_VOICE_ID,
   TTS_SPEED_OPTIONS,
   TTS_SPEED_STORAGE_KEY,
-  TTS_VOICE_STORAGE_KEY,
   clearSentenceHighlight,
   extractChapterSentences,
+  findSentenceIndexAtPoint,
   findStartingSentenceIndex,
   highlightSentenceRange,
   scrollSentenceIntoView,
   type ReadAloudSentence,
-  type TtsVoiceGender,
 } from "../utils/readAloud";
 import type {
   WorkerInMessage,
@@ -32,6 +31,10 @@ interface readerProps {
   bookData: Book;
   onClose: () => void;
   syncUpdate?: ReaderSyncUpdate | null;
+  showKeybinds?: boolean;
+  onOpenKeybinds?: () => void;
+  onCloseKeybinds?: () => void;
+  onThemeChange?: (theme: "dark" | "light") => void;
 }
 
 interface tocItem {
@@ -344,7 +347,15 @@ const compareCfis = (aCfi: string, bCfi: string): number => {
 const sortHighlightsDescending = (items: highlightItem[]): highlightItem[] =>
   [...items].sort((a, b) => compareCfis(b.cfi, a.cfi));
 
-export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
+export default function Reader({
+  bookData,
+  onClose,
+  syncUpdate,
+  showKeybinds = false,
+  onOpenKeybinds,
+  onCloseKeybinds,
+  onThemeChange,
+}: readerProps) {
   // Global book search states
   const lookupCfiRef = useRef<string | null>(null);
   const overlayCfiRef = useRef<string | null>(null);
@@ -416,6 +427,10 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
     pointerStartY: number;
     pointerMoved: boolean;
     lastTouchEndAt: number;
+    touchStartAt: number;
+    lastTouchHoldMs: number;
+    mouseDownAt: number;
+    lastMouseHoldMs: number;
   }>({
     activeTouch: false,
     startX: 0,
@@ -427,6 +442,10 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
     pointerStartY: 0,
     pointerMoved: false,
     lastTouchEndAt: 0,
+    touchStartAt: 0,
+    lastTouchHoldMs: 0,
+    mouseDownAt: 0,
+    lastMouseHoldMs: 0,
   });
   const highlightClickClaimedRef = useRef<boolean>(false);
   const lastTapDocRef = useRef<Document | null>(null);
@@ -499,6 +518,8 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
   const [fontSize, setFontSize] = useState<number>(100);
   const [showFontMenu, setShowFontMenu] = useState<boolean>(false);
   const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const themeRef = useRef<"dark" | "light">(theme);
+  themeRef.current = theme;
 
   // Read Aloud (Piper TTS) states & refs
   const [ttsBarOpen, setTtsBarOpen] = useState<boolean>(false);
@@ -509,7 +530,6 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
   const [ttsDownloadPercent, setTtsDownloadPercent] = useState<number | null>(
     null,
   );
-  const [ttsVoice, setTtsVoice] = useState<TtsVoiceGender>("female");
   const [ttsSpeed, setTtsSpeed] = useState<number>(1);
   const [ttsError, setTtsError] = useState<string | null>(null);
 
@@ -536,15 +556,13 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
   const ttsDocRef = useRef<Document | null>(null);
   const ttsIndexRef = useRef<number>(0);
   const ttsChapterRunIdRef = useRef<number>(0);
-  const ttsVoiceRef = useRef<TtsVoiceGender>("female");
   const ttsSpeedRef = useRef<number>(1);
   const ttsIsPlayingRef = useRef<boolean>(false);
   const ttsBarOpenRef = useRef<boolean>(false);
-  const ttsUserChangedVoiceRef = useRef<boolean>(false);
   const ttsUserChangedSpeedRef = useRef<boolean>(false);
   const ttsBookTitleRef = useRef<string>("");
+  const lastTtsKeyStepAtRef = useRef<number>(0);
 
-  ttsVoiceRef.current = ttsVoice;
   ttsSpeedRef.current = ttsSpeed;
   ttsIsPlayingRef.current = ttsIsPlaying;
   ttsBarOpenRef.current = ttsBarOpen;
@@ -556,6 +574,16 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
   showSidebarRef.current = showSidebar;
   const noteModalRef = useRef(noteModal);
   noteModalRef.current = noteModal;
+  const deleteMenuRef = useRef(deleteMenu);
+  deleteMenuRef.current = deleteMenu;
+  const showFontMenuRef = useRef<boolean>(showFontMenu);
+  showFontMenuRef.current = showFontMenu;
+  const showKeybindsRef = useRef<boolean>(showKeybinds);
+  showKeybindsRef.current = showKeybinds;
+  const onOpenKeybindsRef = useRef<() => void>(() => {});
+  onOpenKeybindsRef.current = onOpenKeybinds ?? (() => {});
+  const onCloseKeybindsRef = useRef<() => void>(() => {});
+  onCloseKeybindsRef.current = onCloseKeybinds ?? (() => {});
   const handleCloseRef = useRef<() => Promise<void> | void>(() => {});
   const toggleThemeRef = useRef<() => void>(() => {});
   const closeNoteModalRef = useRef<() => void>(() => {});
@@ -567,6 +595,10 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
     targetTop: number;
     setAt: number;
   } | null>(null);
+
+  useEffect(() => {
+    onThemeChange?.(theme);
+  }, [theme, onThemeChange]);
 
   const consumeActiveElapsedSec = (now = Date.now()): number => {
     const liveMs =
@@ -790,10 +822,7 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
     return worker;
   };
 
-  const requestSentenceSynthesis = (
-    voice: TtsVoiceGender,
-    text: string,
-  ): Promise<ArrayBuffer> => {
+  const requestSentenceSynthesis = (text: string): Promise<ArrayBuffer> => {
     const worker = ensureTtsWorker();
     const requestId = ++ttsNextRequestIdRef.current;
 
@@ -802,7 +831,7 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
       const msg: WorkerInMessage = {
         type: "synthesize",
         requestId,
-        voiceId: PIPER_VOICES[voice].id,
+        voiceId: PIPER_VOICE_ID,
         text,
       };
       worker.postMessage(msg);
@@ -812,26 +841,25 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
   const getOrPrefetchSentenceAudio = (
     chapterRunId: number,
     index: number,
-    voice: TtsVoiceGender,
   ): Promise<ArrayBuffer> | null => {
     const sentence = ttsSentencesRef.current[index];
     if (!sentence) return null;
 
-    const key = `${voice}::${chapterRunId}::${index}`;
+    const key = `${chapterRunId}::${index}`;
     const cached = ttsPrefetchMapRef.current.get(key);
     if (cached) return cached;
 
     // Prune older entries so RAM stays bounded during long reading sessions
     for (const existingKey of Array.from(ttsPrefetchMapRef.current.keys())) {
       const parts = existingKey.split("::");
-      const existingRun = Number(parts[1]);
-      const existingIdx = Number(parts[2]);
+      const existingRun = Number(parts[0]);
+      const existingIdx = Number(parts[1]);
       if (existingRun !== chapterRunId || existingIdx < index - 1) {
         ttsPrefetchMapRef.current.delete(existingKey);
       }
     }
 
-    const promise = requestSentenceSynthesis(voice, sentence.speechText).catch(
+    const promise = requestSentenceSynthesis(sentence.speechText).catch(
       (err) => {
         ttsPrefetchMapRef.current.delete(key);
         throw err;
@@ -1059,9 +1087,8 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
     ttsIndexRef.current = index;
     const doc = ttsDocRef.current;
     const chapterRunId = ttsChapterRunIdRef.current;
-    const voice = ttsVoiceRef.current;
 
-    highlightSentenceRange(doc, sentence.range, theme === "light");
+    highlightSentenceRange(doc, sentence.range, themeRef.current === "light");
     scrollSentenceIntoView(sentence.range, viewerRef.current, doc);
 
     setTtsError(null);
@@ -1069,7 +1096,7 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
       prev === "downloading" || prev === "loading" ? prev : "synthesizing",
     );
 
-    const synthPromise = getOrPrefetchSentenceAudio(chapterRunId, index, voice);
+    const synthPromise = getOrPrefetchSentenceAudio(chapterRunId, index);
     if (!synthPromise) {
       setTtsIsPlaying(false);
       setTtsStage("idle");
@@ -1078,7 +1105,7 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
 
     // Look-ahead prefetch for the next sentence while this one prepares/plays
     if (index + 1 < ttsSentencesRef.current.length) {
-      void getOrPrefetchSentenceAudio(chapterRunId, index + 1, voice);
+      void getOrPrefetchSentenceAudio(chapterRunId, index + 1);
     }
 
     let wavBuffer: ArrayBuffer;
@@ -1161,6 +1188,19 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
       setTtsIsPlaying(false);
       setTtsStage("idle");
     }
+  };
+
+  const jumpTtsToSentence = (targetIdx: number) => {
+    unlockTtsAudio();
+    hasUserInputRef.current = true;
+    setTtsError(null);
+    if (targetIdx < 0 || targetIdx >= ttsSentencesRef.current.length) {
+      return;
+    }
+    cancelPendingTtsWork();
+    const gen = ttsSessionGenRef.current;
+    setTtsIsPlaying(true);
+    void playSentenceAt(targetIdx, gen);
   };
 
   const startOrResumeReadAloud = () => {
@@ -1251,27 +1291,12 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
     ttsIndexRef.current = clampedIdx;
     const sentence = ttsSentencesRef.current[clampedIdx];
     if (sentence) {
-      highlightSentenceRange(ttsDocRef.current, sentence.range, theme === "light");
+      highlightSentenceRange(
+        ttsDocRef.current,
+        sentence.range,
+        themeRef.current === "light",
+      );
       scrollSentenceIntoView(sentence.range, viewerRef.current, ttsDocRef.current);
-    }
-  };
-
-  const handleChangeTtsVoice = (nextVoice: TtsVoiceGender) => {
-    if (nextVoice === ttsVoiceRef.current) return;
-    ttsUserChangedVoiceRef.current = true;
-    const wasPlaying = ttsIsPlayingRef.current;
-    if (wasPlaying) {
-      unlockTtsAudio();
-    }
-
-    setTtsVoice(nextVoice);
-    ttsVoiceRef.current = nextVoice;
-    setTtsError(null);
-    void localforage.setItem(TTS_VOICE_STORAGE_KEY, nextVoice);
-
-    cancelPendingTtsWork();
-    if (wasPlaying) {
-      void playSentenceAt(ttsIndexRef.current, ttsSessionGenRef.current);
     }
   };
 
@@ -1293,9 +1318,11 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
   const ttsToggleRef = useRef<() => void>(() => {});
   const ttsStepRef = useRef<(delta: -1 | 1) => void>(() => {});
   const ttsCloseRef = useRef<() => void>(() => {});
+  const jumpTtsToSentenceRef = useRef<(targetIdx: number) => void>(() => {});
   ttsToggleRef.current = handleToggleTtsPlayPause;
   ttsStepRef.current = handleStepTtsSentence;
   ttsCloseRef.current = closeReadAloud;
+  jumpTtsToSentenceRef.current = jumpTtsToSentence;
 
   // Keep active sentence highlight aligned after font size or theme changes
   useEffect(() => {
@@ -1379,7 +1406,7 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
     return () => clearTimeout(t);
   }, [noteModal]);
 
-  // 1. Load saved font size, reader theme, and local Read Aloud voice/speed on initial mount
+  // 1. Load saved font size, reader theme, and local Read Aloud speed on initial mount
   useEffect(() => {
     let cancelled = false;
     const loadSavedSettings = async () => {
@@ -1397,17 +1424,6 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
         (savedTheme === "dark" || savedTheme === "light")
       ) {
         setTheme(savedTheme);
-      }
-      const savedVoice = await localforage.getItem<TtsVoiceGender>(
-        TTS_VOICE_STORAGE_KEY,
-      );
-      if (
-        !cancelled &&
-        !ttsUserChangedVoiceRef.current &&
-        (savedVoice === "female" || savedVoice === "male")
-      ) {
-        setTtsVoice(savedVoice);
-        ttsVoiceRef.current = savedVoice;
       }
       const savedSpeed = await localforage.getItem<number>(
         TTS_SPEED_STORAGE_KEY,
@@ -1728,7 +1744,8 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
       "epubjs-hl",
       {
         fill: colorStyle.fill,
-        "fill-opacity": "0.3",
+        "fill-opacity": "1",
+        opacity: "0.3",
         "mix-blend-mode": "normal",
       },
     );
@@ -1921,6 +1938,10 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
       pointerStartY: 0,
       pointerMoved: false,
       lastTouchEndAt: 0,
+      touchStartAt: 0,
+      lastTouchHoldMs: 0,
+      mouseDownAt: 0,
+      lastMouseHoldMs: 0,
     };
     highlightClickClaimedRef.current = false;
     lastTapDocRef.current = null;
@@ -2008,6 +2029,11 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
     });
 
     const handleWindowMouseUp = () => {
+      const g = highlightGestureRef.current;
+      if (g.mouseDownAt > 0) {
+        g.lastMouseHoldMs = Date.now() - g.mouseDownAt;
+        g.mouseDownAt = 0;
+      }
       if (!isMouseDownRef.current) return;
       isMouseDownRef.current = false;
       const doc = lastTapDocRef.current;
@@ -2099,6 +2125,8 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
         g.startScrollTop = scroll.top;
         g.startScrollLeft = scroll.left;
         g.movedOrScrolled = false;
+        g.touchStartAt = Date.now();
+        g.lastTouchHoldMs = 0;
       };
 
       const handleTouchMove = (e: TouchEvent) => {
@@ -2155,7 +2183,10 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
         }
         if (e.touches.length === 0) {
           g.activeTouch = false;
-          g.lastTouchEndAt = Date.now();
+          const now = Date.now();
+          g.lastTouchEndAt = now;
+          g.lastTouchHoldMs = g.touchStartAt > 0 ? now - g.touchStartAt : 0;
+          g.touchStartAt = 0;
           const sel = doc.defaultView?.getSelection();
           if (sel && !sel.isCollapsed && sel.toString().trim()) {
             scheduleSelectionCommit(doc, contents);
@@ -2168,6 +2199,8 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
         g.activeTouch = false;
         g.movedOrScrolled = true;
         g.lastTouchEndAt = Date.now();
+        g.touchStartAt = 0;
+        g.lastTouchHoldMs = 9999;
         isMouseDownRef.current = false;
         clearSelectionCommitTimer();
       };
@@ -2186,10 +2219,15 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
         }
         const g = highlightGestureRef.current;
         if (!g.activeTouch && Date.now() - g.lastTouchEndAt > 600) {
+          g.lastTouchEndAt = 0;
           g.movedOrScrolled = false;
           isTouchSelectingRef.current = false;
           isMouseDownRef.current = true;
           clearSelectionCommitTimer();
+          if (e.button === 0) {
+            g.mouseDownAt = Date.now();
+            g.lastMouseHoldMs = 0;
+          }
         }
         g.pointerStartX = e.screenX;
         g.pointerStartY = e.screenY;
@@ -2211,6 +2249,11 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
       };
 
       const handleMouseUp = () => {
+        const g = highlightGestureRef.current;
+        if (g.mouseDownAt > 0) {
+          g.lastMouseHoldMs = Date.now() - g.mouseDownAt;
+          g.mouseDownAt = 0;
+        }
         if (!isMouseDownRef.current) return;
         isMouseDownRef.current = false;
         const sel = doc.defaultView?.getSelection();
@@ -2909,6 +2952,11 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
       if (e.key === "Escape") {
         if (e.repeat) return;
         e.preventDefault();
+        if (showKeybindsRef.current) {
+          e.stopPropagation();
+          onCloseKeybindsRef.current();
+          return;
+        }
         if (noteModalRef.current) {
           closeNoteModalRef.current();
           return;
@@ -2937,6 +2985,14 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
         return;
       }
 
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === "/") {
+        if (e.repeat) return;
+        e.preventDefault();
+        e.stopPropagation();
+        onOpenKeybindsRef.current();
+        return;
+      }
+
       const isToggleThemeKey =
         !e.ctrlKey &&
         !e.metaKey &&
@@ -2961,7 +3017,8 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
         if (
           showSearchRef.current ||
           showSidebarRef.current ||
-          noteModalRef.current
+          noteModalRef.current ||
+          showKeybindsRef.current
         ) {
           return;
         }
@@ -2973,12 +3030,54 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
         return;
       }
 
+      const isTtsKeyboardActive =
+        ttsBarOpenRef.current &&
+        !showSearchRef.current &&
+        !showSidebarRef.current &&
+        !noteModalRef.current &&
+        !showKeybindsRef.current;
+
       if (e.code === "Space") {
+        if (
+          isTtsKeyboardActive &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.altKey &&
+          !e.shiftKey
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.repeat) return;
+          ttsToggleRef.current();
+          return;
+        }
+        if (showKeybindsRef.current) {
+          e.preventDefault();
+          return;
+        }
+        if (ttsBarOpenRef.current && e.shiftKey) {
+          pauseReadAloud(true);
+        }
         hasUserInputRef.current = true;
         scrollAnimTargetRef.current = null;
         if (e.shiftKey) {
           rendition.prev();
         } else rendition.next();
+      } else if (
+        isTtsKeyboardActive &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        (e.code === "ArrowLeft" || e.code === "ArrowRight")
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        const now = Date.now();
+        if (e.repeat && now - lastTtsKeyStepAtRef.current < 180) {
+          return;
+        }
+        lastTtsKeyStepAtRef.current = now;
+        ttsStepRef.current(e.code === "ArrowLeft" ? -1 : 1);
       } else if (
         e.code === "ArrowUp" ||
         e.code === "ArrowDown" ||
@@ -2997,6 +3096,15 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
     const handleClick = (e: any) => {
       if (highlightClickClaimedRef.current) {
         return;
+      }
+
+      if (
+        ttsBarOpenRef.current &&
+        !ttsIsPlayingRef.current &&
+        !ttsAudioUnlockedRef.current &&
+        !pendingHighlight.current
+      ) {
+        unlockTtsAudio();
       }
 
       const timer = setTimeout(() => {
@@ -3018,6 +3126,10 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
           return;
         }
 
+        const hadMenuOpen = Boolean(
+          deleteMenuRef.current || showFontMenuRef.current,
+        );
+
         setDeleteMenu(null);
         setContextCardAnchor(null);
         setShowFontMenu(false);
@@ -3029,14 +3141,78 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
         const clickX = e.clientX % viewerWidth;
 
         if (clickX < viewerWidth * 0.01) {
+          if (ttsBarOpenRef.current) {
+            pauseReadAloud(true);
+          }
           hasUserInputRef.current = true;
           scrollAnimTargetRef.current = null;
           rendition.prev();
         } else if (clickX > viewerWidth * 0.99) {
+          if (ttsBarOpenRef.current) {
+            pauseReadAloud(true);
+          }
           hasUserInputRef.current = true;
           scrollAnimTargetRef.current = null;
           rendition.next();
         } else {
+          if (ttsBarOpenRef.current && !hadMenuOpen) {
+            const rawTarget = e.target as Node | null;
+            const targetEl =
+              rawTarget?.nodeType === 1
+                ? (rawTarget as Element)
+                : rawTarget?.parentElement;
+            const isLinkClick = Boolean(targetEl?.closest?.("a[href]"));
+            const clickDoc =
+              rawTarget?.ownerDocument ||
+              iframeWindow?.document ||
+              getActiveReaderDoc();
+
+            const g = highlightGestureRef.current;
+            const touchJustEnded =
+              g.activeTouch || Date.now() - g.lastTouchEndAt < 1000;
+            const scrollNow = getScrollOffsets(clickDoc);
+            const scrollChangedSinceTouch =
+              touchJustEnded &&
+              (Math.abs(scrollNow.top - g.startScrollTop) > 2 ||
+                Math.abs(scrollNow.left - g.startScrollLeft) > 2);
+            const isHoldOrScroll = touchJustEnded
+              ? g.movedOrScrolled ||
+                scrollChangedSinceTouch ||
+                g.lastTouchHoldMs > 320
+              : g.pointerMoved || g.lastMouseHoldMs > 320;
+            const isPrimaryButton =
+              typeof e.button !== "number" || e.button === 0;
+            const recentlySelected =
+              Date.now() - lastSelectedAtRef.current < 400;
+
+            if (
+              clickDoc &&
+              isPrimaryButton &&
+              !isLinkClick &&
+              !isHoldOrScroll &&
+              !recentlySelected &&
+              typeof e.clientX === "number" &&
+              typeof e.clientY === "number"
+            ) {
+              if (
+                ttsDocRef.current !== clickDoc ||
+                ttsSentencesRef.current.length === 0
+              ) {
+                prepareChapterSentences(clickDoc, false);
+              }
+              const clickedIdx = findSentenceIndexAtPoint(
+                ttsSentencesRef.current,
+                clickDoc,
+                e.clientX,
+                e.clientY,
+              );
+              if (clickedIdx !== -1) {
+                jumpTtsToSentenceRef.current(clickedIdx);
+                return;
+              }
+            }
+          }
+
           setShowHeaderFooter((prev) => !prev);
         }
       }, 0);
@@ -4648,7 +4824,7 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
         {/* THE VIEWER */}
         <div
           ref={viewerRef}
-          className={`flex-1 overflow-hidden relative z-0 [&_.epub-container]:overflow-x-hidden [&_.epub-container]:[scrollbar-width:none] [&_.epub-container::-webkit-scrollbar]:hidden ${
+          className={`flex-1 overflow-hidden relative z-0 [&_.epub-container]:overflow-x-hidden [&_.epub-container]:[scrollbar-width:none] [&_.epub-container::-webkit-scrollbar]:hidden [&_g.epubjs-hl]:opacity-30 [&_g.epubjs-hl]:[fill-opacity:1] [&_g.epubjs-hl_rect]:[fill-opacity:1] ${
             isLight ? "bg-[#fbf5e6]" : "bg-[#1c1c1c]"
           }`}
         ></div>
@@ -4918,12 +5094,12 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
         {/* FLOATING READ ALOUD MINI-PLAYER */}
         {showTtsBar && (
           <div
-            className={`fixed left-1/2 -translate-x-1/2 z-20 px-3 w-full max-w-md transition-all ${
+            className={`fixed left-1/2 -translate-x-1/2 z-20 px-3 w-full max-w-sm transition-all ${
               showHeaderFooter ? "bottom-16" : "bottom-8"
             }`}
           >
             <div
-              className={`rounded-2xl border shadow-2xl backdrop-blur-xl px-2.5 py-2 flex flex-col gap-1.5 ${
+              className={`rounded-2xl border shadow-2xl backdrop-blur-xl px-3 py-2.5 flex flex-col gap-2 ${
                 isLight
                   ? "bg-[#fdfaf3]/95 text-stone-800 border-stone-900/10"
                   : "bg-[#18181c]/95 text-zinc-100 border-white/10"
@@ -4936,8 +5112,8 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
                       className={isLight ? "text-stone-600" : "text-zinc-300"}
                     >
                       {ttsStage === "downloading"
-                        ? `Downloading ${PIPER_VOICES[ttsVoice].label} voice...`
-                        : `Loading ${PIPER_VOICES[ttsVoice].label} voice...`}
+                        ? "Downloading voice..."
+                        : "Loading voice..."}
                     </span>
                     {ttsStage === "downloading" &&
                       ttsDownloadPercent !== null && (
@@ -4983,28 +5159,42 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
                     type="button"
                     onClick={() => setTtsError(null)}
                     aria-label="Dismiss read aloud error"
-                    className="opacity-70 hover:opacity-100 cursor-pointer shrink-0 px-1"
+                    className="opacity-70 hover:opacity-100 cursor-pointer shrink-0 p-1.5 touch-manipulation"
                   >
                     ×
                   </button>
                 </div>
               )}
 
-              <div className="flex items-center justify-between gap-1.5">
+              <div className="flex items-center justify-between gap-2">
+                {/* Speed Control */}
+                <button
+                  type="button"
+                  onClick={cycleTtsSpeed}
+                  aria-label="Playback speed"
+                  className={`h-11 min-w-[3.25rem] px-3 rounded-xl text-xs sm:text-sm font-semibold tabular-nums border flex items-center justify-center transition-colors cursor-pointer touch-manipulation ${
+                    isLight
+                      ? "bg-stone-900/[0.05] hover:bg-stone-900/[0.1] active:bg-stone-900/15 border-stone-900/10 text-stone-700"
+                      : "bg-white/[0.07] hover:bg-white/[0.14] active:bg-white/20 border-white/10 text-zinc-200"
+                  }`}
+                >
+                  {ttsSpeed}×
+                </button>
+
                 {/* Transport Controls */}
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
                     onClick={() => handleStepTtsSentence(-1)}
-                    aria-label="Previous sentence"
-                    className={`p-1.5 rounded-xl border transition-colors cursor-pointer ${
+                    aria-label="Previous line"
+                    className={`w-11 h-11 rounded-xl border flex items-center justify-center transition-colors cursor-pointer touch-manipulation ${
                       isLight
-                        ? "bg-stone-900/[0.04] hover:bg-stone-900/[0.1] border-stone-900/10 text-stone-700"
-                        : "bg-white/[0.06] hover:bg-white/[0.12] border-white/10 text-zinc-200"
+                        ? "bg-stone-900/[0.05] hover:bg-stone-900/[0.1] active:bg-stone-900/15 border-stone-900/10 text-stone-700"
+                        : "bg-white/[0.07] hover:bg-white/[0.14] active:bg-white/20 border-white/10 text-zinc-200"
                     }`}
                   >
                     <svg
-                      className="w-3.5 h-3.5"
+                      className="w-5 h-5"
                       viewBox="0 0 24 24"
                       fill="none"
                       stroke="currentColor"
@@ -5022,17 +5212,17 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
                     aria-label={
                       ttsIsPlaying ? "Pause read aloud" : "Play read aloud"
                     }
-                    className={`w-8 h-8 rounded-xl border flex items-center justify-center transition-colors cursor-pointer ${
+                    className={`w-14 h-11 rounded-xl border flex items-center justify-center transition-colors cursor-pointer touch-manipulation ${
                       isLight
-                        ? "bg-blue-600 hover:bg-blue-700 text-white border-blue-600"
-                        : "bg-blue-500 hover:bg-blue-600 text-white border-blue-500"
+                        ? "bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white border-blue-600"
+                        : "bg-blue-500 hover:bg-blue-600 active:bg-blue-700 text-white border-blue-500"
                     }`}
                   >
                     {isTtsBusy && ttsIsPlaying ? (
-                      <span className="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin" />
+                      <span className="w-5 h-5 rounded-full border-2 border-white border-t-transparent animate-spin" />
                     ) : ttsIsPlaying ? (
                       <svg
-                        className="w-3.5 h-3.5"
+                        className="w-5 h-5"
                         viewBox="0 0 24 24"
                         fill="currentColor"
                       >
@@ -5041,7 +5231,7 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
                       </svg>
                     ) : (
                       <svg
-                        className="w-3.5 h-3.5 translate-x-[0.5px]"
+                        className="w-5 h-5 translate-x-[1px]"
                         viewBox="0 0 24 24"
                         fill="currentColor"
                       >
@@ -5053,15 +5243,15 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
                   <button
                     type="button"
                     onClick={() => handleStepTtsSentence(1)}
-                    aria-label="Next sentence"
-                    className={`p-1.5 rounded-xl border transition-colors cursor-pointer ${
+                    aria-label="Next line"
+                    className={`w-11 h-11 rounded-xl border flex items-center justify-center transition-colors cursor-pointer touch-manipulation ${
                       isLight
-                        ? "bg-stone-900/[0.04] hover:bg-stone-900/[0.1] border-stone-900/10 text-stone-700"
-                        : "bg-white/[0.06] hover:bg-white/[0.12] border-white/10 text-zinc-200"
+                        ? "bg-stone-900/[0.05] hover:bg-stone-900/[0.1] active:bg-stone-900/15 border-stone-900/10 text-stone-700"
+                        : "bg-white/[0.07] hover:bg-white/[0.14] active:bg-white/20 border-white/10 text-zinc-200"
                     }`}
                   >
                     <svg
-                      className="w-3.5 h-3.5"
+                      className="w-5 h-5"
                       viewBox="0 0 24 24"
                       fill="none"
                       stroke="currentColor"
@@ -5074,76 +5264,30 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
                   </button>
                 </div>
 
-                {/* Female / Male Voice Segmented Toggle */}
-                <div
-                  className={`p-0.5 rounded-xl grid grid-cols-2 gap-0.5 border ${
+                {/* Close Read Aloud */}
+                <button
+                  type="button"
+                  onClick={closeReadAloud}
+                  aria-label="Close read aloud"
+                  className={`w-11 h-11 rounded-xl border flex items-center justify-center transition-colors cursor-pointer touch-manipulation ${
                     isLight
-                      ? "bg-stone-900/[0.05] border-stone-900/10"
-                      : "bg-white/[0.05] border-white/10"
+                      ? "bg-stone-900/[0.04] text-stone-500 hover:bg-stone-900/[0.1] hover:text-stone-800 border-stone-900/10"
+                      : "bg-white/[0.05] text-zinc-400 hover:bg-white/[0.12] hover:text-white border-white/10"
                   }`}
                 >
-                  {(["female", "male"] as const).map((gender) => {
-                    const active = ttsVoice === gender;
-                    return (
-                      <button
-                        key={gender}
-                        type="button"
-                        onClick={() => handleChangeTtsVoice(gender)}
-                        className={`px-2 py-1 rounded-[10px] text-[11px] font-semibold transition-colors cursor-pointer ${
-                          active
-                            ? isLight
-                              ? "bg-white text-stone-900 shadow-sm"
-                              : "bg-white/15 text-white shadow-sm"
-                            : isLight
-                              ? "text-stone-500 hover:text-stone-800"
-                              : "text-zinc-400 hover:text-zinc-200"
-                        }`}
-                      >
-                        {PIPER_VOICES[gender].label}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Speed & Close */}
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={cycleTtsSpeed}
-                    aria-label="Playback speed"
-                    className={`px-2 py-1.5 rounded-xl text-[11px] font-semibold tabular-nums border transition-colors cursor-pointer ${
-                      isLight
-                        ? "bg-stone-900/[0.04] hover:bg-stone-900/[0.1] border-stone-900/10 text-stone-700"
-                        : "bg-white/[0.06] hover:bg-white/[0.12] border-white/10 text-zinc-200"
-                    }`}
+                  <svg
+                    className="w-5 h-5"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
                   >
-                    {ttsSpeed}×
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={closeReadAloud}
-                    aria-label="Close read aloud"
-                    className={`p-1.5 rounded-xl transition-colors cursor-pointer ${
-                      isLight
-                        ? "text-stone-500 hover:bg-stone-900/[0.08] hover:text-stone-800"
-                        : "text-zinc-400 hover:bg-white/[0.1] hover:text-white"
-                    }`}
-                  >
-                    <svg
-                      className="w-3.5 h-3.5"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    >
-                      <line x1="18" y1="6" x2="6" y2="18" />
-                      <line x1="6" y1="6" x2="18" y2="18" />
-                    </svg>
-                  </button>
-                </div>
+                    <line x1="18" y1="6" x2="6" y2="18" />
+                    <line x1="6" y1="6" x2="18" y2="18" />
+                  </svg>
+                </button>
               </div>
             </div>
           </div>
@@ -5229,7 +5373,8 @@ export default function Reader({ bookData, onClose, syncUpdate }: readerProps) {
         {/* PERSISTENT FOOTER */}
         {!showHeaderFooter && !showSidebar && (
           <div
-            className={`h-6 w-full shrink-0 flex items-center justify-between px-4 text-[10px] uppercase tracking-widest font-semibold relative z-10 ${
+            onClick={() => setShowHeaderFooter(true)}
+            className={`h-6 w-full shrink-0 flex items-center justify-between px-4 text-[10px] uppercase tracking-widest font-semibold relative z-10 cursor-pointer select-none ${
               isLight
                 ? "bg-[#fbf5e6] text-stone-500"
                 : "bg-[#1c1c1c] text-zinc-500"

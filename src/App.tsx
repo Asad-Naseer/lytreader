@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import "./App.css";
-import Navigation from "./components/Navigation.tsx";
+import Navigation, { KeybindsModal } from "./components/Navigation.tsx";
 import Shelf from "./components/Shelf.tsx";
 import Reader from "./components/Reader.tsx";
 import localforage from "localforage";
@@ -53,6 +53,8 @@ function App() {
   );
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [shelfTheme, setShelfTheme] = useState<ShelfTheme>("dark");
+  const [readerTheme, setReaderTheme] = useState<"dark" | "light">("dark");
+  const [showKeybinds, setShowKeybinds] = useState<boolean>(false);
 
   const [isLoggedInDropbox, setIsLoggedInDropbox] = useState<boolean>(false);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
@@ -62,6 +64,7 @@ function App() {
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pinnedIdsRef = useRef<Set<string>>(pinnedIds);
   const activeBookRef = useRef<Book | null>(activeBook);
+  const showKeybindsRef = useRef<boolean>(showKeybinds);
   const readerSyncIdRef = useRef<number>(0);
 
   useEffect(() => {
@@ -71,6 +74,18 @@ function App() {
   useEffect(() => {
     activeBookRef.current = activeBook;
   }, [activeBook]);
+
+  useEffect(() => {
+    showKeybindsRef.current = showKeybinds;
+  }, [showKeybinds]);
+
+  const handleOpenKeybinds = useCallback(() => {
+    setShowKeybinds(true);
+  }, []);
+
+  const handleCloseKeybinds = useCallback(() => {
+    setShowKeybinds(false);
+  }, []);
 
   const showToast = useCallback(
     (toast: SyncToastState, autoDismissMs?: number) => {
@@ -120,6 +135,13 @@ function App() {
 
       setPinnedIds(pinned);
       setBookStats(stats);
+
+      if (
+        result.appliedChanges.theme === "dark" ||
+        result.appliedChanges.theme === "light"
+      ) {
+        setReaderTheme(result.appliedChanges.theme);
+      }
 
       const deletedSet = new Set(result.deletedBookIds);
       setBooks((prev) => {
@@ -237,15 +259,19 @@ function App() {
 
     const initApp = async () => {
       try {
-        const [keys, savedTheme] = await Promise.all([
+        const [keys, savedTheme, savedReaderTheme] = await Promise.all([
           localforage.keys(),
           localforage.getItem<ShelfTheme>(SHELF_THEME_KEY),
+          localforage.getItem<"dark" | "light">("reader-theme"),
         ]);
 
         if (!active) return;
 
         if (savedTheme === "dark" || savedTheme === "light") {
           setShelfTheme(savedTheme);
+        }
+        if (savedReaderTheme === "dark" || savedReaderTheme === "light") {
+          setReaderTheme(savedReaderTheme);
         }
 
         const bookKeys = keys.filter((key) => key.startsWith("book-"));
@@ -303,11 +329,9 @@ function App() {
     });
   }, []);
 
-  // Shelf-only keyboard shortcuts (Dropbox sync with `s`, theme toggle with `Shift+T` or CapsLock+`t`)
+  // Global `/` shortcut to open Keybinds modal + Shelf-only keyboard shortcuts
   useEffect(() => {
-    if (activeBook) return;
-
-    const handleShelfKeyDown = (e: KeyboardEvent) => {
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
       if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
 
       const target = e.target as HTMLElement | null;
@@ -316,10 +340,19 @@ function App() {
         (target.tagName === "INPUT" ||
           target.tagName === "TEXTAREA" ||
           target.tagName === "SELECT" ||
-          target.isContentEditable)
+          (target.isContentEditable &&
+            !target.closest?.("[data-reader-content]")))
       ) {
         return;
       }
+
+      if (e.key === "/") {
+        e.preventDefault();
+        setShowKeybinds(true);
+        return;
+      }
+
+      if (activeBook || showKeybindsRef.current) return;
 
       const isToggleThemeKey =
         e.key === "T" ||
@@ -339,8 +372,8 @@ function App() {
       }
     };
 
-    window.addEventListener("keydown", handleShelfKeyDown);
-    return () => window.removeEventListener("keydown", handleShelfKeyDown);
+    window.addEventListener("keydown", handleGlobalKeyDown);
+    return () => window.removeEventListener("keydown", handleGlobalKeyDown);
   }, [activeBook, isLoggedInDropbox, handleToggleShelfTheme, runSync]);
 
   const handleOpenBook = (book: Book) => {
@@ -434,6 +467,7 @@ function App() {
             setIsLoggedInDropbox={setIsLoggedInDropbox}
             isSyncing={isSyncing}
             onSyncDropbox={runSync}
+            onOpenKeybinds={handleOpenKeybinds}
           />
 
           <Shelf
@@ -548,8 +582,18 @@ function App() {
           onClose={handleCloseBook}
           bookData={activeBook}
           syncUpdate={readerSyncUpdate}
+          showKeybinds={showKeybinds}
+          onOpenKeybinds={handleOpenKeybinds}
+          onCloseKeybinds={handleCloseKeybinds}
+          onThemeChange={setReaderTheme}
         />
       )}
+
+      <KeybindsModal
+        isOpen={showKeybinds}
+        onClose={handleCloseKeybinds}
+        isLight={(activeBook ? readerTheme : shelfTheme) === "light"}
+      />
     </>
   );
 }
