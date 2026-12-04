@@ -31,7 +31,6 @@ export interface ReaderSyncUpdate {
   bookId: string;
   progressCfi?: string;
   highlightsUpdated?: boolean;
-  fontSize?: number;
   theme?: "dark" | "light";
 }
 
@@ -41,6 +40,7 @@ interface SyncToastState {
 }
 
 const SHELF_THEME_KEY = "shelf-theme";
+const PAGE_SESSION_ID = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 function App() {
   const [books, setBooks] = useState<Book[]>([]);
@@ -64,8 +64,16 @@ function App() {
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pinnedIdsRef = useRef<Set<string>>(pinnedIds);
   const activeBookRef = useRef<Book | null>(activeBook);
+  const booksRef = useRef<Book[]>(books);
   const showKeybindsRef = useRef<boolean>(showKeybinds);
   const readerSyncIdRef = useRef<number>(0);
+  const readerCloseFnRef = useRef<(() => Promise<void> | void) | null>(null);
+  const historyTokenRef = useRef<number>(0);
+  const activeHistoryTokenRef = useRef<number | null>(null);
+  const isProgrammaticBackRef = useRef<boolean>(false);
+  const programmaticBackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
 
   useEffect(() => {
     pinnedIdsRef.current = pinnedIds;
@@ -76,8 +84,30 @@ function App() {
   }, [activeBook]);
 
   useEffect(() => {
+    booksRef.current = books;
+  }, [books]);
+
+  useEffect(() => {
     showKeybindsRef.current = showKeybinds;
   }, [showKeybinds]);
+
+  // Clear any stale reader history state left over from a previous page load/reload
+  useEffect(() => {
+    if (
+      !activeBookRef.current &&
+      window.history.state?.lytreaderView === "reader" &&
+      window.history.state?.sessionId !== PAGE_SESSION_ID
+    ) {
+      try {
+        window.history.replaceState(
+          { lytreaderView: "library", sessionId: PAGE_SESSION_ID },
+          "",
+        );
+      } catch {
+        // Ignore history restrictions if any
+      }
+    }
+  }, []);
 
   const handleOpenKeybinds = useCallback(() => {
     setShowKeybinds(true);
@@ -86,6 +116,13 @@ function App() {
   const handleCloseKeybinds = useCallback(() => {
     setShowKeybinds(false);
   }, []);
+
+  const handleRegisterReaderClose = useCallback(
+    (fn: (() => Promise<void> | void) | null) => {
+      readerCloseFnRef.current = fn;
+    },
+    [],
+  );
 
   const showToast = useCallback(
     (toast: SyncToastState, autoDismissMs?: number) => {
@@ -155,9 +192,35 @@ function App() {
 
       const currentActive = activeBookRef.current;
       if (currentActive && deletedSet.has(currentActive.id)) {
+        const pendingToken = activeHistoryTokenRef.current;
+        activeHistoryTokenRef.current = null;
         activeBookRef.current = null;
         setActiveBook(null);
         setReaderSyncUpdate(null);
+        if (
+          pendingToken !== null &&
+          window.history.state?.lytreaderView === "reader" &&
+          window.history.state?.token === pendingToken &&
+          window.history.state?.sessionId === PAGE_SESSION_ID
+        ) {
+          isProgrammaticBackRef.current = true;
+          if (programmaticBackTimerRef.current) {
+            clearTimeout(programmaticBackTimerRef.current);
+          }
+          programmaticBackTimerRef.current = setTimeout(() => {
+            programmaticBackTimerRef.current = null;
+            isProgrammaticBackRef.current = false;
+          }, 500);
+          try {
+            window.history.back();
+          } catch {
+            isProgrammaticBackRef.current = false;
+            if (programmaticBackTimerRef.current) {
+              clearTimeout(programmaticBackTimerRef.current);
+              programmaticBackTimerRef.current = null;
+            }
+          }
+        }
         showToast(
           {
             status: "success",
@@ -170,8 +233,6 @@ function App() {
 
       if (currentActive) {
         const bookUpdate = result.appliedChanges.bookUpdates[currentActive.id];
-        const hasFontSizeUpdate =
-          result.appliedChanges.fontSize !== undefined;
         const hasThemeUpdate = result.appliedChanges.theme !== undefined;
         const hasProgressUpdate = bookUpdate?.progressCfi !== undefined;
         const hasHighlightsUpdate = Boolean(bookUpdate?.highlightsUpdated);
@@ -179,7 +240,6 @@ function App() {
         if (
           hasProgressUpdate ||
           hasHighlightsUpdate ||
-          hasFontSizeUpdate ||
           hasThemeUpdate
         ) {
           setReaderSyncUpdate({
@@ -189,9 +249,6 @@ function App() {
               ? { progressCfi: bookUpdate.progressCfi }
               : {}),
             ...(hasHighlightsUpdate ? { highlightsUpdated: true } : {}),
-            ...(hasFontSizeUpdate
-              ? { fontSize: result.appliedChanges.fontSize }
-              : {}),
             ...(hasThemeUpdate
               ? { theme: result.appliedChanges.theme }
               : {}),
@@ -377,9 +434,38 @@ function App() {
   }, [activeBook, isLoggedInDropbox, handleToggleShelfTheme, runSync]);
 
   const handleOpenBook = (book: Book) => {
+    isProgrammaticBackRef.current = false;
+    if (programmaticBackTimerRef.current) {
+      clearTimeout(programmaticBackTimerRef.current);
+      programmaticBackTimerRef.current = null;
+    }
+
     activeBookRef.current = book;
     setReaderSyncUpdate(null);
     setActiveBook(book);
+
+    const token = ++historyTokenRef.current;
+    activeHistoryTokenRef.current = token;
+    try {
+      if (window.history.state?.lytreaderView === "reader") {
+        window.history.replaceState(
+          { lytreaderView: "library", sessionId: PAGE_SESSION_ID },
+          "",
+        );
+      }
+      window.history.pushState(
+        {
+          lytreaderView: "reader",
+          bookId: book.id,
+          token,
+          sessionId: PAGE_SESSION_ID,
+        },
+        "",
+      );
+    } catch {
+      // Ignore history restrictions if any
+    }
+
     void touchBookLastOpenedMeta(book.id);
     setBooks((prev) => {
       const reordered = [book, ...prev.filter((b) => b.id !== book.id)];
@@ -394,14 +480,136 @@ function App() {
   };
 
   const handleCloseBook = async () => {
+    const pendingToken = activeHistoryTokenRef.current;
+    activeHistoryTokenRef.current = null;
     activeBookRef.current = null;
     setActiveBook(null);
     setReaderSyncUpdate(null);
+    setShowKeybinds(false);
+
+    if (
+      pendingToken !== null &&
+      window.history.state?.lytreaderView === "reader" &&
+      window.history.state?.token === pendingToken &&
+      window.history.state?.sessionId === PAGE_SESSION_ID
+    ) {
+      isProgrammaticBackRef.current = true;
+      if (programmaticBackTimerRef.current) {
+        clearTimeout(programmaticBackTimerRef.current);
+      }
+      programmaticBackTimerRef.current = setTimeout(() => {
+        programmaticBackTimerRef.current = null;
+        isProgrammaticBackRef.current = false;
+      }, 500);
+      try {
+        window.history.back();
+      } catch {
+        isProgrammaticBackRef.current = false;
+        if (programmaticBackTimerRef.current) {
+          clearTimeout(programmaticBackTimerRef.current);
+          programmaticBackTimerRef.current = null;
+        }
+      }
+    }
+
     await loadLibraryMetadata();
     if (isLoggedInDropbox) {
       void runSync();
     }
   };
+
+  const handleCloseBookRef = useRef(handleCloseBook);
+  handleCloseBookRef.current = handleCloseBook;
+
+  // Handle browser / mobile Back button while reading so it returns to the library
+  useEffect(() => {
+    const handlePopState = (e: PopStateEvent) => {
+      const wasProgrammaticBack = isProgrammaticBackRef.current;
+      if (wasProgrammaticBack) {
+        isProgrammaticBackRef.current = false;
+        if (programmaticBackTimerRef.current) {
+          clearTimeout(programmaticBackTimerRef.current);
+          programmaticBackTimerRef.current = null;
+        }
+      }
+
+      if (activeBookRef.current && activeHistoryTokenRef.current !== null) {
+        if (
+          e.state?.lytreaderView === "reader" &&
+          e.state?.sessionId === PAGE_SESSION_ID &&
+          e.state?.token === activeHistoryTokenRef.current
+        ) {
+          return;
+        }
+        activeHistoryTokenRef.current = null;
+        setShowKeybinds(false);
+        if (
+          e.state?.lytreaderView === "reader" &&
+          e.state?.sessionId !== PAGE_SESSION_ID
+        ) {
+          try {
+            window.history.replaceState(
+              { lytreaderView: "library", sessionId: PAGE_SESSION_ID },
+              "",
+            );
+          } catch {
+            // Ignore history restrictions if any
+          }
+        }
+        if (readerCloseFnRef.current) {
+          void readerCloseFnRef.current();
+        } else {
+          void handleCloseBookRef.current();
+        }
+        return;
+      }
+
+      if (e.state?.lytreaderView === "reader") {
+        if (
+          e.state?.sessionId !== PAGE_SESSION_ID ||
+          wasProgrammaticBack
+        ) {
+          if (e.state?.sessionId !== PAGE_SESSION_ID) {
+            try {
+              window.history.replaceState(
+                { lytreaderView: "library", sessionId: PAGE_SESSION_ID },
+                "",
+              );
+            } catch {
+              // Ignore history restrictions if any
+            }
+          }
+          return;
+        }
+
+        if (!activeBookRef.current && typeof e.state?.bookId === "string") {
+          const target = booksRef.current.find((b) => b.id === e.state.bookId);
+          if (target) {
+            activeBookRef.current = target;
+            activeHistoryTokenRef.current =
+              typeof e.state.token === "number" ? e.state.token : null;
+            setReaderSyncUpdate(null);
+            setActiveBook(target);
+          } else {
+            try {
+              window.history.back();
+            } catch {
+              // Ignore history error
+            }
+          }
+        }
+      }
+    };
+
+    window.addEventListener("popstate", handlePopState);
+    return () => {
+      window.removeEventListener("popstate", handlePopState);
+      if (programmaticBackTimerRef.current) {
+        clearTimeout(programmaticBackTimerRef.current);
+        programmaticBackTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const handleDeleteBook = async (book: Book) => {
     if (!confirm(`Delete "${book.name}" from your library?`)) return;
@@ -580,6 +788,7 @@ function App() {
       ) : (
         <Reader
           onClose={handleCloseBook}
+          onRegisterClose={handleRegisterReaderClose}
           bookData={activeBook}
           syncUpdate={readerSyncUpdate}
           showKeybinds={showKeybinds}

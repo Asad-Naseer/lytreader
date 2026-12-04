@@ -1,5 +1,5 @@
 import type { Book, ReaderSyncUpdate } from "../App";
-import { useRef, useState, useEffect, useLayoutEffect } from "react";
+import { useRef, useState, useEffect } from "react";
 import ePub, { EpubCFI } from "epubjs";
 import localforage from "localforage";
 import {
@@ -11,25 +11,29 @@ import {
   type HighlightColor,
 } from "../utils/sync";
 import {
-  PIPER_VOICE_ID,
-  TTS_SPEED_OPTIONS,
-  TTS_SPEED_STORAGE_KEY,
-  clearSentenceHighlight,
-  extractChapterSentences,
-  findSentenceIndexAtPoint,
-  findStartingSentenceIndex,
-  highlightSentenceRange,
-  scrollSentenceIntoView,
-  type ReadAloudSentence,
-} from "../utils/readAloud";
-import type {
-  WorkerInMessage,
-  WorkerOutMessage,
-} from "../utils/piperTtsWorker";
+  HIGHLIGHT_COLOR_CONFIG,
+  normalizeHighlightColor,
+  sortHighlightsDescending,
+  type ContextCardAnchor,
+  type DeleteMenuState,
+  type HighlightItem,
+  type NoteModalState,
+  type TocItem,
+} from "./reader/readerUtils";
+import { useReadAloud } from "./reader/useReadAloud";
+import ReaderTopBar from "./reader/ReaderTopBar";
+import ReaderFooter from "./reader/ReaderFooter";
+import ReadAloudPlayer from "./reader/ReadAloudPlayer";
+import ReaderSyncToast from "./reader/ReaderSyncToast";
+import HighlightNoteModal from "./reader/HighlightNoteModal";
+import BookSearchModal from "./reader/BookSearchModal";
+import ReaderSidebar from "./reader/ReaderSidebar";
+import ReaderContextCard from "./reader/ReaderContextCard";
 
 interface readerProps {
   bookData: Book;
   onClose: () => void;
+  onRegisterClose?: (closeFn: (() => Promise<void> | void) | null) => void;
   syncUpdate?: ReaderSyncUpdate | null;
   showKeybinds?: boolean;
   onOpenKeybinds?: () => void;
@@ -37,319 +41,16 @@ interface readerProps {
   onThemeChange?: (theme: "dark" | "light") => void;
 }
 
-interface tocItem {
-  id: string;
-  href: string;
-  label: string;
-  subitems?: tocItem[];
-}
-
-interface highlightItem {
-  cfi: string;
-  text: string;
-  chapter?: string;
-  percentage?: number;
-  color?: HighlightColor;
-  colorUpdatedAt?: number;
-  note?: string;
-  noteUpdatedAt?: number;
-  createdAt?: number;
-}
-
-interface SearchResult {
-  cfi: string;
-  excerpt: string;
-  chapter: string;
-  percentage?: number;
-}
-
-interface ParsedCfiStep {
-  index: number;
-  indirection: boolean;
-}
-
-interface ParsedPointCfi {
-  steps: ParsedCfiStep[];
-  charOffset: number;
-  temporalOffset: number;
-  spatialX: number;
-  spatialY: number;
-}
-
-interface ParsedCfiRange {
-  start: ParsedPointCfi;
-  end: ParsedPointCfi;
-}
-
-const HIGHLIGHT_COLORS: HighlightColor[] = ["blue", "orange", "pink"];
-
-const HIGHLIGHT_COLOR_CONFIG: Record<
-  HighlightColor,
-  {
-    label: string;
-    fill: string;
-    dotClass: string;
-    streakClass: string;
-  }
-> = {
-  blue: {
-    label: "Blue",
-    fill: "#3b82f6",
-    dotClass: "bg-blue-500",
-    streakClass: "bg-blue-500",
-  },
-  orange: {
-    label: "Orange",
-    fill: "#f97316",
-    dotClass: "bg-orange-500",
-    streakClass: "bg-orange-500",
-  },
-  pink: {
-    label: "Pink",
-    fill: "#ec4899",
-    dotClass: "bg-pink-500",
-    streakClass: "bg-pink-500",
-  },
-};
-
-const SILENT_WAV_DATA_URI =
-  "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
-
-const normalizeHighlightColor = (color: unknown): HighlightColor =>
-  color === "orange" || color === "pink" || color === "blue" ? color : "blue";
-
-const unwrapCfi = (cfi: string): string => {
-  const trimmed = cfi.trim();
-  const match = /^epubcfi\((.*)\)$/i.exec(trimmed);
-  return match ? match[1] : trimmed;
-};
-
-const splitCfiTopLevelCommas = (core: string): string[] => {
-  const parts: string[] = [];
-  let start = 0;
-  let bracketDepth = 0;
-
-  for (let i = 0; i < core.length; i++) {
-    const ch = core[i];
-    if (ch === "^" && i + 1 < core.length) {
-      i++;
-      continue;
-    }
-    if (ch === "[") {
-      bracketDepth++;
-    } else if (ch === "]" && bracketDepth > 0) {
-      bracketDepth--;
-    } else if (ch === "," && bracketDepth === 0) {
-      parts.push(core.slice(start, i));
-      start = i + 1;
-    }
-  }
-
-  parts.push(core.slice(start));
-  return parts;
-};
-
-const parsePointCfi = (pointStr: string): ParsedPointCfi | null => {
-  const s = pointStr.trim();
-  if (!s) return null;
-
-  const steps: ParsedCfiStep[] = [];
-  let charOffset = -1;
-  let temporalOffset = -1;
-  let spatialX = -1;
-  let spatialY = -1;
-
-  const skipAssertions = (pos: number): number => {
-    let i = pos;
-    while (i < s.length && s[i] === "[") {
-      i++;
-      while (i < s.length) {
-        if (s[i] === "^" && i + 1 < s.length) {
-          i += 2;
-          continue;
-        }
-        if (s[i] === "]") {
-          i++;
-          break;
-        }
-        i++;
-      }
-    }
-    return i;
-  };
-
-  const readDigits = (pos: number): { value: number; next: number } | null => {
-    let end = pos;
-    while (end < s.length && s[end] >= "0" && s[end] <= "9") {
-      end++;
-    }
-    if (end === pos) return null;
-    return { value: Number(s.slice(pos, end)), next: end };
-  };
-
-  const readDecimal = (pos: number): { value: number; next: number } | null => {
-    let end = pos;
-    let seenDot = false;
-    while (end < s.length) {
-      const ch = s[end];
-      if (ch >= "0" && ch <= "9") {
-        end++;
-      } else if (ch === "." && !seenDot) {
-        seenDot = true;
-        end++;
-      } else {
-        break;
-      }
-    }
-    if (end === pos || s.slice(pos, end) === ".") return null;
-    return { value: Number(s.slice(pos, end)), next: end };
-  };
-
-  let i = 0;
-  while (i < s.length) {
-    let indirection = false;
-    if (s[i] === "!") {
-      indirection = true;
-      i++;
-      if (i < s.length && s[i] === "/") {
-        i++;
-      }
-    } else if (s[i] === "/") {
-      i++;
-    } else {
-      break;
-    }
-
-    const stepNum = readDigits(i);
-    if (!stepNum) return null;
-    steps.push({ index: stepNum.value, indirection });
-    i = skipAssertions(stepNum.next);
-
-    while (i < s.length && (s[i] === ":" || s[i] === "~" || s[i] === "@")) {
-      const marker = s[i];
-      i++;
-      if (marker === ":") {
-        const off = readDigits(i);
-        if (!off) return null;
-        charOffset = off.value;
-        i = skipAssertions(off.next);
-      } else if (marker === "~") {
-        const t = readDecimal(i);
-        if (!t) return null;
-        temporalOffset = t.value;
-        i = skipAssertions(t.next);
-      } else if (marker === "@") {
-        const x = readDecimal(i);
-        if (!x || s[x.next] !== ":") return null;
-        const y = readDecimal(x.next + 1);
-        if (!y) return null;
-        spatialX = x.value;
-        spatialY = y.value;
-        i = skipAssertions(y.next);
-      }
-    }
-  }
-
-  if (steps.length === 0 || i !== s.length) {
-    return null;
-  }
-
-  return { steps, charOffset, temporalOffset, spatialX, spatialY };
-};
-
-const parseCfiRange = (cfi: string): ParsedCfiRange | null => {
-  const core = unwrapCfi(cfi);
-  if (!core) return null;
-
-  const parts = splitCfiTopLevelCommas(core);
-  if (parts.length === 1) {
-    const point = parsePointCfi(parts[0]);
-    return point ? { start: point, end: point } : null;
-  }
-
-  if (parts.length === 3) {
-    const [base, startRel, endRel] = parts;
-    const start = parsePointCfi(base + startRel);
-    const end = parsePointCfi(base + endRel);
-    if (start && end) {
-      return { start, end };
-    }
-    if (start) {
-      return { start, end: start };
-    }
-  }
-
-  if (parts.length === 2) {
-    const first = parsePointCfi(parts[0]);
-    const second = parsePointCfi(parts[1]);
-    if (first && second) {
-      return { start: first, end: second };
-    }
-    const combined = parsePointCfi(parts[0] + parts[1]);
-    if (combined) {
-      return { start: combined, end: combined };
-    }
-    if (first) {
-      return { start: first, end: first };
-    }
-  }
-
-  return null;
-};
-
-const comparePointCfis = (a: ParsedPointCfi, b: ParsedPointCfi): number => {
-  const minLen = Math.min(a.steps.length, b.steps.length);
-  for (let i = 0; i < minLen; i++) {
-    if (a.steps[i].index !== b.steps[i].index) {
-      return a.steps[i].index - b.steps[i].index;
-    }
-    if (a.steps[i].indirection !== b.steps[i].indirection) {
-      return a.steps[i].indirection ? 1 : -1;
-    }
-  }
-  if (a.steps.length !== b.steps.length) {
-    return a.steps.length - b.steps.length;
-  }
-  if (a.charOffset !== b.charOffset) {
-    return a.charOffset - b.charOffset;
-  }
-  if (a.temporalOffset !== b.temporalOffset) {
-    return a.temporalOffset - b.temporalOffset;
-  }
-  if (a.spatialY !== b.spatialY) {
-    return a.spatialY - b.spatialY;
-  }
-  if (a.spatialX !== b.spatialX) {
-    return a.spatialX - b.spatialX;
-  }
-  return 0;
-};
-
-const compareCfis = (aCfi: string, bCfi: string): number => {
-  const parsedA = parseCfiRange(aCfi);
-  const parsedB = parseCfiRange(bCfi);
-
-  if (!parsedA && !parsedB) {
-    return aCfi.localeCompare(bCfi, undefined, {
-      numeric: true,
-      sensitivity: "base",
-    });
-  }
-  if (!parsedA) return -1;
-  if (!parsedB) return 1;
-
-  const startCmp = comparePointCfis(parsedA.start, parsedB.start);
-  if (startCmp !== 0) return startCmp;
-
-  return comparePointCfis(parsedA.end, parsedB.end);
-};
-
-const sortHighlightsDescending = (items: highlightItem[]): highlightItem[] =>
-  [...items].sort((a, b) => compareCfis(b.cfi, a.cfi));
+const WHEEL_OVERSCROLL_THRESHOLD = 360;
+const TOUCH_OVERSCROLL_THRESHOLD = 115;
+const WHEEL_BOUNDARY_SETTLE_MS = 160;
+const MOUSE_DBLCLICK_GUARD_MS = 150;
+const IMAGE_HOLD_MS = 320;
 
 export default function Reader({
   bookData,
   onClose,
+  onRegisterClose,
   syncUpdate,
   showKeybinds = false,
   onOpenKeybinds,
@@ -363,11 +64,7 @@ export default function Reader({
   const overlayInputFocusedRef = useRef<boolean>(false);
   const [showSearch, setShowSearch] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>("");
-  const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
-  const [isSearching, setIsSearching] = useState<boolean>(false);
-  const searchIdRef = useRef<number>(0);
   const [backwardsOnly, setBackwardsOnly] = useState<boolean>(false);
-  const prevSearchQueryRef = useRef<string>("");
 
   // Active reading WPM & daily progress tracking refs
   const readingAnchorRef = useRef<{ cfi: string; timestamp: number } | null>(
@@ -397,24 +94,17 @@ export default function Reader({
   const renderedHighlightColorsRef = useRef<Map<string, HighlightColor>>(
     new Map(),
   );
-  const syncAppliedFontSizeRef = useRef<boolean>(false);
   const syncAppliedThemeRef = useRef<boolean>(false);
 
   const viewerRef = useRef<HTMLDivElement>(null);
   const readerContainerRef = useRef<HTMLDivElement>(null);
-  const contextCardRef = useRef<HTMLDivElement>(null);
-  const [contextCardAnchor, setContextCardAnchor] = useState<{
-    x: number;
-    top: number;
-    bottom: number;
-  } | null>(null);
-  const [contextCardCoords, setContextCardCoords] = useState<{
-    left: number;
-    top: number;
-  } | null>(null);
+  const readerViewportRef = useRef<HTMLDivElement>(null);
+  const [contextCardAnchor, setContextCardAnchor] =
+    useState<ContextCardAnchor | null>(null);
 
   const locationsPromiseRef = useRef<Promise<any> | null>(null);
   const pendingHighlight = useRef<{ cfi: string; contents: any } | null>(null);
+  const pendingHighlightSaveRef = useRef<Map<string, Promise<void>>>(new Map());
   const lastTapViewportRef = useRef<{ x: number; y: number } | null>(null);
   const highlightGestureRef = useRef<{
     activeTouch: boolean;
@@ -447,6 +137,25 @@ export default function Reader({
     mouseDownAt: 0,
     lastMouseHoldMs: 0,
   });
+  const viewerGestureRef = useRef<{
+    activeTouch: boolean;
+    startX: number;
+    startY: number;
+    touchMoved: boolean;
+    lastTouchEndAt: number;
+    pointerStartX: number;
+    pointerStartY: number;
+    pointerMoved: boolean;
+  }>({
+    activeTouch: false,
+    startX: 0,
+    startY: 0,
+    touchMoved: false,
+    lastTouchEndAt: 0,
+    pointerStartX: 0,
+    pointerStartY: 0,
+    pointerMoved: false,
+  });
   const highlightClickClaimedRef = useRef<boolean>(false);
   const lastTapDocRef = useRef<Document | null>(null);
   const lastSelectedAtRef = useRef<number>(0);
@@ -464,27 +173,73 @@ export default function Reader({
   const selectionEmptyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
+  const pointerSelectionDismissTimerRef = useRef<ReturnType<
+    typeof setTimeout
+  > | null>(null);
+  const dismissedSelectionOnPointerRef = useRef<boolean>(false);
+  const pendingBarToggleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+
+  // Image hold & double-click viewer refs
+  const heldImageRef = useRef<{
+    el: HTMLElement;
+    prevTransition: string;
+    prevTransform: string;
+    prevOpacity: string;
+    ready: boolean;
+    timer: ReturnType<typeof setTimeout> | null;
+  } | null>(null);
+  const suppressImageTapUntilRef = useRef<number>(0);
+  const lastImageDblOpenedAtRef = useRef<number>(0);
+  const openedImageBlobUrlsRef = useRef<string[]>([]);
+
+  // Chapter boundary overscroll animation state & refs
+  const [chapterOverscroll, setChapterOverscroll] = useState<{
+    direction: "prev" | "next";
+    progress: number;
+  } | null>(null);
+  const chapterOverscrollRef = useRef<{
+    direction: "prev" | "next" | null;
+    amount: number;
+    cooldownUntil: number;
+    wheelIdleTimer: ReturnType<typeof setTimeout> | null;
+    clearAnimTimer: ReturnType<typeof setTimeout> | null;
+    wasAtTop: boolean;
+    wasAtBottom: boolean;
+    reachedTopAt: number;
+    reachedBottomAt: number;
+    touchActive: boolean;
+    touchLastY: number;
+    touchPrevAtTop: boolean;
+    touchPrevAtBottom: boolean;
+    touchReadyToTrigger: boolean;
+  }>({
+    direction: null,
+    amount: 0,
+    cooldownUntil: 0,
+    wheelIdleTimer: null,
+    clearAnimTimer: null,
+    wasAtTop: false,
+    wasAtBottom: false,
+    reachedTopAt: 0,
+    reachedBottomAt: 0,
+    touchActive: false,
+    touchLastY: 0,
+    touchPrevAtTop: false,
+    touchPrevAtBottom: false,
+    touchReadyToTrigger: false,
+  });
 
   const [selectionText, setSelectionText] = useState<string>("");
   const bookHighlightsKey = `highlights-${bookData.id}`;
   const bookLocationsKey = `locations-${bookData.id}`;
 
-  const [highlightsList, setHighlightsList] = useState<highlightItem[]>([]);
+  const [highlightsList, setHighlightsList] = useState<HighlightItem[]>([]);
   const [highlightsSearch, setHighlightsSearch] = useState<string>("");
-  const [deleteMenu, setDeleteMenu] = useState<{
-    cfi: string;
-    hasNote?: boolean;
-    color: HighlightColor;
-    showColors?: boolean;
-  } | null>(null);
-  const highlightsByCfiRef = useRef<Map<string, highlightItem>>(new Map());
-  const [noteModal, setNoteModal] = useState<{
-    cfi: string;
-    highlightText: string;
-    initialNote: string;
-  } | null>(null);
-  const [noteDraft, setNoteDraft] = useState<string>("");
-  const noteTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const [deleteMenu, setDeleteMenu] = useState<DeleteMenuState | null>(null);
+  const highlightsByCfiRef = useRef<Map<string, HighlightItem>>(new Map());
+  const [noteModal, setNoteModal] = useState<NoteModalState | null>(null);
 
   const [book, setBook] = useState<any>(null);
   const [rendition, setRendition] = useState<any>(null);
@@ -502,70 +257,12 @@ export default function Reader({
   const [sidebarTab, setSidebarTab] = useState<"toc" | "highlights" | "photos">(
     "toc",
   );
-  const [photosList, setPhotosList] = useState<string[]>([]);
-  const [photosLoading, setPhotosLoading] = useState<boolean>(false);
-  const photoBlobUrlsRef = useRef<string[]>([]);
-  const [toc, setToc] = useState<tocItem[]>([]);
-
-  const highlightQuery = searchQuery.trim();
-  const safeRegex = highlightQuery
-    ? new RegExp(
-        `(${highlightQuery.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})`,
-        "gi",
-      )
-    : null;
+  const [toc, setToc] = useState<TocItem[]>([]);
 
   const [fontSize, setFontSize] = useState<number>(100);
   const [showFontMenu, setShowFontMenu] = useState<boolean>(false);
   const [theme, setTheme] = useState<"dark" | "light">("dark");
-  const themeRef = useRef<"dark" | "light">(theme);
-  themeRef.current = theme;
-
-  // Read Aloud (Piper TTS) states & refs
-  const [ttsBarOpen, setTtsBarOpen] = useState<boolean>(false);
-  const [ttsIsPlaying, setTtsIsPlaying] = useState<boolean>(false);
-  const [ttsStage, setTtsStage] = useState<
-    "idle" | "downloading" | "loading" | "synthesizing" | "playing"
-  >("idle");
-  const [ttsDownloadPercent, setTtsDownloadPercent] = useState<number | null>(
-    null,
-  );
-  const [ttsSpeed, setTtsSpeed] = useState<number>(1);
-  const [ttsError, setTtsError] = useState<string | null>(null);
-
-  const ttsWorkerRef = useRef<Worker | null>(null);
-  const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
-  const ttsAudioUnlockedRef = useRef<boolean>(false);
-  const ttsActiveBlobUrlRef = useRef<string | null>(null);
-  const ttsSessionGenRef = useRef<number>(0);
-  const ttsNextRequestIdRef = useRef<number>(0);
-  const ttsMinValidReqIdRef = useRef<number>(0);
-  const ttsPendingPromisesRef = useRef<
-    Map<
-      number,
-      {
-        resolve: (buf: ArrayBuffer) => void;
-        reject: (err: Error) => void;
-      }
-    >
-  >(new Map());
-  const ttsPrefetchMapRef = useRef<Map<string, Promise<ArrayBuffer>>>(
-    new Map(),
-  );
-  const ttsSentencesRef = useRef<ReadAloudSentence[]>([]);
-  const ttsDocRef = useRef<Document | null>(null);
-  const ttsIndexRef = useRef<number>(0);
-  const ttsChapterRunIdRef = useRef<number>(0);
-  const ttsSpeedRef = useRef<number>(1);
-  const ttsIsPlayingRef = useRef<boolean>(false);
-  const ttsBarOpenRef = useRef<boolean>(false);
-  const ttsUserChangedSpeedRef = useRef<boolean>(false);
-  const ttsBookTitleRef = useRef<string>("");
-  const lastTtsKeyStepAtRef = useRef<number>(0);
-
-  ttsSpeedRef.current = ttsSpeed;
-  ttsIsPlayingRef.current = ttsIsPlaying;
-  ttsBarOpenRef.current = ttsBarOpen;
+  const isLight = theme === "light";
 
   // Keyboard navigation refs (avoid stale closures inside rendition listeners)
   const showSearchRef = useRef<boolean>(showSearch);
@@ -580,25 +277,95 @@ export default function Reader({
   showFontMenuRef.current = showFontMenu;
   const showKeybindsRef = useRef<boolean>(showKeybinds);
   showKeybindsRef.current = showKeybinds;
-  const onOpenKeybindsRef = useRef<() => void>(() => {});
-  onOpenKeybindsRef.current = onOpenKeybinds ?? (() => {});
-  const onCloseKeybindsRef = useRef<() => void>(() => {});
-  onCloseKeybindsRef.current = onCloseKeybinds ?? (() => {});
-  const handleCloseRef = useRef<() => Promise<void> | void>(() => {});
-  const toggleThemeRef = useRef<() => void>(() => {});
-  const closeNoteModalRef = useRef<() => void>(() => {});
+  const onOpenKeybindsRef = useRef<() => void>(() => { });
+  onOpenKeybindsRef.current = onOpenKeybinds ?? (() => { });
+  const onCloseKeybindsRef = useRef<() => void>(() => { });
+  onCloseKeybindsRef.current = onCloseKeybinds ?? (() => { });
+  const handleCloseRef = useRef<() => Promise<void> | void>(() => { });
+  const toggleThemeRef = useRef<() => void>(() => { });
+  const closeNoteModalRef = useRef<() => void>(() => { });
   const scrollReaderByPercentRef = useRef<
     (fraction: number, isRepeat?: boolean) => void
-  >(() => {});
+  >(() => { });
   const scrollAnimTargetRef = useRef<{
     el: Element | Window;
     targetTop: number;
     setAt: number;
   } | null>(null);
+  const lastTtsKeyStepAtRef = useRef<number>(0);
+
+  // Read Aloud (Piper TTS)
+  const {
+    ttsBarOpen,
+    ttsIsPlaying,
+    ttsStage,
+    ttsDownloadPercent,
+    ttsSpeed,
+    ttsError,
+    setTtsError,
+    ttsBarOpenRef,
+    ttsIsPlayingRef,
+    ttsAudioUnlockedRef,
+    ttsBookTitleRef,
+    ttsToggleRef,
+    ttsStepRef,
+    jumpToSentenceAtPointRef,
+    getActiveReaderDoc,
+    unlockTtsAudio,
+    pauseReadAloud,
+    closeReadAloud,
+    resetReadAloud,
+    handleOpenReadAloud,
+    handleToggleTtsPlayPause,
+    handleStepTtsSentence,
+    cycleTtsSpeed,
+  } = useReadAloud({
+    book,
+    rendition,
+    viewerRef,
+    activeContentsRef,
+    theme,
+    fontSize,
+    currentChapter,
+    isClosingRef,
+    hasUserInputRef,
+    scrollAnimTargetRef,
+    onOpenPlayer: () => {
+      setShowFontMenu(false);
+      setShowHeaderFooter(false);
+    },
+  });
+
+  const pauseReadAloudRef = useRef(pauseReadAloud);
+  pauseReadAloudRef.current = pauseReadAloud;
+  const unlockTtsAudioRef = useRef(unlockTtsAudio);
+  unlockTtsAudioRef.current = unlockTtsAudio;
+  const getActiveReaderDocRef = useRef(getActiveReaderDoc);
+  getActiveReaderDocRef.current = getActiveReaderDoc;
 
   useEffect(() => {
     onThemeChange?.(theme);
   }, [theme, onThemeChange]);
+
+  useEffect(() => {
+    if (!onRegisterClose) return;
+    onRegisterClose(() => handleCloseRef.current());
+    return () => {
+      onRegisterClose(null);
+    };
+  }, [onRegisterClose]);
+
+  // Prevent browser pull-to-refresh on the outer page without blocking iframe scroll chaining
+  useEffect(() => {
+    const prevDocOverscroll = document.documentElement.style.overscrollBehaviorY;
+    const prevBodyOverscroll = document.body.style.overscrollBehaviorY;
+    document.documentElement.style.overscrollBehaviorY = "contain";
+    document.body.style.overscrollBehaviorY = "contain";
+    return () => {
+      document.documentElement.style.overscrollBehaviorY = prevDocOverscroll;
+      document.body.style.overscrollBehaviorY = prevBodyOverscroll;
+    };
+  }, []);
 
   const consumeActiveElapsedSec = (now = Date.now()): number => {
     const liveMs =
@@ -610,8 +377,8 @@ export default function Reader({
     accumulatedActiveMsRef.current = 0;
     visibleSinceRef.current =
       document.visibilityState === "visible" &&
-      overlayCfiRef.current === null &&
-      !isClosingRef.current
+        overlayCfiRef.current === null &&
+        !isClosingRef.current
         ? now
         : null;
     return elapsedSec;
@@ -680,739 +447,32 @@ export default function Reader({
     };
   };
 
-  // --- Read Aloud (Piper TTS) helpers ---
-
-  const getActiveReaderDoc = (): Document | null => {
-    const iframeDoc =
-      viewerRef.current?.querySelector("iframe")?.contentDocument ?? null;
-    if (iframeDoc?.body) return iframeDoc;
-    return activeContentsRef.current?.document ?? null;
-  };
-
-  const revokeTtsActiveBlobUrl = () => {
-    if (ttsActiveBlobUrlRef.current) {
-      URL.revokeObjectURL(ttsActiveBlobUrlRef.current);
-      ttsActiveBlobUrlRef.current = null;
-    }
-  };
-
-  const ensureTtsAudioElement = (): HTMLAudioElement => {
-    if (!ttsAudioRef.current) {
-      const audio = new Audio();
-      audio.preload = "auto";
-      ttsAudioRef.current = audio;
-    }
-    return ttsAudioRef.current;
-  };
-
-  const unlockTtsAudio = () => {
-    const audio = ensureTtsAudioElement();
-    if (ttsAudioUnlockedRef.current) return;
-    if (!audio.paused && audio.src) return;
-    try {
-      audio.src = SILENT_WAV_DATA_URI;
-      const playPromise = audio.play();
-      if (playPromise) {
-        playPromise
-          .then(() => {
-            ttsAudioUnlockedRef.current = true;
-          })
-          .catch(() => {});
-      }
-    } catch {
-      // Ignore audio unlock errors
-    }
-  };
-
-  const cancelPendingTtsWork = () => {
-    ttsSessionGenRef.current += 1;
-    ttsMinValidReqIdRef.current = ttsNextRequestIdRef.current + 1;
-
-    if (ttsWorkerRef.current) {
-      const cancelMsg: WorkerInMessage = {
-        type: "cancel",
-        minRequestId: ttsMinValidReqIdRef.current,
-      };
-      ttsWorkerRef.current.postMessage(cancelMsg);
-    }
-
-    ttsPendingPromisesRef.current.forEach(({ reject }) => {
-      reject(new Error("CANCELLED"));
-    });
-    ttsPendingPromisesRef.current.clear();
-    ttsPrefetchMapRef.current.clear();
-
-    const audio = ttsAudioRef.current;
-    if (audio) {
-      audio.onended = null;
-      audio.onerror = null;
-      audio.pause();
-      audio.removeAttribute("src");
-      audio.load();
-    }
-    revokeTtsActiveBlobUrl();
-  };
-
-  const ensureTtsWorker = (): Worker => {
-    if (ttsWorkerRef.current) return ttsWorkerRef.current;
-
-    const worker = new Worker(
-      new URL("../utils/piperTtsWorker.ts", import.meta.url),
-      { type: "module" },
-    );
-
-    worker.onmessage = (event: MessageEvent<WorkerOutMessage>) => {
-      const msg = event.data;
-      if (msg.requestId < ttsMinValidReqIdRef.current) {
-        return;
-      }
-
-      if (msg.type === "status") {
-        if (msg.stage === "downloading") {
-          setTtsStage("downloading");
-          setTtsDownloadPercent(0);
-        } else if (msg.stage === "loading") {
-          setTtsStage("loading");
-          setTtsDownloadPercent(null);
-        } else if (msg.stage === "ready") {
-          setTtsDownloadPercent(null);
-          if (ttsIsPlayingRef.current) {
-            setTtsStage("synthesizing");
-          }
-        }
-        return;
-      }
-
-      if (msg.type === "progress") {
-        setTtsStage("downloading");
-        setTtsDownloadPercent(msg.percent);
-        return;
-      }
-
-      if (msg.type === "result") {
-        const pending = ttsPendingPromisesRef.current.get(msg.requestId);
-        if (pending) {
-          ttsPendingPromisesRef.current.delete(msg.requestId);
-          pending.resolve(msg.buffer);
-        }
-        return;
-      }
-
-      if (msg.type === "error") {
-        const pending = ttsPendingPromisesRef.current.get(msg.requestId);
-        if (pending) {
-          ttsPendingPromisesRef.current.delete(msg.requestId);
-          pending.reject(new Error(msg.message));
-        }
-      }
-    };
-
-    worker.onerror = () => {
-      const err = new Error("Read Aloud speech engine encountered an error.");
-      ttsPendingPromisesRef.current.forEach(({ reject }) => reject(err));
-      ttsPendingPromisesRef.current.clear();
-      ttsPrefetchMapRef.current.clear();
-      setTtsIsPlaying(false);
-      setTtsStage("idle");
-      setTtsDownloadPercent(null);
-      setTtsError(err.message);
-    };
-
-    ttsWorkerRef.current = worker;
-    return worker;
-  };
-
-  const requestSentenceSynthesis = (text: string): Promise<ArrayBuffer> => {
-    const worker = ensureTtsWorker();
-    const requestId = ++ttsNextRequestIdRef.current;
-
-    return new Promise<ArrayBuffer>((resolve, reject) => {
-      ttsPendingPromisesRef.current.set(requestId, { resolve, reject });
-      const msg: WorkerInMessage = {
-        type: "synthesize",
-        requestId,
-        voiceId: PIPER_VOICE_ID,
-        text,
-      };
-      worker.postMessage(msg);
-    });
-  };
-
-  const getOrPrefetchSentenceAudio = (
-    chapterRunId: number,
-    index: number,
-  ): Promise<ArrayBuffer> | null => {
-    const sentence = ttsSentencesRef.current[index];
-    if (!sentence) return null;
-
-    const key = `${chapterRunId}::${index}`;
-    const cached = ttsPrefetchMapRef.current.get(key);
-    if (cached) return cached;
-
-    // Prune older entries so RAM stays bounded during long reading sessions
-    for (const existingKey of Array.from(ttsPrefetchMapRef.current.keys())) {
-      const parts = existingKey.split("::");
-      const existingRun = Number(parts[0]);
-      const existingIdx = Number(parts[1]);
-      if (existingRun !== chapterRunId || existingIdx < index - 1) {
-        ttsPrefetchMapRef.current.delete(existingKey);
-      }
-    }
-
-    const promise = requestSentenceSynthesis(sentence.speechText).catch(
-      (err) => {
-        ttsPrefetchMapRef.current.delete(key);
-        throw err;
-      },
-    );
-    ttsPrefetchMapRef.current.set(key, promise);
-    return promise;
-  };
-
-  const isRangeNearViewport = (
-    range: Range | null | undefined,
-    doc: Document | null | undefined,
-  ): boolean => {
-    if (!range || !viewerRef.current || !doc?.defaultView) return false;
-    const rect = range.getBoundingClientRect();
-    if (rect.width === 0 && rect.height === 0) return false;
-
-    const epubContainer = viewerRef.current.querySelector(
-      ".epub-container",
-    ) as HTMLElement | null;
-    const viewportEl = epubContainer || viewerRef.current;
-    const viewportRect = viewportEl.getBoundingClientRect();
-    const iframeEl = doc.defaultView.frameElement as HTMLElement | null;
-    const offsetTop = iframeEl ? iframeEl.getBoundingClientRect().top : 0;
-
-    const topInView = offsetTop + rect.top - viewportRect.top;
-    const bottomInView = offsetTop + rect.bottom - viewportRect.top;
-    return bottomInView > -120 && topInView < viewportRect.height + 120;
-  };
-
-  const prepareChapterSentences = (
-    doc: Document,
-    pickFromViewport: boolean,
-  ): number => {
-    const sentences = extractChapterSentences(doc);
-    ttsDocRef.current = doc;
-    ttsSentencesRef.current = sentences;
-    ttsChapterRunIdRef.current += 1;
-    ttsPrefetchMapRef.current.clear();
-
-    const startIdx = pickFromViewport
-      ? findStartingSentenceIndex(sentences, viewerRef.current, doc)
-      : 0;
-    ttsIndexRef.current = startIdx;
-    return startIdx;
-  };
-
-  const pauseReadAloud = (clearChapterSentences = false) => {
-    cancelPendingTtsWork();
-    setTtsIsPlaying(false);
-    setTtsStage("idle");
-    setTtsDownloadPercent(null);
-
-    if (clearChapterSentences) {
-      clearSentenceHighlight(ttsDocRef.current);
-      ttsSentencesRef.current = [];
-      ttsDocRef.current = null;
-      ttsIndexRef.current = 0;
-    }
-  };
-
-  const closeReadAloud = () => {
-    cancelPendingTtsWork();
-    clearSentenceHighlight(ttsDocRef.current);
-    ttsSentencesRef.current = [];
-    ttsDocRef.current = null;
-    ttsIndexRef.current = 0;
-    setTtsIsPlaying(false);
-    setTtsStage("idle");
-    setTtsDownloadPercent(null);
-    setTtsError(null);
-    setTtsBarOpen(false);
-  };
-
-  const terminateTtsEngine = () => {
-    cancelPendingTtsWork();
-    clearSentenceHighlight(ttsDocRef.current);
-    ttsSentencesRef.current = [];
-    ttsDocRef.current = null;
-    ttsIndexRef.current = 0;
-
-    if (ttsWorkerRef.current) {
-      ttsWorkerRef.current.terminate();
-      ttsWorkerRef.current = null;
-    }
-
-    if (ttsAudioRef.current) {
-      ttsAudioRef.current.onended = null;
-      ttsAudioRef.current.onerror = null;
-      ttsAudioRef.current.pause();
-      ttsAudioRef.current.removeAttribute("src");
-      ttsAudioRef.current = null;
-    }
-    ttsAudioUnlockedRef.current = false;
-  };
-
-  const advanceToNextChapterForTts = async (
-    prevDoc: Document | null,
-    expectedGen: number,
-  ): Promise<Document | null> => {
-    if (!rendition || !book) return null;
-
-    const currentLoc = rendition.currentLocation?.() as any;
-    const totalSpineItems = book.spine?.spineItems?.length ?? 0;
-    const currentSpineIndex = currentLoc?.start?.index;
-    if (
-      totalSpineItems > 0 &&
-      typeof currentSpineIndex === "number" &&
-      currentSpineIndex >= totalSpineItems - 1
-    ) {
-      return null;
-    }
-
-    hasUserInputRef.current = true;
-    scrollAnimTargetRef.current = null;
-
-    let settled = false;
-    let cleanupWait: () => void = () => {};
-
-    const renderedPromise = new Promise<Document | null>((resolve) => {
-      const onRendered = (_section: unknown, contents: any) => {
-        const doc =
-          contents?.document ||
-          viewerRef.current?.querySelector("iframe")?.contentDocument ||
-          null;
-        if (doc && doc !== prevDoc) {
-          settled = true;
-          cleanupWait?.();
-          resolve(doc);
-        }
-      };
-
-      const timeoutId = setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          cleanupWait?.();
-          const fallbackDoc =
-            viewerRef.current?.querySelector("iframe")?.contentDocument || null;
-          resolve(fallbackDoc && fallbackDoc !== prevDoc ? fallbackDoc : null);
-        }
-      }, 2500);
-
-      cleanupWait = () => {
-        clearTimeout(timeoutId);
-        rendition.off("rendered", onRendered);
-      };
-
-      rendition.on("rendered", onRendered);
-    });
-
-    try {
-      await rendition.next();
-    } catch {
-      cleanupWait?.();
-      return null;
-    }
-
-    if (expectedGen !== ttsSessionGenRef.current || isClosingRef.current) {
-      cleanupWait?.();
-      return null;
-    }
-
-    const immediateDoc =
-      viewerRef.current?.querySelector("iframe")?.contentDocument || null;
-    if (immediateDoc && immediateDoc !== prevDoc && immediateDoc.body) {
-      cleanupWait?.();
-      return immediateDoc;
-    }
-
-    return renderedPromise;
-  };
-
-  const playSentenceAt = async (index: number, expectedGen: number) => {
-    if (expectedGen !== ttsSessionGenRef.current || isClosingRef.current) {
-      return;
-    }
-
-    // Handle reaching the end of the current chapter -> advance chapters seamlessly
-    if (index >= ttsSentencesRef.current.length) {
-      clearSentenceHighlight(ttsDocRef.current);
-
-      let nextDoc = await advanceToNextChapterForTts(
-        ttsDocRef.current,
-        expectedGen,
-      );
-      if (expectedGen !== ttsSessionGenRef.current || isClosingRef.current) {
-        return;
-      }
-
-      // Skip blank / image-only divider sections (up to 5)
-      let hops = 0;
-      while (nextDoc && hops < 5) {
-        await new Promise((r) => setTimeout(r, 80));
-        if (expectedGen !== ttsSessionGenRef.current || isClosingRef.current) {
-          return;
-        }
-        prepareChapterSentences(nextDoc, false);
-        if (ttsSentencesRef.current.length > 0) {
-          break;
-        }
-        hops += 1;
-        nextDoc = await advanceToNextChapterForTts(nextDoc, expectedGen);
-        if (expectedGen !== ttsSessionGenRef.current || isClosingRef.current) {
-          return;
-        }
-      }
-
-      if (!nextDoc || ttsSentencesRef.current.length === 0) {
-        setTtsIsPlaying(false);
-        setTtsStage("idle");
-        setTtsDownloadPercent(null);
-        return;
-      }
-
-      index = 0;
-    }
-
-    const sentence = ttsSentencesRef.current[index];
-    if (!sentence) {
-      setTtsIsPlaying(false);
-      setTtsStage("idle");
-      return;
-    }
-
-    ttsIndexRef.current = index;
-    const doc = ttsDocRef.current;
-    const chapterRunId = ttsChapterRunIdRef.current;
-
-    highlightSentenceRange(doc, sentence.range, themeRef.current === "light");
-    scrollSentenceIntoView(sentence.range, viewerRef.current, doc);
-
-    setTtsError(null);
-    setTtsStage((prev) =>
-      prev === "downloading" || prev === "loading" ? prev : "synthesizing",
-    );
-
-    const synthPromise = getOrPrefetchSentenceAudio(chapterRunId, index);
-    if (!synthPromise) {
-      setTtsIsPlaying(false);
-      setTtsStage("idle");
-      return;
-    }
-
-    // Look-ahead prefetch for the next sentence while this one prepares/plays
-    if (index + 1 < ttsSentencesRef.current.length) {
-      void getOrPrefetchSentenceAudio(chapterRunId, index + 1);
-    }
-
-    let wavBuffer: ArrayBuffer;
-    try {
-      wavBuffer = await synthPromise;
-    } catch (err: unknown) {
-      if (
-        expectedGen !== ttsSessionGenRef.current ||
-        isClosingRef.current ||
-        (err instanceof Error && err.message === "CANCELLED")
-      ) {
-        return;
-      }
-
-      const message =
-        err instanceof Error ? err.message : "Failed to generate voice audio.";
-      const lower = message.toLowerCase();
-      if (
-        lower.includes("fetch") ||
-        lower.includes("network") ||
-        lower.includes("download") ||
-        lower.includes("failed to load")
-      ) {
-        setTtsError("Could not download voice. Check your internet connection.");
-        setTtsIsPlaying(false);
-        setTtsStage("idle");
-        setTtsDownloadPercent(null);
-        return;
-      }
-
-      // Skip isolated unpronounceable text edge cases cleanly
-      void playSentenceAt(index + 1, expectedGen);
-      return;
-    }
-
-    if (expectedGen !== ttsSessionGenRef.current || isClosingRef.current) {
-      return;
-    }
-
-    const audio = ensureTtsAudioElement();
-    revokeTtsActiveBlobUrl();
-    const blobUrl = URL.createObjectURL(
-      new Blob([wavBuffer], { type: "audio/wav" }),
-    );
-    ttsActiveBlobUrlRef.current = blobUrl;
-
-    audio.onended = () => {
-      if (expectedGen !== ttsSessionGenRef.current || isClosingRef.current) {
-        return;
-      }
-      revokeTtsActiveBlobUrl();
-      void playSentenceAt(index + 1, expectedGen);
-    };
-
-    audio.onerror = () => {
-      if (expectedGen !== ttsSessionGenRef.current || isClosingRef.current) {
-        return;
-      }
-      revokeTtsActiveBlobUrl();
-      void playSentenceAt(index + 1, expectedGen);
-    };
-
-    audio.src = blobUrl;
-    audio.defaultPlaybackRate = ttsSpeedRef.current;
-    audio.playbackRate = ttsSpeedRef.current;
-
-    try {
-      setTtsStage("playing");
-      setTtsDownloadPercent(null);
-      await audio.play();
-    } catch (err: unknown) {
-      if (expectedGen !== ttsSessionGenRef.current || isClosingRef.current) {
-        return;
-      }
-      const msg =
-        err instanceof Error && err.name === "NotAllowedError"
-          ? "Tap Play to resume audio."
-          : "Audio playback was interrupted.";
-      setTtsError(msg);
-      setTtsIsPlaying(false);
-      setTtsStage("idle");
-    }
-  };
-
-  const jumpTtsToSentence = (targetIdx: number) => {
-    unlockTtsAudio();
-    hasUserInputRef.current = true;
-    setTtsError(null);
-    if (targetIdx < 0 || targetIdx >= ttsSentencesRef.current.length) {
-      return;
-    }
-    cancelPendingTtsWork();
-    const gen = ttsSessionGenRef.current;
-    setTtsIsPlaying(true);
-    void playSentenceAt(targetIdx, gen);
-  };
-
-  const startOrResumeReadAloud = () => {
-    unlockTtsAudio();
-    hasUserInputRef.current = true;
-    setTtsBarOpen(true);
-    setTtsError(null);
-
-    const activeDoc = getActiveReaderDoc();
-    if (!activeDoc) {
-      setTtsError("Chapter is still loading. Try again in a moment.");
-      return;
-    }
-
-    let targetIndex = ttsIndexRef.current;
-    const sameDoc = ttsDocRef.current === activeDoc;
-    const hasSentences = ttsSentencesRef.current.length > 0;
-    const currentSentence = hasSentences
-      ? ttsSentencesRef.current[targetIndex]
-      : undefined;
-
-    if (
-      !sameDoc ||
-      !hasSentences ||
-      !currentSentence ||
-      !isRangeNearViewport(currentSentence.range, activeDoc)
-    ) {
-      targetIndex = prepareChapterSentences(activeDoc, true);
-    }
-
-    if (ttsSentencesRef.current.length === 0) {
-      setTtsError("No readable text found in this section.");
-      setTtsIsPlaying(false);
-      setTtsStage("idle");
-      return;
-    }
-
-    cancelPendingTtsWork();
-    const gen = ttsSessionGenRef.current;
-    setTtsIsPlaying(true);
-    void playSentenceAt(targetIndex, gen);
-  };
-
-  const handleOpenReadAloud = () => {
-    setShowFontMenu(false);
-    setShowHeaderFooter(false);
-    if (ttsBarOpenRef.current && ttsIsPlayingRef.current) {
-      return;
-    }
-    startOrResumeReadAloud();
-  };
-
-  const handleToggleTtsPlayPause = () => {
-    if (ttsIsPlayingRef.current) {
-      pauseReadAloud(false);
-      return;
-    }
-    startOrResumeReadAloud();
-  };
-
-  const handleStepTtsSentence = (delta: -1 | 1) => {
-    hasUserInputRef.current = true;
-    const activeDoc = getActiveReaderDoc();
-    if (!activeDoc) return;
-
-    if (ttsDocRef.current !== activeDoc || ttsSentencesRef.current.length === 0) {
-      prepareChapterSentences(activeDoc, true);
-    }
-
-    if (ttsSentencesRef.current.length === 0) return;
-
-    const currentIdx = ttsIndexRef.current;
-    const nextIdx =
-      delta < 0 ? Math.max(0, currentIdx - 1) : currentIdx + 1;
-
-    if (ttsIsPlayingRef.current) {
-      unlockTtsAudio();
-      cancelPendingTtsWork();
-      void playSentenceAt(nextIdx, ttsSessionGenRef.current);
-      return;
-    }
-
-    // When paused, let user step visually through sentences
-    const clampedIdx = Math.min(
-      Math.max(0, nextIdx),
-      ttsSentencesRef.current.length - 1,
-    );
-    ttsIndexRef.current = clampedIdx;
-    const sentence = ttsSentencesRef.current[clampedIdx];
-    if (sentence) {
-      highlightSentenceRange(
-        ttsDocRef.current,
-        sentence.range,
-        themeRef.current === "light",
-      );
-      scrollSentenceIntoView(sentence.range, viewerRef.current, ttsDocRef.current);
-    }
-  };
-
-  const cycleTtsSpeed = () => {
-    ttsUserChangedSpeedRef.current = true;
-    const idx = TTS_SPEED_OPTIONS.indexOf(
-      ttsSpeed as (typeof TTS_SPEED_OPTIONS)[number],
-    );
-    const nextSpeed = TTS_SPEED_OPTIONS[(idx + 1) % TTS_SPEED_OPTIONS.length];
-    setTtsSpeed(nextSpeed);
-    ttsSpeedRef.current = nextSpeed;
-    if (ttsAudioRef.current) {
-      ttsAudioRef.current.defaultPlaybackRate = nextSpeed;
-      ttsAudioRef.current.playbackRate = nextSpeed;
-    }
-    void localforage.setItem(TTS_SPEED_STORAGE_KEY, nextSpeed);
-  };
-
-  const ttsToggleRef = useRef<() => void>(() => {});
-  const ttsStepRef = useRef<(delta: -1 | 1) => void>(() => {});
-  const ttsCloseRef = useRef<() => void>(() => {});
-  const jumpTtsToSentenceRef = useRef<(targetIdx: number) => void>(() => {});
-  ttsToggleRef.current = handleToggleTtsPlayPause;
-  ttsStepRef.current = handleStepTtsSentence;
-  ttsCloseRef.current = closeReadAloud;
-  jumpTtsToSentenceRef.current = jumpTtsToSentence;
-
-  // Keep active sentence highlight aligned after font size or theme changes
-  useEffect(() => {
-    if (!ttsBarOpen) return;
-    const doc = ttsDocRef.current;
-    const sentence = ttsSentencesRef.current[ttsIndexRef.current];
-    if (!doc || !sentence) return;
-
-    const timer = setTimeout(() => {
-      if (ttsDocRef.current === doc) {
-        highlightSentenceRange(doc, sentence.range, theme === "light");
-      }
-    }, 60);
-
-    return () => clearTimeout(timer);
-  }, [fontSize, theme, ttsBarOpen]);
-
-  // Sync MediaSession metadata & lock-screen / headset playback controls
-  useEffect(() => {
-    if (!("mediaSession" in navigator)) return;
-
-    if (!ttsBarOpen) {
-      try {
-        navigator.mediaSession.playbackState = "none";
-        navigator.mediaSession.setActionHandler("play", null);
-        navigator.mediaSession.setActionHandler("pause", null);
-        navigator.mediaSession.setActionHandler("previoustrack", null);
-        navigator.mediaSession.setActionHandler("nexttrack", null);
-        navigator.mediaSession.setActionHandler("stop", null);
-      } catch {
-        // Ignore unsupported actions
-      }
-      return;
-    }
-
-    try {
-      if (typeof MediaMetadata !== "undefined") {
-        navigator.mediaSession.metadata = new MediaMetadata({
-          title: ttsBookTitleRef.current || "LytReader",
-          artist: currentChapter || "Read Aloud",
-          album: "LytReader",
-        });
-      }
-      navigator.mediaSession.playbackState = ttsIsPlaying
-        ? "playing"
-        : "paused";
-      navigator.mediaSession.setActionHandler("play", () => {
-        if (!ttsIsPlayingRef.current) ttsToggleRef.current();
-      });
-      navigator.mediaSession.setActionHandler("pause", () => {
-        if (ttsIsPlayingRef.current) ttsToggleRef.current();
-      });
-      navigator.mediaSession.setActionHandler("previoustrack", () => {
-        ttsStepRef.current(-1);
-      });
-      navigator.mediaSession.setActionHandler("nexttrack", () => {
-        ttsStepRef.current(1);
-      });
-      navigator.mediaSession.setActionHandler("stop", () => {
-        ttsCloseRef.current();
-      });
-    } catch {
-      // Ignore MediaSession errors on restricted browsers
-    }
-  }, [ttsBarOpen, ttsIsPlaying, currentChapter]);
-
   useEffect(() => {
     return () => {
       if (syncNoticeTimerRef.current) {
         clearTimeout(syncNoticeTimerRef.current);
         syncNoticeTimerRef.current = null;
       }
+      if (pendingBarToggleTimerRef.current) {
+        clearTimeout(pendingBarToggleTimerRef.current);
+        pendingBarToggleTimerRef.current = null;
+      }
+      if (pointerSelectionDismissTimerRef.current) {
+        clearTimeout(pointerSelectionDismissTimerRef.current);
+        pointerSelectionDismissTimerRef.current = null;
+      }
+      openedImageBlobUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+      openedImageBlobUrlsRef.current = [];
     };
   }, []);
 
-  useEffect(() => {
-    if (!noteModal) return;
-    const t = setTimeout(() => {
-      noteTextareaRef.current?.focus();
-    }, 20);
-    return () => clearTimeout(t);
-  }, [noteModal]);
-
-  // 1. Load saved font size, reader theme, and local Read Aloud speed on initial mount
+  // 1. Load saved local font size and reader theme on initial mount
   useEffect(() => {
     let cancelled = false;
     const loadSavedSettings = async () => {
       const savedFontSize =
         await localforage.getItem<number>("reader-font-size");
-      if (!cancelled && !syncAppliedFontSizeRef.current && savedFontSize) {
+      if (!cancelled && savedFontSize) {
         setFontSize(savedFontSize);
         console.log("saved font size applied", savedFontSize);
       }
@@ -1425,22 +485,8 @@ export default function Reader({
       ) {
         setTheme(savedTheme);
       }
-      const savedSpeed = await localforage.getItem<number>(
-        TTS_SPEED_STORAGE_KEY,
-      );
-      if (
-        !cancelled &&
-        !ttsUserChangedSpeedRef.current &&
-        typeof savedSpeed === "number" &&
-        TTS_SPEED_OPTIONS.includes(
-          savedSpeed as (typeof TTS_SPEED_OPTIONS)[number],
-        )
-      ) {
-        setTtsSpeed(savedSpeed);
-        ttsSpeedRef.current = savedSpeed;
-      }
     };
-    loadSavedSettings();
+    void loadSavedSettings();
     return () => {
       cancelled = true;
     };
@@ -1507,12 +553,121 @@ export default function Reader({
     }
   };
 
+  const clearPointerSelectionDismissTimer = () => {
+    if (pointerSelectionDismissTimerRef.current) {
+      clearTimeout(pointerSelectionDismissTimerRef.current);
+      pointerSelectionDismissTimerRef.current = null;
+    }
+  };
+
+  const clearPendingBarToggleTimer = () => {
+    if (pendingBarToggleTimerRef.current) {
+      clearTimeout(pendingBarToggleTimerRef.current);
+      pendingBarToggleTimerRef.current = null;
+    }
+  };
+
+  const clearHeldImage = () => {
+    const held = heldImageRef.current;
+    if (!held) return;
+    if (held.timer) {
+      clearTimeout(held.timer);
+    }
+    held.el.style.transition = held.prevTransition;
+    held.el.style.transform = held.prevTransform;
+    held.el.style.opacity = held.prevOpacity;
+    heldImageRef.current = null;
+  };
+
+  const getImageTarget = (target: EventTarget | null): HTMLElement | null => {
+    const node = target as Node | null;
+    if (!node) return null;
+    const el = node.nodeType === 1 ? (node as Element) : node.parentElement;
+    if (!el || typeof el.closest !== "function") return null;
+    const img = el.closest("img");
+    if (img) return img as HTMLElement;
+    const svgImg = el.closest("image");
+    if (svgImg) return svgImg as unknown as HTMLElement;
+    const svg = el.closest("svg");
+    if (svg) {
+      const innerImage = svg.querySelector("image");
+      if (innerImage) return innerImage as unknown as HTMLElement;
+    }
+    return null;
+  };
+
+  const dataUrlToBlobUrl = (dataUrl: string): string | null => {
+    try {
+      const commaIdx = dataUrl.indexOf(",");
+      if (commaIdx === -1) return null;
+      const header = dataUrl.slice(0, commaIdx);
+      const payload = dataUrl.slice(commaIdx + 1);
+      const mimeMatch = /^data:([^;,]+)/i.exec(header);
+      const mime = mimeMatch?.[1] || "image/png";
+
+      let blob: Blob;
+      if (/;base64/i.test(header)) {
+        const binary = atob(payload);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        blob = new Blob([bytes], { type: mime });
+      } else {
+        const decoded = decodeURIComponent(payload);
+        blob = new Blob([decoded], { type: mime });
+      }
+
+      const blobUrl = URL.createObjectURL(blob);
+      openedImageBlobUrlsRef.current.push(blobUrl);
+      return blobUrl;
+    } catch {
+      return null;
+    }
+  };
+
+  const getCardAnchorFromRect = (
+    rect: DOMRect | null | undefined,
+    iframeEl: Element | null | undefined,
+  ): ContextCardAnchor | null => {
+    const container = readerViewportRef.current;
+    if (!container || !rect) return null;
+
+    const containerRect = container.getBoundingClientRect();
+    const iframeRect = iframeEl?.getBoundingClientRect();
+    const offsetX = iframeRect ? iframeRect.left : 0;
+    const offsetY = iframeRect ? iframeRect.top : 0;
+
+    return {
+      x: offsetX + rect.left + rect.width / 2 - containerRect.left,
+      top: offsetY + rect.top - containerRect.top,
+      bottom: offsetY + rect.bottom - containerRect.top,
+    };
+  };
+
+  const getCardAnchorFromPoint = (
+    clientX: number,
+    clientY: number,
+    iframeEl: Element | null | undefined,
+  ): ContextCardAnchor | null => {
+    const container = readerViewportRef.current;
+    if (!container) return null;
+
+    const containerRect = container.getBoundingClientRect();
+    const iframeRect = iframeEl?.getBoundingClientRect();
+    const x = (iframeRect ? iframeRect.left : 0) + clientX - containerRect.left;
+    const y = (iframeRect ? iframeRect.top : 0) + clientY - containerRect.top;
+
+    return { x, top: y, bottom: y };
+  };
+
   const openContextMenuForSelection = (
     cfiRange: string,
     contents: any,
     range: Range,
     text: string,
   ) => {
+    clearPendingBarToggleTimer();
     lastSelectedAtRef.current = Date.now();
     committedSelectionCfiRef.current = cfiRange;
     const rect =
@@ -1525,7 +680,6 @@ export default function Reader({
     pendingHighlight.current = { cfi: cfiRange, contents };
     setSelectionText(text);
     setContextCardAnchor(getCardAnchorFromRect(rect, iframeEl));
-    setShowHeaderFooter(true);
   };
 
   const scheduleSelectionCommit = (
@@ -1593,41 +747,6 @@ export default function Reader({
     }, delay);
   };
 
-  const getCardAnchorFromRect = (
-    rect: DOMRect | null | undefined,
-    iframeEl: Element | null | undefined,
-  ): { x: number; top: number; bottom: number } | null => {
-    const container = readerContainerRef.current;
-    if (!container || !rect) return null;
-
-    const containerRect = container.getBoundingClientRect();
-    const iframeRect = iframeEl?.getBoundingClientRect();
-    const offsetX = iframeRect ? iframeRect.left : 0;
-    const offsetY = iframeRect ? iframeRect.top : 0;
-
-    return {
-      x: offsetX + rect.left + rect.width / 2 - containerRect.left,
-      top: offsetY + rect.top - containerRect.top,
-      bottom: offsetY + rect.bottom - containerRect.top,
-    };
-  };
-
-  const getCardAnchorFromPoint = (
-    clientX: number,
-    clientY: number,
-    iframeEl: Element | null | undefined,
-  ): { x: number; top: number; bottom: number } | null => {
-    const container = readerContainerRef.current;
-    if (!container) return null;
-
-    const containerRect = container.getBoundingClientRect();
-    const iframeRect = iframeEl?.getBoundingClientRect();
-    const x = (iframeRect ? iframeRect.left : 0) + clientX - containerRect.left;
-    const y = (iframeRect ? iframeRect.top : 0) + clientY - containerRect.top;
-
-    return { x, top: y, bottom: y };
-  };
-
   const attachHighlightAnnotation = (
     targetRendition: any,
     cfi: string,
@@ -1678,6 +797,9 @@ export default function Reader({
           return;
         }
 
+        clearPendingBarToggleTimer();
+        clearPointerSelectionDismissTimer();
+        dismissedSelectionOnPointerRef.current = false;
         highlightClickClaimedRef.current = true;
         setTimeout(() => {
           highlightClickClaimedRef.current = false;
@@ -1700,12 +822,12 @@ export default function Reader({
         const matchedRect =
           tap && childRects.length > 0
             ? childRects.find(
-                (r) =>
-                  tap.x >= r.left - 8 &&
-                  tap.x <= r.right + 8 &&
-                  tap.y >= r.top - 8 &&
-                  tap.y <= r.bottom + 8,
-              )
+              (r) =>
+                tap.x >= r.left - 8 &&
+                tap.x <= r.right + 8 &&
+                tap.y >= r.top - 8 &&
+                tap.y <= r.bottom + 8,
+            )
             : null;
 
         const effectiveRect =
@@ -1739,7 +861,6 @@ export default function Reader({
           showColors: false,
         });
         setContextCardAnchor(anchor);
-        setShowHeaderFooter(true);
       },
       "epubjs-hl",
       {
@@ -1753,9 +874,9 @@ export default function Reader({
 
   const syncHighlightsOnRendition = async (targetRendition: any) => {
     if (!targetRendition) return;
-    const savedHighlights: highlightItem[] =
+    const savedHighlights: HighlightItem[] =
       (await localforage.getItem(bookHighlightsKey)) || [];
-    const nextMap = new Map<string, highlightItem>();
+    const nextMap = new Map<string, HighlightItem>();
     for (const hl of savedHighlights) {
       nextMap.set(hl.cfi, hl);
     }
@@ -1813,13 +934,6 @@ export default function Reader({
     if (update.bookId !== bookData.id) return;
 
     const updatedItems: string[] = [];
-
-    if (typeof update.fontSize === "number") {
-      syncAppliedFontSizeRef.current = true;
-      targetRendition.themes.fontSize(`${update.fontSize}%`);
-      setFontSize(update.fontSize);
-      updatedItems.push("font size");
-    }
 
     if (update.theme === "dark" || update.theme === "light") {
       syncAppliedThemeRef.current = true;
@@ -1899,6 +1013,638 @@ export default function Reader({
     }
   };
 
+  const openImageElement = (el: Element): boolean => {
+    let rawSrc = "";
+    if (el.tagName.toLowerCase() === "img") {
+      const imgEl = el as HTMLImageElement;
+      rawSrc = imgEl.currentSrc || imgEl.getAttribute("src") || "";
+    } else {
+      rawSrc =
+        el.getAttribute("href") ||
+        el.getAttribute("xlink:href") ||
+        (el as any).href?.baseVal ||
+        "";
+    }
+    if (!rawSrc) return false;
+
+    if (rawSrc.startsWith("data:")) {
+      const blobUrl = dataUrlToBlobUrl(rawSrc);
+      if (blobUrl) {
+        handleOpenPhoto(blobUrl);
+        return true;
+      }
+      return false;
+    }
+
+    if (
+      rawSrc.startsWith("blob:") ||
+      rawSrc.startsWith("http://") ||
+      rawSrc.startsWith("https://")
+    ) {
+      handleOpenPhoto(rawSrc);
+      return true;
+    }
+
+    const activeBook = book;
+    if (activeBook?.archive && typeof activeBook.archive.createUrl === "function") {
+      try {
+        const resolved = activeBook.path?.resolve
+          ? activeBook.path.resolve(rawSrc)
+          : rawSrc;
+        void activeBook.archive
+          .createUrl(resolved, { base64: false })
+          .then((url: string) => {
+            if (url) handleOpenPhoto(url);
+          })
+          .catch(() => { });
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    return false;
+  };
+  const openImageElementRef = useRef(openImageElement);
+  openImageElementRef.current = openImageElement;
+
+  const resetChapterOverscroll = () => {
+    const s = chapterOverscrollRef.current;
+    if (s.wheelIdleTimer) {
+      clearTimeout(s.wheelIdleTimer);
+      s.wheelIdleTimer = null;
+    }
+    if (s.clearAnimTimer) {
+      clearTimeout(s.clearAnimTimer);
+      s.clearAnimTimer = null;
+    }
+    s.direction = null;
+    s.amount = 0;
+    s.touchReadyToTrigger = false;
+    setChapterOverscroll(null);
+  };
+  const resetChapterOverscrollRef = useRef(resetChapterOverscroll);
+  resetChapterOverscrollRef.current = resetChapterOverscroll;
+
+  const getActiveScrollInfo = () => {
+    const epubContainer = viewerRef.current?.querySelector(
+      ".epub-container",
+    ) as HTMLElement | null;
+    const iframe = viewerRef.current?.querySelector("iframe");
+    const docWin = iframe?.contentWindow;
+    const docEl = iframe?.contentDocument?.documentElement;
+
+    if (
+      epubContainer &&
+      epubContainer.scrollHeight > epubContainer.clientHeight + 2
+    ) {
+      const maxTop = epubContainer.scrollHeight - epubContainer.clientHeight;
+      const scrollTop = epubContainer.scrollTop;
+      return {
+        scrollTop,
+        maxTop,
+        isAtTop: scrollTop <= 2,
+        isAtBottom: scrollTop >= maxTop - 2,
+      };
+    }
+
+    if (docWin && docEl && docEl.scrollHeight > docEl.clientHeight + 2) {
+      const maxTop = docEl.scrollHeight - docEl.clientHeight;
+      const scrollTop = docWin.scrollY ?? docEl.scrollTop ?? 0;
+      return {
+        scrollTop,
+        maxTop,
+        isAtTop: scrollTop <= 2,
+        isAtBottom: scrollTop >= maxTop - 2,
+      };
+    }
+
+    return {
+      scrollTop: 0,
+      maxTop: 0,
+      isAtTop: true,
+      isAtBottom: true,
+    };
+  };
+
+  const getChapterNavAvailability = () => {
+    const activeRendition = activeRenditionRef.current;
+    if (!activeRendition || !book?.spine) {
+      return { hasPrev: false, hasNext: false };
+    }
+    try {
+      const loc = activeRendition.currentLocation?.() as any;
+      const cfi = loc?.start?.cfi;
+      const href = loc?.start?.href;
+      const section =
+        (cfi ? book.spine.get(cfi) : null) ||
+        (href ? book.spine.get(href) : null);
+      if (!section) return { hasPrev: false, hasNext: false };
+      const hasPrev =
+        typeof section.prev === "function"
+          ? Boolean(section.prev())
+          : (section.index ?? 0) > 0;
+      const hasNext =
+        typeof section.next === "function"
+          ? Boolean(section.next())
+          : (section.index ?? 0) < (book.spine.spineItems?.length ?? 1) - 1;
+      return { hasPrev, hasNext };
+    } catch {
+      return { hasPrev: false, hasNext: false };
+    }
+  };
+
+  const triggerChapterFromOverscroll = (dir: "prev" | "next") => {
+    const s = chapterOverscrollRef.current;
+    if (s.wheelIdleTimer) {
+      clearTimeout(s.wheelIdleTimer);
+      s.wheelIdleTimer = null;
+    }
+    if (s.clearAnimTimer) {
+      clearTimeout(s.clearAnimTimer);
+      s.clearAnimTimer = null;
+    }
+    s.cooldownUntil = Date.now() + 900;
+    s.direction = null;
+    s.amount = 0;
+    s.touchReadyToTrigger = false;
+    s.wasAtTop = false;
+    s.wasAtBottom = false;
+
+    setChapterOverscroll({ direction: dir, progress: 1 });
+    s.clearAnimTimer = setTimeout(() => {
+      s.clearAnimTimer = null;
+      setChapterOverscroll(null);
+    }, 220);
+
+    clearPendingBarToggleTimer();
+    scrollAnimTargetRef.current = null;
+    if (ttsBarOpenRef.current) {
+      pauseReadAloudRef.current(true);
+    }
+    hasUserInputRef.current = true;
+    const activeRendition = activeRenditionRef.current;
+    if (dir === "next") {
+      activeRendition?.next?.();
+    } else {
+      activeRendition?.prev?.();
+    }
+  };
+
+  const handleBoundaryWheel = (e: WheelEvent) => {
+    if (
+      showSearchRef.current ||
+      showSidebarRef.current ||
+      noteModalRef.current ||
+      showKeybindsRef.current ||
+      pendingHighlight.current ||
+      deleteMenuRef.current
+    ) {
+      return;
+    }
+
+    let dy = e.deltaY;
+    if (e.deltaMode === 1) dy *= 32;
+    else if (e.deltaMode === 2) dy *= 400;
+
+    if (
+      !Number.isFinite(dy) ||
+      Math.abs(dy) < 0.5 ||
+      Math.abs(e.deltaX) > Math.abs(dy) * 1.5
+    ) {
+      return;
+    }
+
+    const s = chapterOverscrollRef.current;
+    const now = Date.now();
+    if (now < s.cooldownUntil) {
+      return;
+    }
+
+    const scrollInfo = getActiveScrollInfo();
+    if (scrollInfo.isAtTop) {
+      if (!s.wasAtTop) {
+        s.wasAtTop = true;
+        s.reachedTopAt = now;
+      }
+    } else {
+      s.wasAtTop = false;
+    }
+
+    if (scrollInfo.isAtBottom) {
+      if (!s.wasAtBottom) {
+        s.wasAtBottom = true;
+        s.reachedBottomAt = now;
+      }
+    } else {
+      s.wasAtBottom = false;
+    }
+
+    if (dy > 0) {
+      if (s.direction === "prev") {
+        s.amount = Math.max(0, s.amount - dy);
+        if (s.amount <= 0) {
+          resetChapterOverscroll();
+        } else {
+          setChapterOverscroll({
+            direction: "prev",
+            progress: Math.min(1, s.amount / WHEEL_OVERSCROLL_THRESHOLD),
+          });
+        }
+        return;
+      }
+
+      if (!scrollInfo.isAtBottom) {
+        if (s.direction === "next") resetChapterOverscroll();
+        return;
+      }
+      if (
+        scrollInfo.maxTop > 2 &&
+        now - s.reachedBottomAt < WHEEL_BOUNDARY_SETTLE_MS
+      ) {
+        return;
+      }
+      if (!getChapterNavAvailability().hasNext) {
+        return;
+      }
+
+      s.direction = "next";
+      s.amount += Math.min(dy, 140);
+      const progress = Math.min(1, s.amount / WHEEL_OVERSCROLL_THRESHOLD);
+
+      if (s.wheelIdleTimer) clearTimeout(s.wheelIdleTimer);
+      s.wheelIdleTimer = setTimeout(() => {
+        s.wheelIdleTimer = null;
+        resetChapterOverscroll();
+      }, 420);
+
+      if (progress >= 1) {
+        triggerChapterFromOverscroll("next");
+      } else {
+        setChapterOverscroll({ direction: "next", progress });
+      }
+      return;
+    }
+
+    // dy < 0 (scrolling up)
+    const pullUp = -dy;
+    if (s.direction === "next") {
+      s.amount = Math.max(0, s.amount - pullUp);
+      if (s.amount <= 0) {
+        resetChapterOverscroll();
+      } else {
+        setChapterOverscroll({
+          direction: "next",
+          progress: Math.min(1, s.amount / WHEEL_OVERSCROLL_THRESHOLD),
+        });
+      }
+      return;
+    }
+
+    if (!scrollInfo.isAtTop) {
+      if (s.direction === "prev") resetChapterOverscroll();
+      return;
+    }
+    if (
+      scrollInfo.maxTop > 2 &&
+      now - s.reachedTopAt < WHEEL_BOUNDARY_SETTLE_MS
+    ) {
+      return;
+    }
+    if (!getChapterNavAvailability().hasPrev) {
+      return;
+    }
+
+    s.direction = "prev";
+    s.amount += Math.min(pullUp, 140);
+    const progress = Math.min(1, s.amount / WHEEL_OVERSCROLL_THRESHOLD);
+
+    if (s.wheelIdleTimer) clearTimeout(s.wheelIdleTimer);
+    s.wheelIdleTimer = setTimeout(() => {
+      s.wheelIdleTimer = null;
+      resetChapterOverscroll();
+    }, 420);
+
+    if (progress >= 1) {
+      triggerChapterFromOverscroll("prev");
+    } else {
+      setChapterOverscroll({ direction: "prev", progress });
+    }
+  };
+  const handleBoundaryWheelRef = useRef(handleBoundaryWheel);
+  handleBoundaryWheelRef.current = handleBoundaryWheel;
+
+  const handleBoundaryTouchStart = (e: TouchEvent) => {
+    const s = chapterOverscrollRef.current;
+    if (
+      e.touches.length !== 1 ||
+      showSearchRef.current ||
+      showSidebarRef.current ||
+      noteModalRef.current ||
+      showKeybindsRef.current ||
+      pendingHighlight.current ||
+      deleteMenuRef.current ||
+      Date.now() < s.cooldownUntil
+    ) {
+      s.touchActive = false;
+      return;
+    }
+
+    const scrollInfo = getActiveScrollInfo();
+    s.touchActive = true;
+    s.touchReadyToTrigger = false;
+    s.touchLastY = e.touches[0].screenY;
+    s.touchPrevAtTop = scrollInfo.isAtTop;
+    s.touchPrevAtBottom = scrollInfo.isAtBottom;
+  };
+  const handleBoundaryTouchStartRef = useRef(handleBoundaryTouchStart);
+  handleBoundaryTouchStartRef.current = handleBoundaryTouchStart;
+
+  const handleBoundaryTouchMove = (e: TouchEvent, doc?: Document | null) => {
+    const s = chapterOverscrollRef.current;
+    if (!s.touchActive || e.touches.length !== 1) return;
+    if (Date.now() < s.cooldownUntil) return;
+
+    if (doc && !doc.defaultView?.getSelection()?.isCollapsed) {
+      s.touchActive = false;
+      resetChapterOverscroll();
+      return;
+    }
+
+    const currY = e.touches[0].screenY;
+    const dy = s.touchLastY - currY; // > 0 means scrolling down
+    s.touchLastY = currY;
+    if (Math.abs(dy) < 0.5) return;
+
+    const scrollInfo = getActiveScrollInfo();
+
+    if (dy > 0) {
+      if (s.direction === "prev") {
+        s.amount = Math.max(0, s.amount - dy);
+        const progress = Math.min(1, s.amount / TOUCH_OVERSCROLL_THRESHOLD);
+        s.touchReadyToTrigger = progress >= 1;
+        if (s.amount <= 0) {
+          resetChapterOverscroll();
+        } else {
+          setChapterOverscroll({ direction: "prev", progress });
+        }
+      } else if (scrollInfo.isAtBottom && s.touchPrevAtBottom) {
+        if (getChapterNavAvailability().hasNext) {
+          s.direction = "next";
+          s.amount = Math.min(TOUCH_OVERSCROLL_THRESHOLD * 1.35, s.amount + dy);
+          const progress = Math.min(1, s.amount / TOUCH_OVERSCROLL_THRESHOLD);
+          const wasReady = s.touchReadyToTrigger;
+          s.touchReadyToTrigger = progress >= 1;
+          if (!wasReady && s.touchReadyToTrigger) {
+            try {
+              navigator.vibrate?.(12);
+            } catch {
+              // Ignore if vibrate not supported
+            }
+          }
+          setChapterOverscroll({ direction: "next", progress });
+        }
+      } else if (s.direction === "next" && !scrollInfo.isAtBottom) {
+        resetChapterOverscroll();
+      }
+    } else {
+      const pullDown = -dy;
+      if (s.direction === "next") {
+        s.amount = Math.max(0, s.amount - pullDown);
+        const progress = Math.min(1, s.amount / TOUCH_OVERSCROLL_THRESHOLD);
+        s.touchReadyToTrigger = progress >= 1;
+        if (s.amount <= 0) {
+          resetChapterOverscroll();
+        } else {
+          setChapterOverscroll({ direction: "next", progress });
+        }
+      } else if (scrollInfo.isAtTop && s.touchPrevAtTop) {
+        if (getChapterNavAvailability().hasPrev) {
+          s.direction = "prev";
+          s.amount = Math.min(
+            TOUCH_OVERSCROLL_THRESHOLD * 1.35,
+            s.amount + pullDown,
+          );
+          const progress = Math.min(1, s.amount / TOUCH_OVERSCROLL_THRESHOLD);
+          const wasReady = s.touchReadyToTrigger;
+          s.touchReadyToTrigger = progress >= 1;
+          if (!wasReady && s.touchReadyToTrigger) {
+            try {
+              navigator.vibrate?.(12);
+            } catch {
+              // Ignore if vibrate not supported
+            }
+          }
+          setChapterOverscroll({ direction: "prev", progress });
+        }
+      } else if (s.direction === "prev" && !scrollInfo.isAtTop) {
+        resetChapterOverscroll();
+      }
+    }
+
+    s.touchPrevAtTop = scrollInfo.isAtTop;
+    s.touchPrevAtBottom = scrollInfo.isAtBottom;
+  };
+  const handleBoundaryTouchMoveRef = useRef(handleBoundaryTouchMove);
+  handleBoundaryTouchMoveRef.current = handleBoundaryTouchMove;
+
+  const handleBoundaryTouchEnd = (cancelled = false) => {
+    const s = chapterOverscrollRef.current;
+    s.touchActive = false;
+    if (!cancelled && s.touchReadyToTrigger && s.direction) {
+      triggerChapterFromOverscroll(s.direction);
+    } else {
+      resetChapterOverscroll();
+    }
+  };
+  const handleBoundaryTouchEndRef = useRef(handleBoundaryTouchEnd);
+  handleBoundaryTouchEndRef.current = handleBoundaryTouchEnd;
+
+  const handleSurfaceClick = (params: {
+    clientX: number;
+    clientY: number;
+    viewerRelativeX: number;
+    detail: number;
+    button: number;
+    target: EventTarget | null;
+    clickDoc: Document | null;
+    isTouch: boolean;
+  }) => {
+    if (highlightClickClaimedRef.current) {
+      return;
+    }
+    if (Date.now() < suppressImageTapUntilRef.current) {
+      return;
+    }
+
+    if (
+      ttsBarOpenRef.current &&
+      !ttsIsPlayingRef.current &&
+      !ttsAudioUnlockedRef.current &&
+      !pendingHighlight.current
+    ) {
+      unlockTtsAudioRef.current();
+    }
+
+    setTimeout(() => {
+      if (
+        isClosingRef.current ||
+        highlightClickClaimedRef.current ||
+        Date.now() < suppressImageTapUntilRef.current
+      ) {
+        return;
+      }
+
+      if (params.clickDoc) {
+        const iframeWindow = params.clickDoc.defaultView;
+        if (iframeWindow?.getSelection()?.toString().trim()) {
+          clearPendingBarToggleTimer();
+          return;
+        }
+        iframeWindow?.getSelection()?.removeAllRanges();
+        (iframeWindow?.document?.activeElement as HTMLElement | null)?.blur?.();
+      } else if (lastTapDocRef.current) {
+        const lastDoc = lastTapDocRef.current;
+        lastDoc.defaultView?.getSelection()?.removeAllRanges();
+        (lastDoc.activeElement as HTMLElement | null)?.blur?.();
+      }
+
+      if (pendingHighlight.current || dismissedSelectionOnPointerRef.current) {
+        clearPendingBarToggleTimer();
+        clearPointerSelectionDismissTimer();
+        dismissedSelectionOnPointerRef.current = false;
+        closeContextUIRef.current();
+        return;
+      }
+
+      const hadDeleteMenu = Boolean(deleteMenuRef.current);
+      const hadFontMenu = Boolean(showFontMenuRef.current);
+
+      setDeleteMenu(null);
+      setContextCardAnchor(null);
+      setShowFontMenu(false);
+
+      if (hadDeleteMenu) {
+        clearPendingBarToggleTimer();
+        return;
+      }
+
+      const rawTarget = params.target as Node | null;
+      const targetEl =
+        rawTarget?.nodeType === 1
+          ? (rawTarget as Element)
+          : rawTarget?.parentElement;
+      const isLinkClick = Boolean(targetEl?.closest?.("a[href]"));
+      if (isLinkClick) {
+        clearPendingBarToggleTimer();
+        return;
+      }
+
+      const viewerWidth = viewerRef.current
+        ? viewerRef.current.clientWidth
+        : window.innerWidth;
+      const clickX = Math.max(0, Math.min(viewerWidth, params.viewerRelativeX));
+
+      if (clickX < viewerWidth * 0.01) {
+        clearPendingBarToggleTimer();
+        if (ttsBarOpenRef.current) {
+          pauseReadAloudRef.current(true);
+        }
+        hasUserInputRef.current = true;
+        scrollAnimTargetRef.current = null;
+        activeRenditionRef.current?.prev?.();
+        return;
+      }
+
+      if (clickX > viewerWidth * 0.99) {
+        clearPendingBarToggleTimer();
+        if (ttsBarOpenRef.current) {
+          pauseReadAloudRef.current(true);
+        }
+        hasUserInputRef.current = true;
+        scrollAnimTargetRef.current = null;
+        activeRenditionRef.current?.next?.();
+        return;
+      }
+
+      if (ttsBarOpenRef.current && !hadFontMenu && params.clickDoc) {
+        const g = highlightGestureRef.current;
+        const touchJustEnded =
+          g.activeTouch || Date.now() - g.lastTouchEndAt < 1000;
+        const scrollNow = getScrollOffsets(params.clickDoc);
+        const scrollChangedSinceTouch =
+          touchJustEnded &&
+          (Math.abs(scrollNow.top - g.startScrollTop) > 2 ||
+            Math.abs(scrollNow.left - g.startScrollLeft) > 2);
+        const isHoldOrScroll = touchJustEnded
+          ? g.movedOrScrolled ||
+          scrollChangedSinceTouch ||
+          g.lastTouchHoldMs > 320
+          : g.pointerMoved || g.lastMouseHoldMs > 320;
+        const isPrimaryButton =
+          typeof params.button !== "number" || params.button === 0;
+        const recentlySelected = Date.now() - lastSelectedAtRef.current < 400;
+
+        if (
+          isPrimaryButton &&
+          !isHoldOrScroll &&
+          !recentlySelected &&
+          typeof params.clientX === "number" &&
+          typeof params.clientY === "number"
+        ) {
+          if (
+            jumpToSentenceAtPointRef.current(
+              params.clickDoc,
+              params.clientX,
+              params.clientY,
+            )
+          ) {
+            clearPendingBarToggleTimer();
+            return;
+          }
+        }
+      }
+
+      if (!params.isTouch && params.detail >= 2) {
+        clearPendingBarToggleTimer();
+        return;
+      }
+
+      if (params.isTouch) {
+        clearPendingBarToggleTimer();
+        setShowHeaderFooter((prev) => !prev);
+        return;
+      }
+
+      // Mouse on PC: wait briefly so double-clicking a word or image does not toggle bars on click 1
+      clearPendingBarToggleTimer();
+      pendingBarToggleTimerRef.current = setTimeout(() => {
+        pendingBarToggleTimerRef.current = null;
+        if (
+          isClosingRef.current ||
+          highlightClickClaimedRef.current ||
+          Date.now() < suppressImageTapUntilRef.current ||
+          Date.now() - lastImageDblOpenedAtRef.current < 400 ||
+          Date.now() - lastSelectedAtRef.current < 400 ||
+          pendingHighlight.current ||
+          deleteMenuRef.current ||
+          isMouseDownRef.current
+        ) {
+          return;
+        }
+        const activeDoc = params.clickDoc || lastTapDocRef.current;
+        const selText =
+          activeDoc?.defaultView?.getSelection()?.toString().trim() || "";
+        if (selText) {
+          return;
+        }
+        setShowHeaderFooter((prev) => !prev);
+      }, MOUSE_DBLCLICK_GUARD_MS);
+    }, 0);
+  };
+  const handleSurfaceClickRef = useRef(handleSurfaceClick);
+  handleSurfaceClickRef.current = handleSurfaceClick;
+
   // Initialize book & rendition
   useEffect(() => {
     if (!viewerRef.current || !bookData.data) return;
@@ -1919,6 +1665,7 @@ export default function Reader({
     isApplyingSyncProgressRef.current = false;
     renderedHighlightColorsRef.current = new Map();
     highlightsByCfiRef.current = new Map();
+    pendingHighlightSaveRef.current = new Map();
     scrollAnimTargetRef.current = null;
     ttsBookTitleRef.current = "";
     if (
@@ -1943,6 +1690,16 @@ export default function Reader({
       mouseDownAt: 0,
       lastMouseHoldMs: 0,
     };
+    viewerGestureRef.current = {
+      activeTouch: false,
+      startX: 0,
+      startY: 0,
+      touchMoved: false,
+      lastTouchEndAt: 0,
+      pointerStartX: 0,
+      pointerStartY: 0,
+      pointerMoved: false,
+    };
     highlightClickClaimedRef.current = false;
     lastTapDocRef.current = null;
     lastSelectedAtRef.current = 0;
@@ -1952,62 +1709,171 @@ export default function Reader({
     pendingSelectionRef.current = null;
     committedSelectionCfiRef.current = null;
     lastSelectionChangeAtRef.current = 0;
+    suppressImageTapUntilRef.current = 0;
+    lastImageDblOpenedAtRef.current = 0;
+    dismissedSelectionOnPointerRef.current = false;
     clearSelectionCommitTimer();
     clearSelectionEmptyTimer();
+    clearPointerSelectionDismissTimer();
+    clearPendingBarToggleTimer();
+    clearHeldImage();
+    resetChapterOverscrollRef.current();
 
     let isDestroyed = false;
 
     localforage
-      .getItem<highlightItem[]>(`highlights-${bookData.id}`)
+      .getItem<HighlightItem[]>(`highlights-${bookData.id}`)
       .then((saved) => {
         if (isDestroyed || !Array.isArray(saved)) return;
-        const map = new Map<string, highlightItem>();
+        const map = new Map<string, HighlightItem>();
         for (const h of saved) {
           map.set(h.cfi, h);
         }
         highlightsByCfiRef.current = map;
       })
-      .catch(() => {});
+      .catch(() => { });
 
     const viewerEl = viewerRef.current;
-    let viewerTouchStart: { x: number; y: number } | null = null;
 
     const handleViewerScroll = () => {
       if (highlightGestureRef.current.activeTouch) {
         highlightGestureRef.current.movedOrScrolled = true;
+        clearHeldImage();
+      }
+      if (viewerGestureRef.current.activeTouch) {
+        viewerGestureRef.current.touchMoved = true;
       }
     };
-    const handleViewerWheel = () => {
+    const handleViewerWheel = (e: WheelEvent) => {
       scrollAnimTargetRef.current = null;
       if (hasCompletedInitialDisplayRef.current) {
         hasUserInputRef.current = true;
       }
+      handleBoundaryWheelRef.current(e);
     };
     const handleViewerMouseDown = (e: MouseEvent) => {
       scrollAnimTargetRef.current = null;
+      clearPendingBarToggleTimer();
+      const v = viewerGestureRef.current;
+      v.pointerStartX = e.screenX;
+      v.pointerStartY = e.screenY;
+      v.pointerMoved = false;
+      if (
+        !(e.target instanceof Element && e.target.closest("iframe")) &&
+        e.button === 0
+      ) {
+        const g = highlightGestureRef.current;
+        const isTouchEmulated =
+          g.activeTouch ||
+          v.activeTouch ||
+          Date.now() - Math.max(g.lastTouchEndAt, v.lastTouchEndAt) <= 600;
+        if (!isTouchEmulated) {
+          const activeDoc = lastTapDocRef.current;
+          const currentSelText =
+            activeDoc?.defaultView?.getSelection()?.toString().trim() || "";
+          if (pendingHighlight.current || currentSelText) {
+            clearPointerSelectionDismissTimer();
+            dismissedSelectionOnPointerRef.current = true;
+            isMouseDownRef.current = true;
+          }
+        }
+      }
       if (!hasCompletedInitialDisplayRef.current) return;
       const epubContainer = viewerEl.querySelector(".epub-container");
       if (e.target === epubContainer || e.button === 1) {
         hasUserInputRef.current = true;
       }
     };
+    const handleViewerMouseMove = (e: MouseEvent) => {
+      if (!e.buttons) return;
+      const v = viewerGestureRef.current;
+      if (
+        Math.hypot(e.screenX - v.pointerStartX, e.screenY - v.pointerStartY) > 6
+      ) {
+        v.pointerMoved = true;
+      }
+    };
     const handleViewerTouchStart = (e: TouchEvent) => {
       scrollAnimTargetRef.current = null;
+      const v = viewerGestureRef.current;
       const t = e.touches?.[0];
-      viewerTouchStart = t ? { x: t.screenX, y: t.screenY } : null;
+      if (e.touches.length > 1) {
+        v.touchMoved = true;
+        handleBoundaryTouchStartRef.current(e);
+        return;
+      }
+      v.activeTouch = true;
+      v.startX = t ? t.screenX : 0;
+      v.startY = t ? t.screenY : 0;
+      v.touchMoved = false;
+      handleBoundaryTouchStartRef.current(e);
     };
     const handleViewerTouchMove = (e: TouchEvent) => {
-      if (!hasCompletedInitialDisplayRef.current || !viewerTouchStart) return;
-      const t = e.touches?.[0];
+      const v = viewerGestureRef.current;
+      const t = e.touches?.[0] || e.changedTouches?.[0];
       if (
         t &&
-        Math.hypot(
-          t.screenX - viewerTouchStart.x,
-          t.screenY - viewerTouchStart.y,
-        ) > 6
+        v.activeTouch &&
+        Math.hypot(t.screenX - v.startX, t.screenY - v.startY) > 6
       ) {
-        hasUserInputRef.current = true;
+        v.touchMoved = true;
+        if (hasCompletedInitialDisplayRef.current) {
+          hasUserInputRef.current = true;
+        }
       }
+      handleBoundaryTouchMoveRef.current(e, null);
+    };
+    const handleViewerTouchEnd = (e: TouchEvent) => {
+      const v = viewerGestureRef.current;
+      const t = e.changedTouches?.[0];
+      if (
+        v.activeTouch &&
+        t &&
+        Math.hypot(t.screenX - v.startX, t.screenY - v.startY) > 10
+      ) {
+        v.touchMoved = true;
+      }
+      if (e.touches.length === 0) {
+        v.activeTouch = false;
+        v.lastTouchEndAt = Date.now();
+        handleBoundaryTouchEndRef.current(false);
+      }
+    };
+    const handleViewerTouchCancel = () => {
+      const v = viewerGestureRef.current;
+      v.activeTouch = false;
+      v.touchMoved = true;
+      v.lastTouchEndAt = Date.now();
+      handleBoundaryTouchEndRef.current(true);
+    };
+    const handleViewerClick = (e: MouseEvent) => {
+      if (e.target instanceof Element && e.target.closest("iframe")) {
+        return;
+      }
+      if (e.button !== 0) return;
+
+      const v = viewerGestureRef.current;
+      const touchJustEnded =
+        v.activeTouch || Date.now() - v.lastTouchEndAt < 1000;
+
+      if ((touchJustEnded && v.touchMoved) || (!touchJustEnded && v.pointerMoved)) {
+        return;
+      }
+
+      const viewerRect = viewerEl.getBoundingClientRect();
+      handleSurfaceClickRef.current({
+        clientX: e.clientX,
+        clientY: e.clientY,
+        viewerRelativeX: e.clientX - viewerRect.left,
+        detail: typeof e.detail === "number" ? e.detail : 1,
+        button: e.button,
+        target: e.target,
+        clickDoc: null,
+        isTouch: touchJustEnded,
+      });
+    };
+    const handleViewerDblClick = () => {
+      clearPendingBarToggleTimer();
     };
 
     viewerEl.addEventListener("scroll", handleViewerScroll, {
@@ -2019,6 +1885,7 @@ export default function Reader({
       passive: true,
     });
     viewerEl.addEventListener("mousedown", handleViewerMouseDown, true);
+    viewerEl.addEventListener("mousemove", handleViewerMouseMove, true);
     viewerEl.addEventListener("touchstart", handleViewerTouchStart, {
       capture: true,
       passive: true,
@@ -2027,8 +1894,21 @@ export default function Reader({
       capture: true,
       passive: true,
     });
+    viewerEl.addEventListener("touchend", handleViewerTouchEnd, {
+      capture: true,
+      passive: true,
+    });
+    viewerEl.addEventListener("touchcancel", handleViewerTouchCancel, {
+      capture: true,
+      passive: true,
+    });
+    viewerEl.addEventListener("click", handleViewerClick);
+    viewerEl.addEventListener("dblclick", handleViewerDblClick);
 
-    const handleWindowMouseUp = () => {
+    const finishMouseUpGesture = (
+      targetDoc: Document | null = lastTapDocRef.current,
+      targetContents: any = activeContentsRef.current,
+    ) => {
       const g = highlightGestureRef.current;
       if (g.mouseDownAt > 0) {
         g.lastMouseHoldMs = Date.now() - g.mouseDownAt;
@@ -2036,12 +1916,40 @@ export default function Reader({
       }
       if (!isMouseDownRef.current) return;
       isMouseDownRef.current = false;
-      const doc = lastTapDocRef.current;
-      const contents = activeContentsRef.current;
-      const sel = doc?.defaultView?.getSelection();
-      if (doc && contents && sel && !sel.isCollapsed && sel.toString().trim()) {
-        scheduleSelectionCommit(doc, contents);
+      const sel = targetDoc?.defaultView?.getSelection();
+      const selText = sel && !sel.isCollapsed ? sel.toString().trim() : "";
+      if (targetDoc && targetContents && sel && !sel.isCollapsed && selText) {
+        dismissedSelectionOnPointerRef.current = false;
+        clearPointerSelectionDismissTimer();
+        scheduleSelectionCommit(targetDoc, targetContents);
+        return;
       }
+      if (pendingHighlight.current && !selectionEmptyTimerRef.current) {
+        selectionEmptyTimerRef.current = setTimeout(() => {
+          selectionEmptyTimerRef.current = null;
+          const currentSel = targetDoc?.defaultView?.getSelection();
+          const currentText =
+            currentSel && !currentSel.isCollapsed
+              ? currentSel.toString().trim()
+              : "";
+          if (!currentText && pendingHighlight.current) {
+            pendingHighlight.current = null;
+            setSelectionText("");
+            setContextCardAnchor(null);
+          }
+        }, 50);
+      }
+      if (dismissedSelectionOnPointerRef.current) {
+        clearPointerSelectionDismissTimer();
+        pointerSelectionDismissTimerRef.current = setTimeout(() => {
+          pointerSelectionDismissTimerRef.current = null;
+          dismissedSelectionOnPointerRef.current = false;
+        }, 120);
+      }
+    };
+
+    const handleWindowMouseUp = () => {
+      finishMouseUpGesture();
     };
     window.addEventListener("mouseup", handleWindowMouseUp, true);
 
@@ -2060,7 +1968,7 @@ export default function Reader({
           ttsBookTitleRef.current = String(meta.title);
         }
       })
-      .catch(() => {});
+      .catch(() => { });
 
     newRendition.hooks.content.register((contents: any) => {
       const doc = contents.document;
@@ -2083,6 +1991,7 @@ export default function Reader({
       doc.addEventListener("paste", preventDefault);
       doc.addEventListener("cut", preventDefault);
       doc.addEventListener("drop", preventDefault);
+      doc.addEventListener("dragstart", preventDefault);
       doc.addEventListener("contextmenu", preventDefault);
 
       const recordTapCoords = (e: MouseEvent | TouchEvent) => {
@@ -2105,6 +2014,8 @@ export default function Reader({
 
       const handleTouchStart = (e: TouchEvent) => {
         scrollAnimTargetRef.current = null;
+        clearPendingBarToggleTimer();
+        clearHeldImage();
         recordTapCoords(e);
         lastTapDocRef.current = doc;
         activeContentsRef.current = contents;
@@ -2114,6 +2025,7 @@ export default function Reader({
         const g = highlightGestureRef.current;
         if (e.touches.length > 1) {
           g.movedOrScrolled = true;
+          handleBoundaryTouchStartRef.current(e);
           return;
         }
         const t = e.touches[0];
@@ -2127,38 +2039,89 @@ export default function Reader({
         g.movedOrScrolled = false;
         g.touchStartAt = Date.now();
         g.lastTouchHoldMs = 0;
+
+        handleBoundaryTouchStartRef.current(e);
+
+        const imgTarget = getImageTarget(e.target);
+        if (
+          imgTarget &&
+          !showSearchRef.current &&
+          !showSidebarRef.current &&
+          !noteModalRef.current &&
+          !showKeybindsRef.current
+        ) {
+          const prevTransition = imgTarget.style.transition;
+          const prevTransform = imgTarget.style.transform;
+          const prevOpacity = imgTarget.style.opacity;
+          const timer = setTimeout(() => {
+            const held = heldImageRef.current;
+            if (
+              !held ||
+              held.el !== imgTarget ||
+              !highlightGestureRef.current.activeTouch ||
+              highlightGestureRef.current.movedOrScrolled
+            ) {
+              return;
+            }
+            held.ready = true;
+            imgTarget.style.transition =
+              "transform 140ms ease, opacity 140ms ease";
+            imgTarget.style.transform = "scale(0.97)";
+            imgTarget.style.opacity = "0.8";
+            try {
+              navigator.vibrate?.(12);
+            } catch {
+              // Ignore if vibrate not supported
+            }
+            doc.defaultView?.getSelection()?.removeAllRanges();
+          }, IMAGE_HOLD_MS);
+
+          heldImageRef.current = {
+            el: imgTarget,
+            prevTransition,
+            prevTransform,
+            prevOpacity,
+            ready: false,
+            timer,
+          };
+        }
       };
 
       const handleTouchMove = (e: TouchEvent) => {
         const g = highlightGestureRef.current;
-        if (!g.activeTouch) return;
-        if (e.touches.length > 1) {
-          g.movedOrScrolled = true;
-          return;
-        }
-        const t = e.touches[0] || e.changedTouches[0];
-        if (!t) return;
-        if (
-          Number.isFinite(t.screenX) &&
-          Number.isFinite(t.screenY) &&
-          Math.hypot(t.screenX - g.startX, t.screenY - g.startY) > 10
-        ) {
-          g.movedOrScrolled = true;
-          if (hasCompletedInitialDisplayRef.current) {
-            hasUserInputRef.current = true;
+        if (g.activeTouch) {
+          if (e.touches.length > 1) {
+            g.movedOrScrolled = true;
+            clearHeldImage();
+          } else {
+            const t = e.touches[0] || e.changedTouches[0];
+            if (
+              t &&
+              Number.isFinite(t.screenX) &&
+              Number.isFinite(t.screenY) &&
+              Math.hypot(t.screenX - g.startX, t.screenY - g.startY) > 10
+            ) {
+              g.movedOrScrolled = true;
+              clearHeldImage();
+              if (hasCompletedInitialDisplayRef.current) {
+                hasUserInputRef.current = true;
+              }
+            } else {
+              const scroll = getScrollOffsets(doc);
+              if (
+                Math.abs(scroll.top - g.startScrollTop) > 2 ||
+                Math.abs(scroll.left - g.startScrollLeft) > 2
+              ) {
+                g.movedOrScrolled = true;
+                clearHeldImage();
+                if (hasCompletedInitialDisplayRef.current) {
+                  hasUserInputRef.current = true;
+                }
+              }
+            }
           }
-          return;
         }
-        const scroll = getScrollOffsets(doc);
-        if (
-          Math.abs(scroll.top - g.startScrollTop) > 2 ||
-          Math.abs(scroll.left - g.startScrollLeft) > 2
-        ) {
-          g.movedOrScrolled = true;
-          if (hasCompletedInitialDisplayRef.current) {
-            hasUserInputRef.current = true;
-          }
-        }
+        handleBoundaryTouchMoveRef.current(e, doc);
       };
 
       const handleTouchEnd = (e: TouchEvent) => {
@@ -2181,16 +2144,35 @@ export default function Reader({
         ) {
           g.movedOrScrolled = true;
         }
+
         if (e.touches.length === 0) {
           g.activeTouch = false;
           const now = Date.now();
           g.lastTouchEndAt = now;
           g.lastTouchHoldMs = g.touchStartAt > 0 ? now - g.touchStartAt : 0;
           g.touchStartAt = 0;
-          const sel = doc.defaultView?.getSelection();
-          if (sel && !sel.isCollapsed && sel.toString().trim()) {
-            scheduleSelectionCommit(doc, contents);
+
+          const held = heldImageRef.current;
+          const shouldOpenHeldImage =
+            held &&
+            !g.movedOrScrolled &&
+            (held.ready || g.lastTouchHoldMs >= IMAGE_HOLD_MS);
+          const targetImgEl = held?.el ?? null;
+          clearHeldImage();
+
+          if (shouldOpenHeldImage && targetImgEl) {
+            suppressImageTapUntilRef.current = now + 600;
+            clearPendingBarToggleTimer();
+            clearSelectionCommitTimer();
+            doc.defaultView?.getSelection()?.removeAllRanges();
+            openImageElementRef.current(targetImgEl);
+          } else {
+            const sel = doc.defaultView?.getSelection();
+            if (sel && !sel.isCollapsed && sel.toString().trim()) {
+              scheduleSelectionCommit(doc, contents);
+            }
           }
+          handleBoundaryTouchEndRef.current(false);
         }
       };
 
@@ -2203,9 +2185,16 @@ export default function Reader({
         g.lastTouchHoldMs = 9999;
         isMouseDownRef.current = false;
         clearSelectionCommitTimer();
+        clearHeldImage();
+        handleBoundaryTouchEndRef.current(true);
       };
 
       const handleMouseDown = (e: MouseEvent) => {
+        // Cancel any pending single-click bar toggle before click 2 of a double-click arrives
+        clearPendingBarToggleTimer();
+        if (e.button === 0 && e.detail >= 2 && getImageTarget(e.target)) {
+          e.preventDefault();
+        }
         recordTapCoords(e);
         lastTapDocRef.current = doc;
         activeContentsRef.current = contents;
@@ -2227,6 +2216,12 @@ export default function Reader({
           if (e.button === 0) {
             g.mouseDownAt = Date.now();
             g.lastMouseHoldMs = 0;
+            const currentSelText =
+              doc.defaultView?.getSelection()?.toString().trim() || "";
+            if (pendingHighlight.current || currentSelText) {
+              clearPointerSelectionDismissTimer();
+              dismissedSelectionOnPointerRef.current = true;
+            }
           }
         }
         g.pointerStartX = e.screenX;
@@ -2249,22 +2244,44 @@ export default function Reader({
       };
 
       const handleMouseUp = () => {
+        finishMouseUpGesture(doc, contents);
+      };
+
+      const handleDocDblClick = (e: MouseEvent) => {
+        clearPendingBarToggleTimer();
         const g = highlightGestureRef.current;
-        if (g.mouseDownAt > 0) {
-          g.lastMouseHoldMs = Date.now() - g.mouseDownAt;
-          g.mouseDownAt = 0;
-        }
-        if (!isMouseDownRef.current) return;
-        isMouseDownRef.current = false;
-        const sel = doc.defaultView?.getSelection();
-        if (sel && !sel.isCollapsed && sel.toString().trim()) {
-          scheduleSelectionCommit(doc, contents);
+        const touchJustEnded =
+          g.activeTouch || Date.now() - g.lastTouchEndAt < 1000;
+        if (touchJustEnded) return;
+
+        const imgTarget = getImageTarget(e.target);
+        if (imgTarget) {
+          e.preventDefault();
+          e.stopPropagation();
+          clearSelectionCommitTimer();
+          clearSelectionEmptyTimer();
+          pendingSelectionRef.current = null;
+          committedSelectionCfiRef.current = null;
+          pendingHighlight.current = null;
+          setSelectionText("");
+          setContextCardAnchor(null);
+          doc.defaultView?.getSelection()?.removeAllRanges();
+
+          const now = Date.now();
+          if (now - lastImageDblOpenedAtRef.current > 250) {
+            lastImageDblOpenedAtRef.current = now;
+            openImageElementRef.current(imgTarget);
+          }
         }
       };
 
       const handleSelectionChange = () => {
         activeContentsRef.current = contents;
         lastTapDocRef.current = doc;
+        if (heldImageRef.current) {
+          doc.defaultView?.getSelection()?.removeAllRanges();
+          return;
+        }
 
         const sel = doc.defaultView?.getSelection();
         const text = sel && !sel.isCollapsed ? sel.toString().trim() : "";
@@ -2273,7 +2290,11 @@ export default function Reader({
           clearSelectionCommitTimer();
           pendingSelectionRef.current = null;
           committedSelectionCfiRef.current = null;
-          if (pendingHighlight.current && !selectionEmptyTimerRef.current) {
+          if (
+            pendingHighlight.current &&
+            !isMouseDownRef.current &&
+            !selectionEmptyTimerRef.current
+          ) {
             selectionEmptyTimerRef.current = setTimeout(() => {
               selectionEmptyTimerRef.current = null;
               const currentSel = doc.defaultView?.getSelection();
@@ -2291,6 +2312,9 @@ export default function Reader({
           return;
         }
 
+        dismissedSelectionOnPointerRef.current = false;
+        clearPointerSelectionDismissTimer();
+        clearPendingBarToggleTimer();
         clearSelectionEmptyTimer();
         lastSelectionChangeAtRef.current = Date.now();
         pendingSelectionRef.current = null;
@@ -2322,14 +2346,16 @@ export default function Reader({
       const handleDocScroll = () => {
         if (highlightGestureRef.current.activeTouch) {
           highlightGestureRef.current.movedOrScrolled = true;
+          clearHeldImage();
         }
       };
 
-      const handleDocWheel = () => {
+      const handleDocWheel = (e: WheelEvent) => {
         scrollAnimTargetRef.current = null;
         if (hasCompletedInitialDisplayRef.current) {
           hasUserInputRef.current = true;
         }
+        handleBoundaryWheelRef.current(e);
       };
 
       doc.addEventListener("touchstart", handleTouchStart, {
@@ -2351,6 +2377,7 @@ export default function Reader({
       doc.addEventListener("mousedown", handleMouseDown, true);
       doc.addEventListener("mousemove", handleMouseMove, true);
       doc.addEventListener("mouseup", handleMouseUp, true);
+      doc.addEventListener("dblclick", handleDocDblClick, true);
       doc.addEventListener("selectionchange", handleSelectionChange, {
         passive: true,
       });
@@ -2375,6 +2402,11 @@ export default function Reader({
         margin: "0 auto !important",
         padding: "0 10px !important",
       },
+      "img, svg, image": {
+        "-webkit-touch-callout": "none",
+        "-webkit-user-select": "none",
+        "user-select": "none",
+      },
       "::selection": {
         background: "rgba(59, 130, 246, 0.3)",
       },
@@ -2398,11 +2430,6 @@ export default function Reader({
           : null;
       if (prePending) {
         pendingSyncUpdateRef.current = null;
-        if (typeof prePending.fontSize === "number") {
-          syncAppliedFontSizeRef.current = true;
-          newRendition.themes.fontSize(`${prePending.fontSize}%`);
-          setFontSize(prePending.fontSize);
-        }
         if (prePending.theme === "dark" || prePending.theme === "light") {
           syncAppliedThemeRef.current = true;
           setTheme(prePending.theme);
@@ -2429,7 +2456,6 @@ export default function Reader({
         const preItems: string[] = [];
         if (prePending.progressCfi) preItems.push("book position");
         if (prePending.highlightsUpdated) preItems.push("highlights");
-        if (typeof prePending.fontSize === "number") preItems.push("font size");
         if (prePending.theme === "dark" || prePending.theme === "light") {
           preItems.push("theme");
         }
@@ -2459,13 +2485,13 @@ export default function Reader({
         accumulatedActiveMsRef.current = 0;
         visibleSinceRef.current =
           document.visibilityState === "visible" &&
-          overlayCfiRef.current === null
+            overlayCfiRef.current === null
             ? Date.now()
             : null;
       }
     };
 
-    loadSavedPositions();
+    void loadSavedPositions();
 
     locationsPromiseRef.current = newBook.ready
       .then(async () => {
@@ -2494,9 +2520,9 @@ export default function Reader({
         return newBook.locations;
       })
       .then((locations: any) => {
-        if (isDestroyed) return locations;
+        if (isDestroyed || !(newRendition as any)?.manager) return locations;
         const currentLocation = newRendition.currentLocation() as any;
-        if (currentLocation && currentLocation.start.displayed.total) {
+        if (currentLocation?.start?.displayed?.total) {
           setPageInfo(
             `${currentLocation.start.displayed.page} / ${currentLocation.start.displayed.total}`,
           );
@@ -2515,6 +2541,9 @@ export default function Reader({
       const relocationId = ++latestRelocationIdRef.current;
       const now = Date.now();
       const newCfi: string = location.start.cfi;
+
+      chapterOverscrollRef.current.wasAtTop = false;
+      chapterOverscrollRef.current.wasAtBottom = false;
 
       if (
         scrollAnimTargetRef.current &&
@@ -2580,7 +2609,7 @@ export default function Reader({
                 r2 &&
                 r1.startContainer?.ownerDocument &&
                 r1.startContainer.ownerDocument ===
-                  r2.startContainer?.ownerDocument
+                r2.startContainer?.ownerDocument
               ) {
                 const doc = r1.startContainer.ownerDocument;
                 const span = doc.createRange();
@@ -2622,18 +2651,18 @@ export default function Reader({
       }
 
       if (canTrackUserMove) {
-        localforage.setItem(`progress-${bookData.id}`, newCfi);
+        void localforage.setItem(`progress-${bookData.id}`, newCfi);
         console.log("cfi saved", newCfi);
         if (newCfi !== lastKnownCfiRef.current) {
           lastKnownCfiRef.current = newCfi;
-          touchProgressMeta(bookData.id);
+          void touchProgressMeta(bookData.id);
         }
       } else if (!isCompletedInitial) {
         if (
           !hasInitialSavedProgressRef.current &&
           !pendingSyncUpdateRef.current?.progressCfi
         ) {
-          localforage.setItem(`progress-${bookData.id}`, newCfi);
+          void localforage.setItem(`progress-${bookData.id}`, newCfi);
           console.log("cfi saved", newCfi);
         }
         if (!lastKnownCfiRef.current) {
@@ -2660,9 +2689,9 @@ export default function Reader({
           const bookToc = nav.toc;
 
           const searchToc = (
-            items: tocItem[],
+            items: TocItem[],
             href: string,
-          ): tocItem | null => {
+          ): TocItem | null => {
             for (const item of items) {
               if (item.href === href || item.href.split("#")[0] === href)
                 return item;
@@ -2741,23 +2770,28 @@ export default function Reader({
 
     return () => {
       isDestroyed = true;
-      terminateTtsEngine();
-      setTtsBarOpen(false);
-      setTtsIsPlaying(false);
-      setTtsStage("idle");
-      setTtsDownloadPercent(null);
-      setTtsError(null);
+      resetReadAloud();
       if (activeRenditionRef.current === newRendition) {
         activeRenditionRef.current = null;
       }
+      dismissedSelectionOnPointerRef.current = false;
       clearSelectionCommitTimer();
       clearSelectionEmptyTimer();
+      clearPointerSelectionDismissTimer();
+      clearPendingBarToggleTimer();
+      clearHeldImage();
+      resetChapterOverscrollRef.current();
       window.removeEventListener("mouseup", handleWindowMouseUp, true);
       viewerEl.removeEventListener("scroll", handleViewerScroll, true);
       viewerEl.removeEventListener("wheel", handleViewerWheel, true);
       viewerEl.removeEventListener("mousedown", handleViewerMouseDown, true);
+      viewerEl.removeEventListener("mousemove", handleViewerMouseMove, true);
       viewerEl.removeEventListener("touchstart", handleViewerTouchStart, true);
       viewerEl.removeEventListener("touchmove", handleViewerTouchMove, true);
+      viewerEl.removeEventListener("touchend", handleViewerTouchEnd, true);
+      viewerEl.removeEventListener("touchcancel", handleViewerTouchCancel, true);
+      viewerEl.removeEventListener("click", handleViewerClick);
+      viewerEl.removeEventListener("dblclick", handleViewerDblClick);
       newBook.destroy();
     };
   }, [bookData]);
@@ -2801,15 +2835,15 @@ export default function Reader({
   useEffect(() => {
     if (!rendition) return;
 
-    const isLight = theme === "light";
+    const isLightTheme = theme === "light";
     rendition.themes.override(
       "background",
-      isLight ? "#fbf5e6" : "#1c1c1c",
+      isLightTheme ? "#fbf5e6" : "#1c1c1c",
       true,
     );
     rendition.themes.override(
       "color",
-      isLight ? "#2b2b2b" : "#c2c2c2",
+      isLightTheme ? "#2b2b2b" : "#c2c2c2",
       true,
     );
   }, [theme, rendition]);
@@ -2819,7 +2853,6 @@ export default function Reader({
       const next = Math.min(300, Math.max(50, prev + delta));
       if (next !== prev) {
         void localforage.setItem("reader-font-size", next);
-        void touchSettingsMeta("fontSize");
       }
       return next;
     });
@@ -2828,8 +2861,8 @@ export default function Reader({
   const toggleTheme = () => {
     const nextTheme = theme === "dark" ? "light" : "dark";
     setTheme(nextTheme);
-    localforage.setItem("reader-theme", nextTheme);
-    touchSettingsMeta("theme");
+    void localforage.setItem("reader-theme", nextTheme);
+    void touchSettingsMeta("theme");
   };
   toggleThemeRef.current = toggleTheme;
 
@@ -2856,8 +2889,8 @@ export default function Reader({
       const maxTop = epubContainer.scrollHeight - epubContainer.clientHeight;
       const activeAnim =
         scrollAnimTargetRef.current &&
-        scrollAnimTargetRef.current.el === epubContainer &&
-        now - scrollAnimTargetRef.current.setAt < 650
+          scrollAnimTargetRef.current.el === epubContainer &&
+          now - scrollAnimTargetRef.current.setAt < 650
           ? scrollAnimTargetRef.current
           : null;
       const baseTop = activeAnim ? activeAnim.targetTop : epubContainer.scrollTop;
@@ -2896,8 +2929,8 @@ export default function Reader({
       const maxTop = docEl.scrollHeight - docEl.clientHeight;
       const activeAnim =
         scrollAnimTargetRef.current &&
-        scrollAnimTargetRef.current.el === docWin &&
-        now - scrollAnimTargetRef.current.setAt < 650
+          scrollAnimTargetRef.current.el === docWin &&
+          now - scrollAnimTargetRef.current.setAt < 650
           ? scrollAnimTargetRef.current
           : null;
       const baseTop = activeAnim
@@ -2944,9 +2977,6 @@ export default function Reader({
   // Navigation controls: keyboard, clicks, swipes
   useEffect(() => {
     if (!rendition) return;
-
-    let isCancelled = false;
-    const clickTimers = new Set<ReturnType<typeof setTimeout>>();
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -3094,129 +3124,30 @@ export default function Reader({
     };
 
     const handleClick = (e: any) => {
-      if (highlightClickClaimedRef.current) {
-        return;
-      }
+      const clickDoc =
+        (e.target as Node | null)?.ownerDocument ||
+        e.view?.document ||
+        getActiveReaderDocRef.current();
+      const iframeEl = clickDoc?.defaultView?.frameElement;
+      const iframeRect = iframeEl?.getBoundingClientRect();
+      const viewerRect = viewerRef.current?.getBoundingClientRect();
+      const viewportClientX = (iframeRect?.left ?? 0) + (e.clientX ?? 0);
+      const viewerRelativeX = viewerRect
+        ? viewportClientX - viewerRect.left
+        : (e.clientX ?? 0);
+      const g = highlightGestureRef.current;
+      const isTouch = g.activeTouch || Date.now() - g.lastTouchEndAt < 1000;
 
-      if (
-        ttsBarOpenRef.current &&
-        !ttsIsPlayingRef.current &&
-        !ttsAudioUnlockedRef.current &&
-        !pendingHighlight.current
-      ) {
-        unlockTtsAudio();
-      }
-
-      const timer = setTimeout(() => {
-        clickTimers.delete(timer);
-        if (isCancelled || highlightClickClaimedRef.current) {
-          return;
-        }
-
-        const iframeWindow = e.view || e.target?.ownerDocument?.defaultView;
-        if (iframeWindow?.getSelection()?.toString().trim()) {
-          return;
-        }
-
-        iframeWindow?.getSelection()?.removeAllRanges();
-        (iframeWindow?.document?.activeElement as HTMLElement | null)?.blur?.();
-
-        if (pendingHighlight.current) {
-          closeContextUI();
-          return;
-        }
-
-        const hadMenuOpen = Boolean(
-          deleteMenuRef.current || showFontMenuRef.current,
-        );
-
-        setDeleteMenu(null);
-        setContextCardAnchor(null);
-        setShowFontMenu(false);
-
-        const viewerWidth = viewerRef.current
-          ? viewerRef.current.clientWidth
-          : window.innerWidth;
-
-        const clickX = e.clientX % viewerWidth;
-
-        if (clickX < viewerWidth * 0.01) {
-          if (ttsBarOpenRef.current) {
-            pauseReadAloud(true);
-          }
-          hasUserInputRef.current = true;
-          scrollAnimTargetRef.current = null;
-          rendition.prev();
-        } else if (clickX > viewerWidth * 0.99) {
-          if (ttsBarOpenRef.current) {
-            pauseReadAloud(true);
-          }
-          hasUserInputRef.current = true;
-          scrollAnimTargetRef.current = null;
-          rendition.next();
-        } else {
-          if (ttsBarOpenRef.current && !hadMenuOpen) {
-            const rawTarget = e.target as Node | null;
-            const targetEl =
-              rawTarget?.nodeType === 1
-                ? (rawTarget as Element)
-                : rawTarget?.parentElement;
-            const isLinkClick = Boolean(targetEl?.closest?.("a[href]"));
-            const clickDoc =
-              rawTarget?.ownerDocument ||
-              iframeWindow?.document ||
-              getActiveReaderDoc();
-
-            const g = highlightGestureRef.current;
-            const touchJustEnded =
-              g.activeTouch || Date.now() - g.lastTouchEndAt < 1000;
-            const scrollNow = getScrollOffsets(clickDoc);
-            const scrollChangedSinceTouch =
-              touchJustEnded &&
-              (Math.abs(scrollNow.top - g.startScrollTop) > 2 ||
-                Math.abs(scrollNow.left - g.startScrollLeft) > 2);
-            const isHoldOrScroll = touchJustEnded
-              ? g.movedOrScrolled ||
-                scrollChangedSinceTouch ||
-                g.lastTouchHoldMs > 320
-              : g.pointerMoved || g.lastMouseHoldMs > 320;
-            const isPrimaryButton =
-              typeof e.button !== "number" || e.button === 0;
-            const recentlySelected =
-              Date.now() - lastSelectedAtRef.current < 400;
-
-            if (
-              clickDoc &&
-              isPrimaryButton &&
-              !isLinkClick &&
-              !isHoldOrScroll &&
-              !recentlySelected &&
-              typeof e.clientX === "number" &&
-              typeof e.clientY === "number"
-            ) {
-              if (
-                ttsDocRef.current !== clickDoc ||
-                ttsSentencesRef.current.length === 0
-              ) {
-                prepareChapterSentences(clickDoc, false);
-              }
-              const clickedIdx = findSentenceIndexAtPoint(
-                ttsSentencesRef.current,
-                clickDoc,
-                e.clientX,
-                e.clientY,
-              );
-              if (clickedIdx !== -1) {
-                jumpTtsToSentenceRef.current(clickedIdx);
-                return;
-              }
-            }
-          }
-
-          setShowHeaderFooter((prev) => !prev);
-        }
-      }, 0);
-      clickTimers.add(timer);
+      handleSurfaceClickRef.current({
+        clientX: e.clientX,
+        clientY: e.clientY,
+        viewerRelativeX,
+        detail: typeof e.detail === "number" ? e.detail : 1,
+        button: typeof e.button === "number" ? e.button : 0,
+        target: e.target,
+        clickDoc,
+        isTouch,
+      });
     };
 
     let touchStartX = 0;
@@ -3248,9 +3179,6 @@ export default function Reader({
     rendition.on("touchend", handleTouchEnd);
 
     return () => {
-      isCancelled = true;
-      clickTimers.forEach((timer) => clearTimeout(timer));
-      clickTimers.clear();
       document.removeEventListener("keydown", handleKeyDown);
       rendition.off("keydown", handleKeyDown);
       rendition.off("click", handleClick);
@@ -3259,13 +3187,8 @@ export default function Reader({
     };
   }, [rendition]);
 
-  const finalizeHighlight = async (cfiRange: string, contents: any) => {
-    if (!rendition || !book || !pendingHighlight.current) return;
-
-    contents?.window?.getSelection()?.removeAllRanges();
-    pendingHighlight.current = null;
-
-    attachHighlightAnnotation(rendition, cfiRange, "blue");
+  const finalizeHighlight = async (cfiRange: string) => {
+    if (!rendition || !book) return;
 
     const range = await book.getRange(cfiRange);
     const text = range.toString();
@@ -3290,7 +3213,7 @@ export default function Reader({
     try {
       const spineItem = book.spine.get(cfiRange);
       if (spineItem) {
-        const searchToc = (items: tocItem[], href: string): string | null => {
+        const searchToc = (items: TocItem[], href: string): string | null => {
           for (const item of items) {
             if (item.href === href || item.href.split("#")[0] === href)
               return item.label;
@@ -3309,11 +3232,11 @@ export default function Reader({
       console.error("Error fetching chapter title for highlight:", error);
     }
 
-    const existingHighlights: highlightItem[] =
+    const existingHighlights: HighlightItem[] =
       (await localforage.getItem(bookHighlightsKey)) || [];
 
     if (!existingHighlights.find((h) => h.cfi === cfiRange)) {
-      const newHighlight: highlightItem = {
+      const newHighlight: HighlightItem = {
         cfi: cfiRange,
         text: text,
         chapter,
@@ -3366,9 +3289,9 @@ export default function Reader({
     if (!rendition) return;
 
     const applySavedHighlights = async () => {
-      const savedHighlights: highlightItem[] =
+      const savedHighlights: HighlightItem[] =
         (await localforage.getItem(bookHighlightsKey)) || [];
-      const nextMap = new Map<string, highlightItem>();
+      const nextMap = new Map<string, HighlightItem>();
       for (const hl of savedHighlights) {
         nextMap.set(hl.cfi, hl);
       }
@@ -3412,15 +3335,19 @@ export default function Reader({
     rendition.annotations.remove(cfi, "highlight");
     renderedHighlightColorsRef.current.delete(cfi);
     highlightsByCfiRef.current.delete(cfi);
+    setDeleteMenu(null);
+    setContextCardAnchor(null);
 
-    const existingHighlights: highlightItem[] =
+    const pendingSave = pendingHighlightSaveRef.current.get(cfi);
+    if (pendingSave) {
+      await pendingSave;
+    }
+
+    const existingHighlights: HighlightItem[] =
       (await localforage.getItem(bookHighlightsKey)) || [];
     const updatedHighlights = existingHighlights.filter((h) => h.cfi !== cfi);
     await localforage.setItem(bookHighlightsKey, updatedHighlights);
     await recordHighlightTombstone(bookData.id, cfi);
-
-    setDeleteMenu(null);
-    setContextCardAnchor(null);
   };
 
   const handleChangeHighlightColor = async (
@@ -3430,55 +3357,45 @@ export default function Reader({
     if (!rendition) return;
 
     attachHighlightAnnotation(rendition, cfi, color);
+    setDeleteMenu(null);
+    setContextCardAnchor(null);
 
-    const existingHighlights: highlightItem[] =
+    const pendingSave = pendingHighlightSaveRef.current.get(cfi);
+    if (pendingSave) {
+      await pendingSave;
+    }
+
+    const existingHighlights: HighlightItem[] =
       (await localforage.getItem(bookHighlightsKey)) || [];
     const now = Date.now();
     const updatedHighlights = existingHighlights.map((item) =>
       item.cfi === cfi
         ? {
-            ...item,
-            color,
-            colorUpdatedAt: now,
-          }
+          ...item,
+          color,
+          colorUpdatedAt: now,
+        }
         : item,
     );
 
     await localforage.setItem(bookHighlightsKey, updatedHighlights);
 
-    const map = new Map<string, highlightItem>();
+    const map = new Map<string, HighlightItem>();
     for (const h of updatedHighlights) {
       map.set(h.cfi, h);
     }
     highlightsByCfiRef.current = map;
     setHighlightsList(sortHighlightsDescending(updatedHighlights));
-
-    setDeleteMenu(null);
-    setContextCardAnchor(null);
-    setShowHeaderFooter(false);
   };
-
-  useEffect(() => {
-    if (showSidebar && sidebarTab === "toc") {
-      const timer = setTimeout(() => {
-        const activeEl = document.getElementById("active-toc-item");
-        if (activeEl) {
-          activeEl.scrollIntoView({ behavior: "smooth", block: "center" });
-        }
-      }, 50);
-
-      return () => clearTimeout(timer);
-    }
-  }, [showSidebar, sidebarTab, currentChapterHref]);
 
   useEffect(() => {
     if (showSidebar && sidebarTab === "highlights") {
       const load = async () => {
         const data =
-          await localforage.getItem<highlightItem[]>(bookHighlightsKey);
+          await localforage.getItem<HighlightItem[]>(bookHighlightsKey);
 
         if (data) {
-          const nextMap = new Map<string, highlightItem>();
+          const nextMap = new Map<string, HighlightItem>();
           for (const hl of data) {
             nextMap.set(hl.cfi, hl);
           }
@@ -3491,105 +3408,9 @@ export default function Reader({
           setHighlightsList([]);
         }
       };
-      load();
+      void load();
     }
   }, [showSidebar, sidebarTab, bookHighlightsKey]);
-
-  useEffect(() => {
-    if (!showSidebar || sidebarTab !== "photos" || !book) return;
-
-    setPhotosList([]);
-    setPhotosLoading(true);
-
-    let cancelled = false;
-
-    const loadPhotos = async () => {
-      try {
-        await book.ready;
-        const manifest = book.packaging.manifest;
-
-        const imageItems = (Object.values(manifest) as any[])
-          .filter(
-            (item) =>
-              typeof item.type === "string" && item.type.startsWith("image/"),
-          )
-          .sort((a, b) =>
-            a.href.localeCompare(b.href, undefined, {
-              numeric: true,
-              sensitivity: "base",
-            }),
-          );
-
-        console.log(`[Photos] ${imageItems.length} images sorted by href`);
-
-        const urls: string[] = [];
-
-        for (const item of imageItems as any[]) {
-          if (cancelled) break;
-
-          let url: string | null = null;
-
-          try {
-            const resolvedHref = book.path.resolve(item.href);
-            if (book.archive && typeof book.archive.createUrl === "function") {
-              url = await book.archive.createUrl(resolvedHref, {
-                base64: false,
-              });
-            }
-          } catch (e) {
-            console.warn("[Photos] archive.createUrl failed for", item.href, e);
-          }
-
-          if (!url) {
-            try {
-              const blob = await book.load(item.href);
-              if (blob instanceof Blob) {
-                url = URL.createObjectURL(blob);
-                photoBlobUrlsRef.current.push(url);
-              }
-            } catch (e) {
-              console.warn("[Photos] book.load failed for", item.href, e);
-            }
-          }
-
-          if (url) urls.push(url);
-        }
-
-        if (!cancelled) {
-          setPhotosList(urls);
-        }
-      } catch (err) {
-        if (!cancelled) {
-          console.error("[Photos] Fatal error loading photos:", err);
-          setPhotosList([]);
-        }
-      } finally {
-        if (!cancelled) {
-          setPhotosLoading(false);
-        }
-      }
-    };
-
-    loadPhotos();
-
-    return () => {
-      cancelled = true;
-      photoBlobUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
-      photoBlobUrlsRef.current = [];
-    };
-  }, [showSidebar, sidebarTab, book]);
-
-  const normalizedHighlightsSearch = highlightsSearch.trim().toLowerCase();
-  const filteredHighlights = normalizedHighlightsSearch
-    ? highlightsList.filter((hl) => {
-        return (
-          hl.text.toLowerCase().includes(normalizedHighlightsSearch) ||
-          (hl.note ?? "").toLowerCase().includes(normalizedHighlightsSearch)
-        );
-      })
-    : highlightsList;
-
-  const isLight = theme === "light";
 
   const getCurrentCfi = (): string | null =>
     rendition?.currentLocation?.()?.start?.cfi ||
@@ -3611,7 +3432,7 @@ export default function Reader({
     }
     restoreTimerRef.current = setTimeout(() => {
       restoreTimerRef.current = null;
-      displayCfi(cfi);
+      void displayCfi(cfi);
     }, 250);
   };
 
@@ -3632,6 +3453,10 @@ export default function Reader({
   const openOverlayWithCfi = (setOverlayOpen: (open: boolean) => void) => {
     clearSelectionCommitTimer();
     clearSelectionEmptyTimer();
+    clearPointerSelectionDismissTimer();
+    dismissedSelectionOnPointerRef.current = false;
+    clearPendingBarToggleTimer();
+    resetChapterOverscroll();
     if (restoreTimerRef.current) {
       clearTimeout(restoreTimerRef.current);
       restoreTimerRef.current = null;
@@ -3661,11 +3486,16 @@ export default function Reader({
   closeNoteModalRef.current = closeNoteModal;
 
   const handleOpenNoteModal = async (cfi: string) => {
+    const pendingSave = pendingHighlightSaveRef.current.get(cfi);
+    if (pendingSave) {
+      await pendingSave;
+    }
+
     let existing = highlightsByCfiRef.current.get(cfi);
     if (!existing) {
       const saved =
-        (await localforage.getItem<highlightItem[]>(bookHighlightsKey)) || [];
-      const map = new Map<string, highlightItem>();
+        (await localforage.getItem<HighlightItem[]>(bookHighlightsKey)) || [];
+      const map = new Map<string, HighlightItem>();
       for (const h of saved) {
         map.set(h.cfi, h);
       }
@@ -3677,6 +3507,9 @@ export default function Reader({
     setContextCardAnchor(null);
     clearSelectionCommitTimer();
     clearSelectionEmptyTimer();
+    clearPointerSelectionDismissTimer();
+    dismissedSelectionOnPointerRef.current = false;
+    clearPendingBarToggleTimer();
     if (restoreTimerRef.current) {
       clearTimeout(restoreTimerRef.current);
       restoreTimerRef.current = null;
@@ -3687,7 +3520,6 @@ export default function Reader({
     setShowHeaderFooter(false);
 
     const initialNote = existing?.note ?? "";
-    setNoteDraft(initialNote);
     setNoteModal({
       cfi,
       highlightText: existing?.text ?? "",
@@ -3697,12 +3529,12 @@ export default function Reader({
 
   const handleSaveHighlightNote = async (cfi: string, rawNote: string) => {
     const trimmed = rawNote.trim();
-    const existingHighlights: highlightItem[] =
-      (await localforage.getItem<highlightItem[]>(bookHighlightsKey)) || [];
+    const existingHighlights: HighlightItem[] =
+      (await localforage.getItem(bookHighlightsKey)) || [];
 
     const updatedHighlights = existingHighlights.map((item) => {
       if (item.cfi !== cfi) return item;
-      const nextItem: highlightItem = {
+      const nextItem: HighlightItem = {
         ...item,
         noteUpdatedAt: Date.now(),
       };
@@ -3716,7 +3548,7 @@ export default function Reader({
 
     await localforage.setItem(bookHighlightsKey, updatedHighlights);
 
-    const map = new Map<string, highlightItem>();
+    const map = new Map<string, HighlightItem>();
     for (const h of updatedHighlights) {
       map.set(h.cfi, h);
     }
@@ -3755,6 +3587,7 @@ export default function Reader({
   const handleClose = async () => {
     if (isClosingRef.current) return;
     isClosingRef.current = true;
+    clearPendingBarToggleTimer();
     closeReadAloud();
     try {
       await flushClosingPercentage();
@@ -3785,158 +3618,6 @@ export default function Reader({
       window.removeEventListener("pagehide", flushIfNeeded);
     };
   }, [book, rendition, bookData.id]);
-
-  const renderHighlights = () => {
-    if (filteredHighlights.length === 0) {
-      return (
-        <p
-          className={`p-6 text-center text-xs ${
-            isLight ? "text-stone-500" : "text-zinc-500"
-          }`}
-        >
-          {highlightsSearch
-            ? "No matching highlights found"
-            : "No highlights yet"}
-        </p>
-      );
-    }
-
-    return (
-      <div className="p-2 space-y-1">
-        {filteredHighlights.map((item, index) => {
-          const hlColor = normalizeHighlightColor(item.color);
-          const colorCfg = HIGHLIGHT_COLOR_CONFIG[hlColor];
-          return (
-            <button
-              key={item.cfi || index}
-              className={`relative overflow-hidden text-left w-full pt-3.5 px-3 pb-3 rounded-xl border transition-colors cursor-pointer ${
-                isLight
-                  ? "border-stone-900/[0.06] hover:bg-stone-900/[0.05] text-stone-800"
-                  : "border-white/[0.06] hover:bg-white/[0.06] text-zinc-200"
-              }`}
-              onClick={async () => {
-                if (ttsBarOpenRef.current) {
-                  pauseReadAloud(true);
-                }
-                const hadInputFocus = overlayInputFocusedRef.current;
-                overlayCfiRef.current = null;
-                overlayInputFocusedRef.current = false;
-                hasUserInputRef.current = true;
-                resumeActiveReadingTimer();
-                setShowSidebar(false);
-                await displayCfi(item.cfi);
-                if (hadInputFocus) {
-                  scheduleCfiRestore(item.cfi);
-                }
-              }}
-            >
-              <span
-                aria-hidden="true"
-                className={`absolute top-0 left-0 right-0 h-[3px] ${colorCfg.streakClass}`}
-              />
-              <div
-                className={`w-full flex justify-between items-start text-[10px] uppercase tracking-widest font-semibold mb-1.5 ${
-                  isLight ? "text-stone-500" : "text-zinc-400"
-                }`}
-              >
-                <span className="truncate pr-2">
-                  {item.chapter || "Unknown Chapter"}
-                </span>
-                <span className="shrink-0">
-                  {item.percentage !== undefined ? `${item.percentage}%` : ""}
-                </span>
-              </div>
-
-              <p className="text-xs sm:text-sm italic leading-relaxed">
-                "{item.text}"
-              </p>
-
-              {item.note && (
-                <div
-                  className={`mt-2.5 pt-2 border-t flex items-start gap-2 ${
-                    isLight ? "border-stone-900/[0.08]" : "border-white/[0.08]"
-                  }`}
-                >
-                  <span
-                    className={`text-[10px] uppercase tracking-wider font-semibold px-1.5 py-0.5 rounded shrink-0 mt-0.5 ${
-                      isLight
-                        ? "bg-amber-500/15 text-amber-800"
-                        : "bg-amber-500/20 text-amber-300"
-                    }`}
-                  >
-                    Note
-                  </span>
-                  <p
-                    className={`text-xs leading-relaxed whitespace-pre-wrap break-words ${
-                      isLight ? "text-stone-700" : "text-zinc-300"
-                    }`}
-                  >
-                    {item.note}
-                  </p>
-                </div>
-              )}
-            </button>
-          );
-        })}
-      </div>
-    );
-  };
-
-  const renderToc = (items: tocItem[], level = 0) => {
-    return items.map((item, index) => {
-      const isActive = item.href === currentChapterHref;
-
-      return (
-        <div key={item.id || index}>
-          <button
-            id={isActive ? "active-toc-item" : undefined}
-            className={`w-full py-2.5 pr-3 rounded-xl flex justify-between items-center transition-colors text-left text-xs sm:text-sm cursor-pointer ${
-              isActive
-                ? isLight
-                  ? "bg-amber-500/15 text-amber-800 font-semibold"
-                  : "bg-amber-500/15 text-amber-300 font-semibold"
-                : isLight
-                  ? "text-stone-700 hover:bg-stone-900/[0.05]"
-                  : "text-zinc-200 hover:bg-white/[0.06]"
-            }`}
-            style={{ paddingLeft: `${level * 1.1 + 0.75}rem` }}
-            onClick={async () => {
-              if (ttsBarOpenRef.current) {
-                pauseReadAloud(true);
-              }
-              overlayCfiRef.current = null;
-              overlayInputFocusedRef.current = false;
-              hasUserInputRef.current = true;
-              scrollAnimTargetRef.current = null;
-              skipNextReadingTrackRef.current = true;
-              resumeActiveReadingTimer();
-              await rendition.display(item.href);
-              setShowSidebar(false);
-              setShowHeaderFooter(false);
-            }}
-          >
-            <span className="truncate pr-3">{item.label}</span>
-            {isActive && (
-              <svg
-                className="w-3.5 h-3.5 shrink-0"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <polyline points="20 6 9 17 4 12" />
-              </svg>
-            )}
-          </button>
-          {item.subitems &&
-            item.subitems.length > 0 &&
-            renderToc(item.subitems, level + 1)}
-        </div>
-      );
-    });
-  };
 
   const handleDictionaryLookup = () => {
     if (!selectionText) return;
@@ -3975,6 +3656,8 @@ export default function Reader({
   const closeContextUI = () => {
     clearSelectionCommitTimer();
     clearSelectionEmptyTimer();
+    clearPointerSelectionDismissTimer();
+    dismissedSelectionOnPointerRef.current = false;
     pendingSelectionRef.current = null;
     committedSelectionCfiRef.current = null;
 
@@ -3985,849 +3668,272 @@ export default function Reader({
     pendingHighlight.current = null;
     setSelectionText("");
     setContextCardAnchor(null);
-    setShowHeaderFooter(false);
   };
+  const closeContextUIRef = useRef(closeContextUI);
+  closeContextUIRef.current = closeContextUI;
 
   const handleFinalizePendingHighlight = () => {
-    if (!pendingHighlight.current) return;
+    if (!pendingHighlight.current || !rendition || !book) return;
     const { cfi, contents } = pendingHighlight.current;
-    finalizeHighlight(cfi, contents);
-    closeContextUI();
+
+    clearSelectionCommitTimer();
+    clearSelectionEmptyTimer();
+    clearPointerSelectionDismissTimer();
+    dismissedSelectionOnPointerRef.current = false;
+    pendingSelectionRef.current = null;
+    committedSelectionCfiRef.current = null;
+    contents?.window?.getSelection()?.removeAllRanges();
+    pendingHighlight.current = null;
+    setSelectionText("");
+
+    attachHighlightAnnotation(rendition, cfi, "blue");
+
+    const savePromise = finalizeHighlight(cfi).finally(() => {
+      if (pendingHighlightSaveRef.current.get(cfi) === savePromise) {
+        pendingHighlightSaveRef.current.delete(cfi);
+      }
+    });
+    pendingHighlightSaveRef.current.set(cfi, savePromise);
+
+    // Immediately show highlight color options after creating the highlight
+    setDeleteMenu({
+      cfi,
+      hasNote: false,
+      color: "blue",
+      showColors: true,
+    });
   };
 
   const handleSearchSelection = () => {
     const selected = selectionText.replace(/\s+/g, " ").trim();
     openOverlayWithCfi(setShowSearch);
     if (selected) {
-      prevSearchQueryRef.current = selected;
       setSearchQuery(selected);
       closeContextUI();
     }
   };
 
-  useLayoutEffect(() => {
-    const container = readerContainerRef.current;
-    const card = contextCardRef.current;
-    if (!contextCardAnchor || !container || !card) {
-      setContextCardCoords(null);
-      return;
+  const handleSelectSearchResult = async (cfi: string) => {
+    if (ttsBarOpenRef.current) {
+      pauseReadAloud(true);
     }
-
-    const cardWidth = card.offsetWidth;
-    const cardHeight = card.offsetHeight;
-    const containerWidth = container.clientWidth;
-    const containerHeight = container.clientHeight;
-
-    const minTop = showHeaderFooter ? 68 : 12;
-    const maxTop = Math.max(
-      minTop,
-      containerHeight - cardHeight - (showHeaderFooter ? 64 : 32),
-    );
-
-    const left = Math.max(
-      8,
-      Math.min(
-        contextCardAnchor.x - cardWidth / 2,
-        containerWidth - cardWidth - 8,
-      ),
-    );
-
-    const aboveTop = contextCardAnchor.top - cardHeight - 10;
-    const belowTop = contextCardAnchor.bottom + 14;
-    const preferredTop = aboveTop >= minTop ? aboveTop : belowTop;
-    const top = Math.max(minTop, Math.min(preferredTop, maxTop));
-
-    setContextCardCoords({ left, top });
-  }, [contextCardAnchor, showHeaderFooter, selectionText, deleteMenu]);
-
-  const executeSearch = async (query: string) => {
-    if (!book || !query.trim()) return;
-
-    const currentSearchId = ++searchIdRef.current;
-
-    setIsSearching(true);
-    setSearchResults([]);
-
-    try {
-      if (locationsPromiseRef.current) {
-        await locationsPromiseRef.current;
-      }
-
-      const currentLoc =
-        (await rendition?.currentLocation?.()) || rendition?.location;
-      const cutoffCfi = currentLoc?.end?.cfi || currentLoc?.start?.cfi;
-      const currentSpineIndex =
-        currentLoc?.end?.index ?? currentLoc?.start?.index ?? null;
-      const cfiHelper = rendition?.epubcfi || new EpubCFI();
-
-      const results: SearchResult[] = [];
-      const spineItems = book.spine.spineItems;
-
-      for (let i = 0; i < spineItems.length; i++) {
-        if (currentSearchId !== searchIdRef.current) return;
-
-        const item = spineItems[i];
-        if (
-          backwardsOnly &&
-          currentSpineIndex !== null &&
-          (item.index ?? i) > currentSpineIndex
-        ) {
-          break;
-        }
-        await item.load(book.load.bind(book));
-        const matches = item.find(query);
-
-        const expandedMatches: { cfi: string; excerpt: string }[] = [];
-
-        if (matches && matches.length > 0) {
-          for (const match of matches) {
-            if (backwardsOnly && cutoffCfi) {
-              try {
-                const matchCfi = new EpubCFI(match.cfi);
-                matchCfi.collapse(true);
-                if (cfiHelper.compare(matchCfi, cutoffCfi) > 0) {
-                  continue;
-                }
-              } catch {
-                // ignore malformed CFI comparison
-              }
-            }
-            let fullExcerpt = match.excerpt;
-            try {
-              const range = await book.getRange(match.cfi);
-              if (range && range.startContainer) {
-                let node: any = range.startContainer;
-                if (node.nodeType === 3) node = node.parentNode;
-
-                const block =
-                  node.closest?.(
-                    "p, div, section, li, h1, h2, h3, h4, h5, h6",
-                  ) || node;
-                if (block && block.textContent) {
-                  fullExcerpt = block.textContent.replace(/\s+/g, " ").trim();
-                }
-              }
-            } catch (err) {
-              console.warn("Could not expand excerpt context", err);
-            }
-            expandedMatches.push({ cfi: match.cfi, excerpt: fullExcerpt });
-          }
-        }
-
-        item.unload();
-
-        if (expandedMatches.length > 0) {
-          const searchToc = (
-            items: tocItem[],
-            targetHref: string,
-          ): string | null => {
-            for (const t of items) {
-              if (t.href === targetHref || t.href.split("#")[0] === targetHref)
-                return t.label;
-              if (t.subitems && t.subitems.length > 0) {
-                const found = searchToc(t.subitems, targetHref);
-                if (found) return found;
-              }
-            }
-            return null;
-          };
-
-          const chapterName = searchToc(toc, item.href) || "Unknown Chapter";
-
-          for (const match of expandedMatches) {
-            let percentage = 0;
-            if (book.locations && book.locations.length() > 0) {
-              const percentCfi = book.locations.percentageFromCfi(match.cfi);
-              if (percentCfi > 0) {
-                percentage = Math.round(percentCfi * 100);
-              }
-            }
-
-            results.push({
-              cfi: match.cfi,
-              excerpt: match.excerpt,
-              chapter: chapterName.trim(),
-              percentage,
-            });
-          }
-
-          if (currentSearchId === searchIdRef.current) {
-            setSearchResults([...results]);
-          }
-        }
-      }
-
-      if (currentSearchId === searchIdRef.current) {
-        setIsSearching(false);
-      }
-    } catch (error) {
-      console.error("Search failed:", error);
-      if (currentSearchId === searchIdRef.current) setIsSearching(false);
+    const hadInputFocus = overlayInputFocusedRef.current;
+    overlayCfiRef.current = null;
+    overlayInputFocusedRef.current = false;
+    hasUserInputRef.current = true;
+    resumeActiveReadingTimer();
+    setShowSearch(false);
+    await displayCfi(cfi);
+    if (hadInputFocus) {
+      scheduleCfiRestore(cfi);
     }
   };
 
-  useEffect(() => {
-    if (!showSearch) return;
-
-    const queryChanged = prevSearchQueryRef.current !== searchQuery;
-    prevSearchQueryRef.current = searchQuery;
-
-    if (!searchQuery.trim()) {
-      searchIdRef.current++;
-      setSearchResults([]);
-      setIsSearching(false);
-      return;
+  const handleSelectTocItem = async (href: string) => {
+    if (ttsBarOpenRef.current) {
+      pauseReadAloud(true);
     }
+    overlayCfiRef.current = null;
+    overlayInputFocusedRef.current = false;
+    hasUserInputRef.current = true;
+    scrollAnimTargetRef.current = null;
+    skipNextReadingTrackRef.current = true;
+    resumeActiveReadingTimer();
+    await rendition.display(href);
+    setShowSidebar(false);
+    setShowHeaderFooter(false);
+  };
 
-    if (!queryChanged) {
-      executeSearch(searchQuery);
-      return;
+  const handleSelectHighlight = async (cfi: string) => {
+    if (ttsBarOpenRef.current) {
+      pauseReadAloud(true);
     }
+    const hadInputFocus = overlayInputFocusedRef.current;
+    overlayCfiRef.current = null;
+    overlayInputFocusedRef.current = false;
+    hasUserInputRef.current = true;
+    resumeActiveReadingTimer();
+    setShowSidebar(false);
+    await displayCfi(cfi);
+    if (hadInputFocus) {
+      scheduleCfiRestore(cfi);
+    }
+  };
 
-    const delayFn = setTimeout(() => {
-      executeSearch(searchQuery);
-    }, 1000);
-
-    return () => clearTimeout(delayFn);
-  }, [searchQuery, backwardsOnly, showSearch]);
+  const handleOpenPhoto = (url: string) => {
+    lookupCfiRef.current = getCurrentCfi();
+    window.open(url, "_blank", "noopener,noreferrer");
+  };
 
   const showTtsBar = ttsBarOpen && !showSidebar && !showSearch && !noteModal;
-  const isTtsBusy =
-    ttsStage === "downloading" ||
-    ttsStage === "loading" ||
-    ttsStage === "synthesizing";
+  const overscrollRadius = 17;
+  const overscrollCircumference = 2 * Math.PI * overscrollRadius;
+  const isOverscrollComplete = (chapterOverscroll?.progress ?? 0) >= 1;
 
   return (
-    <>
+    <div
+      ref={readerContainerRef}
+      className="flex flex-col absolute w-full h-full top-0 overflow-hidden"
+    >
+      {/* TOP BAR */}
+      {showHeaderFooter && (
+        <ReaderTopBar
+          isLight={isLight}
+          onOpenMenu={() => openOverlayWithCfi(setShowSidebar)}
+          onClose={() => void handleClose()}
+        />
+      )}
+
+      {/* HIGHLIGHT NOTE MODAL */}
+      {noteModal && (
+        <HighlightNoteModal
+          noteModal={noteModal}
+          isLight={isLight}
+          onClose={closeNoteModal}
+          onSave={handleSaveHighlightNote}
+          onInputFocus={() => {
+            overlayInputFocusedRef.current = true;
+          }}
+        />
+      )}
+
+      {/* SEARCH OVERLAY CARD */}
+      {showSearch && (
+        <BookSearchModal
+          book={book}
+          rendition={rendition}
+          toc={toc}
+          locationsPromiseRef={locationsPromiseRef}
+          searchQuery={searchQuery}
+          backwardsOnly={backwardsOnly}
+          isLight={isLight}
+          onSearchQueryChange={setSearchQuery}
+          onBackwardsOnlyToggle={() => setBackwardsOnly((prev) => !prev)}
+          onInputFocus={() => {
+            overlayInputFocusedRef.current = true;
+          }}
+          onSelectResult={handleSelectSearchResult}
+          onClose={() => closeOverlayAndRestore(setShowSearch)}
+        />
+      )}
+
+      {/* FLOATING MINIMALIST SIDEBAR */}
+      {showSidebar && (
+        <ReaderSidebar
+          book={book}
+          isLight={isLight}
+          sidebarTab={sidebarTab}
+          toc={toc}
+          currentChapterHref={currentChapterHref}
+          highlightsList={highlightsList}
+          highlightsSearch={highlightsSearch}
+          onTabChange={setSidebarTab}
+          onHighlightsSearchChange={setHighlightsSearch}
+          onInputFocus={() => {
+            overlayInputFocusedRef.current = true;
+          }}
+          onSelectTocItem={handleSelectTocItem}
+          onSelectHighlight={handleSelectHighlight}
+          onOpenPhoto={handleOpenPhoto}
+          onClose={() => closeOverlayAndRestore(setShowSidebar)}
+        />
+      )}
+
+      {/* READER VIEWPORT (RESIZES BETWEEN TOP BAR AND FOOTER) */}
       <div
-        ref={readerContainerRef}
-        className="flex flex-col absolute w-full h-full top-0 overflow-hidden"
+        ref={readerViewportRef}
+        className={`flex-1 min-h-0 flex flex-col relative z-0 overflow-hidden ${isLight ? "bg-[#fbf5e6]" : "bg-[#1c1c1c]"
+          }`}
       >
-        {/* TOP BAR */}
-        {showHeaderFooter && (
-          <div
-            className={`absolute top-0 left-0 w-full z-10 flex justify-between items-center px-3 py-2.5 border-b backdrop-blur-md shadow-sm ${
-              isLight
-                ? "bg-[#f4ecd8]/92 text-stone-800 border-stone-900/10"
-                : "bg-[#18181c]/92 text-zinc-100 border-white/[0.08]"
-            }`}
-          >
-            <button
-              onClick={() => openOverlayWithCfi(setShowSidebar)}
-              className={`rounded-xl py-2 px-3 text-sm font-medium flex items-center gap-2 transition-colors cursor-pointer ${
-                isLight
-                  ? "hover:bg-stone-900/[0.07] text-stone-800"
-                  : "hover:bg-white/[0.08] text-zinc-100"
-              }`}
-            >
-              <svg
-                className="w-4 h-4"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <line x1="4" y1="6" x2="20" y2="6" />
-                <line x1="4" y1="12" x2="20" y2="12" />
-                <line x1="4" y1="18" x2="20" y2="18" />
-              </svg>
-              <span>Menu</span>
-            </button>
-
-            <button
-              onClick={handleClose}
-              className={`rounded-xl px-3.5 py-2 text-xs sm:text-sm font-medium border transition-colors cursor-pointer ${
-                isLight
-                  ? "bg-rose-600/12 hover:bg-rose-600/20 text-rose-700 border-rose-600/20"
-                  : "bg-rose-500/16 hover:bg-rose-500/26 text-rose-300 border-rose-400/25"
-              }`}
-            >
-              Close
-            </button>
-          </div>
-        )}
-
-        {/* HIGHLIGHT NOTE MODAL */}
-        {noteModal && (
-          <div
-            onClick={closeNoteModal}
-            className="absolute inset-0 z-30 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
-          >
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className={`w-full max-w-md rounded-2xl shadow-2xl border flex flex-col overflow-hidden ${
-                isLight
-                  ? "bg-[#fdfaf3] border-stone-900/10 text-stone-800"
-                  : "bg-[#18181c] border-white/10 text-zinc-100"
-              }`}
-            >
-              {/* Modal Header */}
-              <div
-                className={`flex items-center justify-between px-4 py-3.5 border-b ${
-                  isLight ? "border-stone-900/[0.08]" : "border-white/[0.08]"
-                }`}
-              >
-                <h2 className="text-sm font-semibold tracking-tight">
-                  {noteModal.initialNote.trim() ? "Edit Note" : "Add Note"}
-                </h2>
-                <button
-                  onClick={closeNoteModal}
-                  aria-label="Close note modal"
-                  className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-                    isLight
-                      ? "text-stone-500 hover:bg-stone-900/[0.07] hover:text-stone-800"
-                      : "text-zinc-400 hover:bg-white/[0.08] hover:text-white"
-                  }`}
-                >
-                  <svg
-                    className="w-4 h-4"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <line x1="18" y1="6" x2="6" y2="18" />
-                    <line x1="6" y1="6" x2="18" y2="18" />
-                  </svg>
-                </button>
-              </div>
-
-              {/* Modal Body */}
-              <div className="p-4 space-y-3">
-                {noteModal.highlightText && (
-                  <div
-                    className={`p-3 rounded-xl border max-h-28 overflow-y-auto text-xs italic leading-relaxed ${
-                      isLight
-                        ? "bg-stone-900/[0.03] border-stone-900/[0.08] text-stone-600"
-                        : "bg-white/[0.03] border-white/[0.08] text-zinc-400"
-                    }`}
-                  >
-                    "{noteModal.highlightText}"
-                  </div>
-                )}
-
-                <textarea
-                  ref={noteTextareaRef}
-                  rows={4}
-                  value={noteDraft}
-                  placeholder="Write a note for this highlight..."
-                  onFocus={() => {
-                    overlayInputFocusedRef.current = true;
-                  }}
-                  onChange={(e) => setNoteDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                      e.preventDefault();
-                      void handleSaveHighlightNote(noteModal.cfi, noteDraft);
-                    }
-                  }}
-                  className={`w-full rounded-xl px-3.5 py-2.5 text-sm border resize-y focus:outline-none transition-colors ${
-                    isLight
-                      ? "bg-white border-stone-900/10 text-stone-800 placeholder-stone-400 focus:border-blue-600/50"
-                      : "bg-white/[0.05] border-white/10 text-zinc-100 placeholder-zinc-500 focus:border-blue-400/50"
-                  }`}
-                />
-              </div>
-
-              {/* Modal Footer */}
-              <div
-                className={`px-4 py-3 border-t flex items-center justify-between gap-2 ${
-                  isLight
-                    ? "border-stone-900/[0.08] bg-stone-900/[0.02]"
-                    : "border-white/[0.08] bg-white/[0.02]"
-                }`}
-              >
-                <div>
-                  {noteModal.initialNote.trim() && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void handleSaveHighlightNote(noteModal.cfi, "")
-                      }
-                      className={`px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
-                        isLight
-                          ? "bg-rose-600/10 hover:bg-rose-600/20 text-rose-700 border-rose-600/20"
-                          : "bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border-rose-400/25"
-                      }`}
-                    >
-                      Remove Note
-                    </button>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={closeNoteModal}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
-                      isLight
-                        ? "bg-stone-900/[0.05] hover:bg-stone-900/[0.1] text-stone-700 border-stone-900/10"
-                        : "bg-white/[0.06] hover:bg-white/[0.12] text-zinc-300 border-white/10"
-                    }`}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void handleSaveHighlightNote(noteModal.cfi, noteDraft)
-                    }
-                    className={`px-3.5 py-1.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
-                      isLight
-                        ? "bg-blue-600 hover:bg-blue-700 text-white border-blue-600"
-                        : "bg-blue-500 hover:bg-blue-600 text-white border-blue-500"
-                    }`}
-                  >
-                    Save Note
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* SEARCH OVERLAY CARD */}
-        {showSearch && (
-          <div
-            onClick={() => closeOverlayAndRestore(setShowSearch)}
-            className="absolute inset-0 z-30 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
-          >
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className={`w-full max-w-lg h-[80%] max-h-[700px] rounded-2xl shadow-2xl border flex flex-col overflow-hidden ${
-                isLight
-                  ? "bg-[#fdfaf3] border-stone-900/10 text-stone-800"
-                  : "bg-[#18181c] border-white/10 text-zinc-100"
-              }`}
-            >
-              {/* Search Card Header */}
-              <div
-                className={`flex items-center justify-between px-4 py-3.5 border-b ${
-                  isLight ? "border-stone-900/[0.08]" : "border-white/[0.08]"
-                }`}
-              >
-                <h2 className="text-sm font-semibold tracking-tight">
-                  Search Book
-                </h2>
-                <button
-                  onClick={() => closeOverlayAndRestore(setShowSearch)}
-                  aria-label="Close search"
-                  className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-                    isLight
-                      ? "text-stone-500 hover:bg-stone-900/[0.07] hover:text-stone-800"
-                      : "text-zinc-400 hover:bg-white/[0.08] hover:text-white"
-                  }`}
-                >
-                  <svg
-                    className="w-4 h-4"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <line x1="18" y1="6" x2="6" y2="18" />
-                    <line x1="6" y1="6" x2="18" y2="18" />
-                  </svg>
-                </button>
-              </div>
-
-              {/* Search Input Area */}
-              <div
-                className={`p-4 border-b flex flex-col gap-3 ${
-                  isLight
-                    ? "border-stone-900/[0.08] bg-stone-900/[0.02]"
-                    : "border-white/[0.08] bg-white/[0.02]"
-                }`}
-              >
-                <input
-                  type="text"
-                  placeholder="Start typing to search..."
-                  value={searchQuery}
-                  onFocus={() => {
-                    overlayInputFocusedRef.current = true;
-                  }}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className={`w-full rounded-xl px-3.5 py-2 text-sm border focus:outline-none transition-colors ${
-                    isLight
-                      ? "bg-white border-stone-900/10 text-stone-800 placeholder-stone-400 focus:border-blue-600/50"
-                      : "bg-white/[0.05] border-white/10 text-zinc-100 placeholder-zinc-500 focus:border-blue-400/50"
-                  }`}
-                />
-
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={backwardsOnly}
-                  onClick={() => setBackwardsOnly((prev) => !prev)}
-                  className="w-full flex items-center justify-between cursor-pointer select-none"
-                >
-                  <span
-                    className={`text-xs font-medium ${
-                      isLight ? "text-stone-600" : "text-zinc-300"
-                    }`}
-                  >
-                    Backwards only
-                  </span>
-                  <span
-                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-                      backwardsOnly
-                        ? isLight
-                          ? "bg-blue-600"
-                          : "bg-blue-500"
-                        : isLight
-                          ? "bg-stone-900/15"
-                          : "bg-white/20"
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
-                        backwardsOnly ? "translate-x-5" : "translate-x-0.5"
-                      }`}
-                    />
-                  </span>
-                </button>
-              </div>
-
-              {/* Search Results Area */}
-              <div className="flex-1 overflow-y-auto p-2">
-                {searchResults.length > 0 ? (
-                  <div className="space-y-1">
-                    {searchResults.map((res, i) => (
-                      <button
-                        key={i}
-                        onClick={async () => {
-                          if (ttsBarOpenRef.current) {
-                            pauseReadAloud(true);
-                          }
-                          const hadInputFocus = overlayInputFocusedRef.current;
-                          overlayCfiRef.current = null;
-                          overlayInputFocusedRef.current = false;
-                          hasUserInputRef.current = true;
-                          resumeActiveReadingTimer();
-                          setShowSearch(false);
-                          await displayCfi(res.cfi);
-                          if (hadInputFocus) {
-                            scheduleCfiRestore(res.cfi);
-                          }
-                        }}
-                        className={`w-full text-left p-3.5 rounded-xl border transition-colors cursor-pointer ${
-                          isLight
-                            ? "border-stone-900/[0.06] hover:bg-stone-900/[0.04]"
-                            : "border-white/[0.06] hover:bg-white/[0.05]"
-                        }`}
-                      >
-                        <div
-                          className={`flex justify-between items-start text-[10px] uppercase tracking-widest font-semibold mb-1.5 ${
-                            isLight ? "text-stone-500" : "text-zinc-400"
-                          }`}
-                        >
-                          <span className="truncate pr-2">{res.chapter}</span>
-                          <span className="shrink-0">{res.percentage}%</span>
-                        </div>
-
-                        <p
-                          className={`text-xs sm:text-sm italic leading-relaxed ${
-                            isLight ? "text-stone-700" : "text-zinc-300"
-                          }`}
-                        >
-                          {safeRegex
-                            ? (res.excerpt || "")
-                                .split(safeRegex)
-                                .map((part, index) =>
-                                  part.toLowerCase() ===
-                                  highlightQuery.toLowerCase() ? (
-                                    <mark
-                                      key={index}
-                                      className={`rounded px-1 ${
-                                        isLight
-                                          ? "bg-amber-400/40 text-stone-900"
-                                          : "bg-amber-400/30 text-amber-100"
-                                      }`}
-                                    >
-                                      {part}
-                                    </mark>
-                                  ) : (
-                                    part
-                                  ),
-                                )
-                            : res.excerpt}
-                        </p>
-                      </button>
-                    ))}
-
-                    {isSearching && (
-                      <div
-                        className={`text-center py-4 text-[10px] uppercase tracking-widest animate-pulse font-semibold ${
-                          isLight ? "text-stone-500" : "text-zinc-500"
-                        }`}
-                      >
-                        Scanning remaining chapters...
-                      </div>
-                    )}
-                  </div>
-                ) : isSearching ? (
-                  <div
-                    className={`flex flex-col items-center justify-center h-full gap-3 ${
-                      isLight ? "text-stone-500" : "text-zinc-400"
-                    }`}
-                  >
-                    <span
-                      className={`w-6 h-6 rounded-full border-2 border-t-transparent animate-spin ${
-                        isLight ? "border-blue-600" : "border-blue-400"
-                      }`}
-                    />
-                    <p className="text-xs sm:text-sm">Scanning entire book...</p>
-                  </div>
-                ) : searchQuery ? (
-                  <p
-                    className={`text-center mt-10 text-xs sm:text-sm ${
-                      isLight ? "text-stone-500" : "text-zinc-500"
-                    }`}
-                  >
-                    No results found for "{searchQuery}".
-                  </p>
-                ) : (
-                  <p
-                    className={`text-center mt-10 text-xs sm:text-sm ${
-                      isLight ? "text-stone-500" : "text-zinc-500"
-                    }`}
-                  >
-                    Type a keyword to begin searching.
-                  </p>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* FLOATING MINIMALIST SIDEBAR (50% width, rounded corners, inset from all edges) */}
-        {showSidebar && (
-          <div
-            onClick={() => closeOverlayAndRestore(setShowSidebar)}
-            className="fixed inset-0 z-20 bg-black/45 backdrop-blur-sm p-3 sm:p-5 flex items-stretch justify-start"
-          >
-            <aside
-              onClick={(e) => e.stopPropagation()}
-              className={`w-1/2 min-w-[80%] h-full rounded-2xl border shadow-2xl flex flex-col overflow-hidden ${
-                isLight
-                  ? "bg-[#fdfaf3]/95 border-stone-900/10 text-stone-800"
-                  : "bg-[#18181c]/95 border-white/10 text-zinc-100"
-              }`}
-            >
-              {/* Segmented Tabs Header */}
-              <div
-                className={`p-2.5 border-b ${
-                  isLight ? "border-stone-900/[0.08]" : "border-white/[0.08]"
-                }`}
-              >
-                <div
-                  className={`p-1 rounded-xl grid grid-cols-3 gap-1 ${
-                    isLight ? "bg-stone-900/[0.05]" : "bg-white/[0.05]"
-                  }`}
-                >
-                  <button
-                    className={`py-1.5 px-1 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer truncate ${
-                      sidebarTab === "toc"
-                        ? isLight
-                          ? "bg-white text-stone-900 shadow-sm"
-                          : "bg-white/15 text-white shadow-sm"
-                        : isLight
-                          ? "text-stone-500 hover:text-stone-800"
-                          : "text-zinc-400 hover:text-zinc-200"
-                    }`}
-                    onClick={() => setSidebarTab("toc")}
-                  >
-                    Chapters
-                  </button>
-                  <button
-                    className={`py-1.5 px-1 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer truncate ${
-                      sidebarTab === "highlights"
-                        ? isLight
-                          ? "bg-white text-stone-900 shadow-sm"
-                          : "bg-white/15 text-white shadow-sm"
-                        : isLight
-                          ? "text-stone-500 hover:text-stone-800"
-                          : "text-zinc-400 hover:text-zinc-200"
-                    }`}
-                    onClick={() => setSidebarTab("highlights")}
-                  >
-                    Highlights
-                  </button>
-                  <button
-                    className={`py-1.5 px-1 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer truncate ${
-                      sidebarTab === "photos"
-                        ? isLight
-                          ? "bg-white text-stone-900 shadow-sm"
-                          : "bg-white/15 text-white shadow-sm"
-                        : isLight
-                          ? "text-stone-500 hover:text-stone-800"
-                          : "text-zinc-400 hover:text-zinc-200"
-                    }`}
-                    onClick={() => setSidebarTab("photos")}
-                  >
-                    Photos
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex-1 overflow-y-auto">
-                {sidebarTab === "toc" && (
-                  <div className="p-2 flex flex-col gap-0.5">
-                    {toc.length > 0 ? (
-                      renderToc(toc)
-                    ) : (
-                      <p
-                        className={`p-4 text-center text-xs ${
-                          isLight ? "text-stone-500" : "text-zinc-500"
-                        }`}
-                      >
-                        No Table of Contents found.
-                      </p>
-                    )}
-                  </div>
-                )}
-
-                {sidebarTab === "highlights" && (
-                  <div className="flex flex-col h-full overflow-hidden">
-                    <div className="flex-1 overflow-y-auto">
-                      {renderHighlights()}
-                    </div>
-
-                    <div
-                      className={`p-2.5 border-t ${
-                        isLight
-                          ? "border-stone-900/[0.08]"
-                          : "border-white/[0.08]"
-                      }`}
-                    >
-                      <div className="relative">
-                        <input
-                          type="text"
-                          placeholder="Search highlights..."
-                          value={highlightsSearch}
-                          onFocus={() => {
-                            overlayInputFocusedRef.current = true;
-                          }}
-                          onChange={(e) => setHighlightsSearch(e.target.value)}
-                          className={`w-full rounded-xl px-3.5 py-2 pr-8 text-xs sm:text-sm border focus:outline-none transition-colors ${
-                            isLight
-                              ? "bg-white border-stone-900/10 text-stone-800 placeholder-stone-400 focus:border-blue-600/50"
-                              : "bg-white/[0.05] border-white/10 text-zinc-100 placeholder-zinc-500 focus:border-blue-400/50"
-                          }`}
-                        />
-                        {highlightsSearch && (
-                          <button
-                            onClick={() => setHighlightsSearch("")}
-                            aria-label="Clear highlights search"
-                            className={`absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded cursor-pointer ${
-                              isLight
-                                ? "text-stone-400 hover:text-stone-700"
-                                : "text-zinc-400 hover:text-white"
-                            }`}
-                          >
-                            <svg
-                              className="w-3.5 h-3.5"
-                              viewBox="0 0 24 24"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="2"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                            >
-                              <line x1="18" y1="6" x2="6" y2="18" />
-                              <line x1="6" y1="6" x2="18" y2="18" />
-                            </svg>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {sidebarTab === "photos" && (
-                  <>
-                    {photosLoading ? (
-                      <div
-                        className={`flex items-center justify-center h-40 text-xs ${
-                          isLight ? "text-stone-500" : "text-zinc-500"
-                        }`}
-                      >
-                        Loading images...
-                      </div>
-                    ) : photosList.length === 0 ? (
-                      <p
-                        className={`p-4 text-center text-xs ${
-                          isLight ? "text-stone-500" : "text-zinc-500"
-                        }`}
-                      >
-                        No images found in this book.
-                      </p>
-                    ) : (
-                      <>
-                        <p
-                          className={`text-[10px] uppercase tracking-widest font-semibold text-center py-2 border-b ${
-                            isLight
-                              ? "text-stone-400 border-stone-900/[0.08]"
-                              : "text-zinc-500 border-white/[0.08]"
-                          }`}
-                        >
-                          {photosList.length} image
-                          {photosList.length !== 1 ? "s" : ""}
-                        </p>
-                        <div className="grid grid-cols-2 gap-2.5 p-3">
-                          {photosList.map((url, index) => (
-                            <button
-                              key={index}
-                              onClick={() => {
-                                lookupCfiRef.current = getCurrentCfi();
-                                window.open(
-                                  url,
-                                  "_blank",
-                                  "noopener,noreferrer",
-                                );
-                              }}
-                              className={`aspect-square rounded-xl overflow-hidden border transition-all cursor-pointer ${
-                                isLight
-                                  ? "bg-stone-900/[0.04] border-stone-900/10 hover:ring-2 hover:ring-blue-600/50"
-                                  : "bg-white/[0.05] border-white/10 hover:ring-2 hover:ring-blue-400/50"
-                              }`}
-                            >
-                              <img
-                                src={url}
-                                alt={`Book image ${index + 1}`}
-                                className="w-full h-full object-cover"
-                                onError={(e) => {
-                                  const btn = (
-                                    e.target as HTMLImageElement
-                                  ).closest("button");
-                                  if (btn) btn.style.display = "none";
-                                }}
-                              />
-                            </button>
-                          ))}
-                        </div>
-                      </>
-                    )}
-                  </>
-                )}
-              </div>
-            </aside>
-          </div>
-        )}
-
         {/* THE VIEWER */}
         <div
           ref={viewerRef}
-          className={`flex-1 overflow-hidden relative z-0 [&_.epub-container]:overflow-x-hidden [&_.epub-container]:[scrollbar-width:none] [&_.epub-container::-webkit-scrollbar]:hidden [&_g.epubjs-hl]:opacity-30 [&_g.epubjs-hl]:[fill-opacity:1] [&_g.epubjs-hl_rect]:[fill-opacity:1] ${
-            isLight ? "bg-[#fbf5e6]" : "bg-[#1c1c1c]"
-          }`}
+          className={`flex-1 min-h-0 overflow-hidden relative z-0 [&_.epub-container]:overflow-x-hidden [&_.epub-container]:[scrollbar-width:none] [&_.epub-container::-webkit-scrollbar]:hidden [&_g.epubjs-hl]:opacity-30 [&_g.epubjs-hl]:[fill-opacity:1] [&_g.epubjs-hl_rect]:[fill-opacity:1] ${isLight ? "bg-[#fbf5e6]" : "bg-[#1c1c1c]"
+            }`}
         ></div>
+
+        {/* CHAPTER BOUNDARY COMPLETING LINE-CIRCLE INDICATOR */}
+        {chapterOverscroll && (
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none absolute left-1/2 -translate-x-1/2 z-10 ${chapterOverscroll.direction === "prev"
+              ? "top-5"
+              : showTtsBar
+                ? "bottom-24"
+                : "bottom-5"
+              }`}
+          >
+            <div
+              style={{
+                opacity: Math.min(1, 0.35 + chapterOverscroll.progress * 0.65),
+                transform: `scale(${isOverscrollComplete
+                  ? 1.06
+                  : 0.88 + chapterOverscroll.progress * 0.12
+                  })`,
+              }}
+              className="relative w-11 h-11 rounded-full flex items-center justify-center transition-[opacity,transform] duration-150 ease-out"
+            >
+              <svg className="w-11 h-11 -rotate-90" viewBox="0 0 44 44">
+                <circle
+                  cx="22"
+                  cy="22"
+                  r={overscrollRadius}
+                  fill="none"
+                  stroke={
+                    isLight
+                      ? "rgba(120, 113, 108, 0.28)"
+                      : "rgba(161, 161, 170, 0.28)"
+                  }
+                  strokeWidth="2"
+                />
+                <circle
+                  cx="22"
+                  cy="22"
+                  r={overscrollRadius}
+                  fill="none"
+                  stroke={
+                    isOverscrollComplete
+                      ? isLight
+                        ? "#16a34a"
+                        : "#4ade80"
+                      : isLight
+                        ? "#2563eb"
+                        : "#60a5fa"
+                  }
+                  strokeWidth="2.5"
+                  strokeLinecap="round"
+                  strokeDasharray={overscrollCircumference}
+                  strokeDashoffset={
+                    overscrollCircumference * (1 - chapterOverscroll.progress)
+                  }
+                  className="transition-[stroke-dashoffset,stroke] duration-100 ease-out"
+                />
+              </svg>
+              <svg
+                className={`w-4 h-4 absolute transition-colors duration-150 ${isOverscrollComplete
+                  ? isLight
+                    ? "text-green-600"
+                    : "text-green-400"
+                  : isLight
+                    ? "text-stone-600"
+                    : "text-zinc-300"
+                  }`}
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                {chapterOverscroll.direction === "prev" ? (
+                  <polyline points="18 15 12 9 6 15" />
+                ) : (
+                  <polyline points="6 9 12 15 18 9" />
+                )}
+              </svg>
+            </div>
+          </div>
+        )}
 
         {/* FLOATING CONTEXT CARD FOR SELECTED TEXT / CLICKED HIGHLIGHT */}
         {!showSidebar &&
@@ -4835,766 +3941,103 @@ export default function Reader({
           !noteModal &&
           contextCardAnchor &&
           (selectionText || deleteMenu) && (
-            <div
-              ref={contextCardRef}
-              style={{
-                left: contextCardCoords ? `${contextCardCoords.left}px` : "0px",
-                top: contextCardCoords ? `${contextCardCoords.top}px` : "0px",
-                visibility: contextCardCoords ? "visible" : "hidden",
+            <ReaderContextCard
+              containerRef={readerViewportRef}
+              anchor={contextCardAnchor}
+              showTtsBar={showTtsBar}
+              selectionText={selectionText}
+              deleteMenu={deleteMenu}
+              isLight={isLight}
+              onOpenNote={(cfi) => void handleOpenNoteModal(cfi)}
+              onToggleColors={() =>
+                setDeleteMenu((prev) =>
+                  prev ? { ...prev, showColors: !prev.showColors } : prev,
+                )
+              }
+              onChangeColor={(cfi, color) =>
+                void handleChangeHighlightColor(cfi, color)
+              }
+              onDeleteHighlight={(cfi) => void handleRemoveHighlight(cfi)}
+              onCloseDeleteMenu={() => {
+                setDeleteMenu(null);
+                setContextCardAnchor(null);
               }}
-              className={`absolute z-[15] max-w-[calc(100%-16px)] rounded-2xl p-1.5 shadow-2xl border backdrop-blur-xl ${
-                isLight
-                  ? "bg-[#fdfaf3]/95 text-stone-800 border-stone-900/10"
-                  : "bg-[#1e1e24]/95 text-zinc-100 border-white/10"
-              }`}
-            >
-              {deleteMenu ? (
-                <div className="flex flex-col gap-1.5">
-                  <div className="flex flex-wrap items-center justify-center gap-1.5">
-                    <button
-                      onClick={() => void handleOpenNoteModal(deleteMenu.cfi)}
-                      className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 transition-colors cursor-pointer ${
-                        isLight
-                          ? "bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 border-amber-600/25"
-                          : "bg-amber-500/18 hover:bg-amber-500/28 text-amber-300 border-amber-400/25"
-                      }`}
-                    >
-                      <svg
-                        className="w-3.5 h-3.5"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <path d="M12 20h9" />
-                        <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
-                      </svg>
-                      <span>{deleteMenu.hasNote ? "Edit Note" : "Add Note"}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setDeleteMenu((prev) =>
-                          prev
-                            ? { ...prev, showColors: !prev.showColors }
-                            : prev,
-                        )
-                      }
-                      aria-expanded={Boolean(deleteMenu.showColors)}
-                      className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 transition-colors cursor-pointer ${
-                        deleteMenu.showColors
-                          ? isLight
-                            ? "bg-stone-900/[0.12] text-stone-900 border-stone-900/20"
-                            : "bg-white/[0.16] text-white border-white/20"
-                          : isLight
-                            ? "bg-stone-900/[0.06] hover:bg-stone-900/[0.12] text-stone-800 border-stone-900/10"
-                            : "bg-white/[0.08] hover:bg-white/[0.14] text-zinc-100 border-white/10"
-                      }`}
-                    >
-                      <span
-                        className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                          HIGHLIGHT_COLOR_CONFIG[deleteMenu.color].dotClass
-                        }`}
-                      />
-                      <span>Change Color</span>
-                    </button>
-
-                    <button
-                      onClick={() => handleRemoveHighlight(deleteMenu.cfi)}
-                      className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 transition-colors cursor-pointer ${
-                        isLight
-                          ? "bg-rose-600/12 hover:bg-rose-600/20 text-rose-700 border-rose-600/20"
-                          : "bg-rose-500/18 hover:bg-rose-500/28 text-rose-300 border-rose-400/25"
-                      }`}
-                    >
-                      <svg
-                        className="w-3.5 h-3.5"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <polyline points="3 6 5 6 21 6" />
-                        <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-                        <path d="M10 11v6" />
-                        <path d="M14 11v6" />
-                      </svg>
-                      <span>Delete Highlight</span>
-                    </button>
-
-                    <button
-                      onClick={() => {
-                        setDeleteMenu(null);
-                        setContextCardAnchor(null);
-                      }}
-                      aria-label="Close context card"
-                      className={`p-1.5 rounded-xl text-xs transition-colors cursor-pointer ${
-                        isLight
-                          ? "hover:bg-stone-900/[0.08] text-stone-500"
-                          : "hover:bg-white/[0.1] text-zinc-400"
-                      }`}
-                    >
-                      <svg
-                        className="w-3.5 h-3.5"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <line x1="18" y1="6" x2="6" y2="18" />
-                        <line x1="6" y1="6" x2="18" y2="18" />
-                      </svg>
-                    </button>
-                  </div>
-
-                  {deleteMenu.showColors && (
-                    <div
-                      className={`pt-1.5 border-t flex flex-wrap items-center justify-center gap-1.5 ${
-                        isLight ? "border-stone-900/10" : "border-white/10"
-                      }`}
-                    >
-                      {HIGHLIGHT_COLORS.map((colorKey) => {
-                        const cfg = HIGHLIGHT_COLOR_CONFIG[colorKey];
-                        const isSelected = deleteMenu.color === colorKey;
-                        return (
-                          <button
-                            key={colorKey}
-                            type="button"
-                            onClick={() =>
-                              void handleChangeHighlightColor(
-                                deleteMenu.cfi,
-                                colorKey,
-                              )
-                            }
-                            className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 transition-colors cursor-pointer ${
-                              isSelected
-                                ? isLight
-                                  ? "bg-stone-900/[0.1] text-stone-900 border-stone-900/25"
-                                  : "bg-white/[0.15] text-white border-white/25"
-                                : isLight
-                                  ? "bg-stone-900/[0.04] hover:bg-stone-900/[0.09] text-stone-700 border-stone-900/10"
-                                  : "bg-white/[0.05] hover:bg-white/[0.12] text-zinc-200 border-white/10"
-                            }`}
-                          >
-                            <span
-                              className={`w-3 h-3 rounded-full shrink-0 ${cfg.dotClass}`}
-                            />
-                            <span>{cfg.label}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="flex items-center gap-1.5 whitespace-nowrap">
-                  <button
-                    onClick={handleDictionaryLookup}
-                    className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 transition-colors cursor-pointer ${
-                      isLight
-                        ? "bg-stone-900/[0.06] hover:bg-stone-900/[0.12] text-stone-800 border-stone-900/10"
-                        : "bg-white/[0.08] hover:bg-white/[0.14] text-zinc-100 border-white/10"
-                    }`}
-                  >
-                    <svg
-                      className="w-3.5 h-3.5"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    >
-                      <circle cx="12" cy="12" r="9" />
-                      <line x1="3.6" y1="9" x2="20.4" y2="9" />
-                      <line x1="3.6" y1="15" x2="20.4" y2="15" />
-                      <path d="M12 3a14.5 14.5 0 0 0 0 18" />
-                      <path d="M12 3a14.5 14.5 0 0 1 0 18" />
-                    </svg>
-                    <span>Define</span>
-                  </button>
-                  <button
-                    onClick={handleSearchSelection}
-                    className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 transition-colors cursor-pointer ${
-                      isLight
-                        ? "bg-blue-600/12 hover:bg-blue-600/20 text-blue-700 border-blue-600/20"
-                        : "bg-blue-500/18 hover:bg-blue-500/28 text-blue-300 border-blue-400/25"
-                    }`}
-                  >
-                    <svg
-                      className="w-3.5 h-3.5"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    >
-                      <circle cx="11" cy="11" r="7" />
-                      <line x1="21" y1="21" x2="16.65" y2="16.65" />
-                    </svg>
-                    <span>Search</span>
-                  </button>
-                  <button
-                    onClick={handleFinalizePendingHighlight}
-                    className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 transition-colors cursor-pointer ${
-                      isLight
-                        ? "bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 border-amber-600/25"
-                        : "bg-amber-500/18 hover:bg-amber-500/28 text-amber-300 border-amber-400/25"
-                    }`}
-                  >
-                    <svg
-                      className="w-3.5 h-3.5"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    >
-                      <path d="M12 20h9" />
-                      <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
-                    </svg>
-                    <span>Highlight</span>
-                  </button>
-                  <button
-                    onClick={closeContextUI}
-                    aria-label="Cancel selection"
-                    className={`p-1.5 rounded-xl text-xs transition-colors cursor-pointer ${
-                      isLight
-                        ? "hover:bg-stone-900/[0.08] text-stone-500"
-                        : "hover:bg-white/[0.1] text-zinc-400"
-                    }`}
-                  >
-                    <svg
-                      className="w-3.5 h-3.5"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    >
-                      <line x1="18" y1="6" x2="6" y2="18" />
-                      <line x1="6" y1="6" x2="18" y2="18" />
-                    </svg>
-                  </button>
-                </div>
-              )}
-            </div>
+              onDefine={handleDictionaryLookup}
+              onSearchSelection={handleSearchSelection}
+              onHighlightSelection={handleFinalizePendingHighlight}
+              onCloseSelection={closeContextUI}
+            />
           )}
 
         {/* FLOATING READ ALOUD MINI-PLAYER */}
         {showTtsBar && (
-          <div
-            className={`fixed left-1/2 -translate-x-1/2 z-20 px-3 w-full max-w-sm transition-all ${
-              showHeaderFooter ? "bottom-16" : "bottom-8"
-            }`}
-          >
-            <div
-              className={`rounded-2xl border shadow-2xl backdrop-blur-xl px-3 py-2.5 flex flex-col gap-2 ${
-                isLight
-                  ? "bg-[#fdfaf3]/95 text-stone-800 border-stone-900/10"
-                  : "bg-[#18181c]/95 text-zinc-100 border-white/10"
-              }`}
-            >
-              {(ttsStage === "downloading" || ttsStage === "loading") && (
-                <div className="px-1 flex flex-col gap-1">
-                  <div className="flex items-center justify-between text-[11px] font-medium">
-                    <span
-                      className={isLight ? "text-stone-600" : "text-zinc-300"}
-                    >
-                      {ttsStage === "downloading"
-                        ? "Downloading voice..."
-                        : "Loading voice..."}
-                    </span>
-                    {ttsStage === "downloading" &&
-                      ttsDownloadPercent !== null && (
-                        <span className="tabular-nums opacity-80">
-                          {ttsDownloadPercent}%
-                        </span>
-                      )}
-                  </div>
-                  <div
-                    className={`h-1 w-full rounded-full overflow-hidden ${
-                      isLight ? "bg-stone-900/10" : "bg-white/10"
-                    }`}
-                  >
-                    <div
-                      className={`h-full rounded-full transition-all duration-150 ${
-                        isLight ? "bg-blue-600" : "bg-blue-400"
-                      } ${
-                        ttsStage === "loading" || ttsDownloadPercent === null
-                          ? "w-full animate-pulse"
-                          : ""
-                      }`}
-                      style={
-                        ttsStage === "downloading" &&
-                        ttsDownloadPercent !== null
-                          ? { width: `${ttsDownloadPercent}%` }
-                          : undefined
-                      }
-                    />
-                  </div>
-                </div>
-              )}
-
-              {ttsError && (
-                <div
-                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-medium flex items-center justify-between gap-2 ${
-                    isLight
-                      ? "bg-rose-600/10 text-rose-700"
-                      : "bg-rose-500/15 text-rose-300"
-                  }`}
-                >
-                  <span className="leading-snug">{ttsError}</span>
-                  <button
-                    type="button"
-                    onClick={() => setTtsError(null)}
-                    aria-label="Dismiss read aloud error"
-                    className="opacity-70 hover:opacity-100 cursor-pointer shrink-0 p-1.5 touch-manipulation"
-                  >
-                    ×
-                  </button>
-                </div>
-              )}
-
-              <div className="flex items-center justify-between gap-2">
-                {/* Speed Control */}
-                <button
-                  type="button"
-                  onClick={cycleTtsSpeed}
-                  aria-label="Playback speed"
-                  className={`h-11 min-w-[3.25rem] px-3 rounded-xl text-xs sm:text-sm font-semibold tabular-nums border flex items-center justify-center transition-colors cursor-pointer touch-manipulation ${
-                    isLight
-                      ? "bg-stone-900/[0.05] hover:bg-stone-900/[0.1] active:bg-stone-900/15 border-stone-900/10 text-stone-700"
-                      : "bg-white/[0.07] hover:bg-white/[0.14] active:bg-white/20 border-white/10 text-zinc-200"
-                  }`}
-                >
-                  {ttsSpeed}×
-                </button>
-
-                {/* Transport Controls */}
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleStepTtsSentence(-1)}
-                    aria-label="Previous line"
-                    className={`w-11 h-11 rounded-xl border flex items-center justify-center transition-colors cursor-pointer touch-manipulation ${
-                      isLight
-                        ? "bg-stone-900/[0.05] hover:bg-stone-900/[0.1] active:bg-stone-900/15 border-stone-900/10 text-stone-700"
-                        : "bg-white/[0.07] hover:bg-white/[0.14] active:bg-white/20 border-white/10 text-zinc-200"
-                    }`}
-                  >
-                    <svg
-                      className="w-5 h-5"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2.2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    >
-                      <polyline points="15 18 9 12 15 6" />
-                    </svg>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleToggleTtsPlayPause}
-                    aria-label={
-                      ttsIsPlaying ? "Pause read aloud" : "Play read aloud"
-                    }
-                    className={`w-14 h-11 rounded-xl border flex items-center justify-center transition-colors cursor-pointer touch-manipulation ${
-                      isLight
-                        ? "bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white border-blue-600"
-                        : "bg-blue-500 hover:bg-blue-600 active:bg-blue-700 text-white border-blue-500"
-                    }`}
-                  >
-                    {isTtsBusy && ttsIsPlaying ? (
-                      <span className="w-5 h-5 rounded-full border-2 border-white border-t-transparent animate-spin" />
-                    ) : ttsIsPlaying ? (
-                      <svg
-                        className="w-5 h-5"
-                        viewBox="0 0 24 24"
-                        fill="currentColor"
-                      >
-                        <rect x="6" y="5" width="4" height="14" rx="1" />
-                        <rect x="14" y="5" width="4" height="14" rx="1" />
-                      </svg>
-                    ) : (
-                      <svg
-                        className="w-5 h-5 translate-x-[1px]"
-                        viewBox="0 0 24 24"
-                        fill="currentColor"
-                      >
-                        <polygon points="6 4 20 12 6 20 6 4" />
-                      </svg>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleStepTtsSentence(1)}
-                    aria-label="Next line"
-                    className={`w-11 h-11 rounded-xl border flex items-center justify-center transition-colors cursor-pointer touch-manipulation ${
-                      isLight
-                        ? "bg-stone-900/[0.05] hover:bg-stone-900/[0.1] active:bg-stone-900/15 border-stone-900/10 text-stone-700"
-                        : "bg-white/[0.07] hover:bg-white/[0.14] active:bg-white/20 border-white/10 text-zinc-200"
-                    }`}
-                  >
-                    <svg
-                      className="w-5 h-5"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2.2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    >
-                      <polyline points="9 18 15 12 9 6" />
-                    </svg>
-                  </button>
-                </div>
-
-                {/* Close Read Aloud */}
-                <button
-                  type="button"
-                  onClick={closeReadAloud}
-                  aria-label="Close read aloud"
-                  className={`w-11 h-11 rounded-xl border flex items-center justify-center transition-colors cursor-pointer touch-manipulation ${
-                    isLight
-                      ? "bg-stone-900/[0.04] text-stone-500 hover:bg-stone-900/[0.1] hover:text-stone-800 border-stone-900/10"
-                      : "bg-white/[0.05] text-zinc-400 hover:bg-white/[0.12] hover:text-white border-white/10"
-                  }`}
-                >
-                  <svg
-                    className="w-5 h-5"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <line x1="18" y1="6" x2="6" y2="18" />
-                    <line x1="6" y1="6" x2="18" y2="18" />
-                  </svg>
-                </button>
-              </div>
-            </div>
-          </div>
+          <ReadAloudPlayer
+            isLight={isLight}
+            ttsStage={ttsStage}
+            ttsDownloadPercent={ttsDownloadPercent}
+            ttsError={ttsError}
+            ttsSpeed={ttsSpeed}
+            ttsIsPlaying={ttsIsPlaying}
+            onDismissError={() => setTtsError(null)}
+            onCycleSpeed={cycleTtsSpeed}
+            onStepSentence={handleStepTtsSentence}
+            onTogglePlayPause={handleToggleTtsPlayPause}
+            onClose={closeReadAloud}
+          />
         )}
 
         {/* READER SYNC NOTIFICATION TOAST */}
         {syncNotice && (
-          <div
-            className={`fixed left-1/2 -translate-x-1/2 z-40 px-4 w-full max-w-md pointer-events-none transition-all ${
-              showTtsBar
-                ? showHeaderFooter
-                  ? "bottom-32"
-                  : "bottom-24"
-                : showHeaderFooter
-                  ? "bottom-16"
-                  : "bottom-9"
-            }`}
-          >
-            <div
-              role="status"
-              aria-live="polite"
-              className={`pointer-events-auto flex items-center gap-3 px-4 py-3 rounded-2xl border shadow-2xl backdrop-blur-md text-xs sm:text-sm font-medium ${
-                isLight
-                  ? "bg-[#fdfaf3]/95 text-stone-800 border-stone-900/10"
-                  : "bg-[#1c1c21]/95 text-zinc-100 border-white/10"
-              }`}
-            >
-              <span
-                className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 ${
-                  isLight
-                    ? "bg-emerald-600/15 text-emerald-700"
-                    : "bg-emerald-500/20 text-emerald-300"
-                }`}
-              >
-                <svg
-                  className="w-3.5 h-3.5"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <polyline points="20 6 9 17 4 12" />
-                </svg>
-              </span>
-
-              <span className="flex-1 leading-snug">{syncNotice}</span>
-
-              <button
-                type="button"
-                aria-label="Dismiss sync notification"
-                onClick={() => {
-                  if (syncNoticeTimerRef.current) {
-                    clearTimeout(syncNoticeTimerRef.current);
-                    syncNoticeTimerRef.current = null;
-                  }
-                  setSyncNotice(null);
-                }}
-                className={`p-1 rounded-lg transition-colors shrink-0 cursor-pointer ${
-                  isLight
-                    ? "text-stone-500 hover:bg-stone-900/10 hover:text-stone-800"
-                    : "text-zinc-400 hover:bg-white/10 hover:text-white"
-                }`}
-              >
-                <svg
-                  className="w-3.5 h-3.5"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <line x1="18" y1="6" x2="6" y2="18" />
-                  <line x1="6" y1="6" x2="18" y2="18" />
-                </svg>
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* PERSISTENT FOOTER */}
-        {!showHeaderFooter && !showSidebar && (
-          <div
-            onClick={() => setShowHeaderFooter(true)}
-            className={`h-6 w-full shrink-0 flex items-center justify-between px-4 text-[10px] uppercase tracking-widest font-semibold relative z-10 cursor-pointer select-none ${
-              isLight
-                ? "bg-[#fbf5e6] text-stone-500"
-                : "bg-[#1c1c1c] text-zinc-500"
-            }`}
-          >
-            <div className="flex-1">{pageInfo}</div>
-            <div className="flex-1 text-center truncate px-2">
-              {currentChapter}
-            </div>
-            <div className="flex-1 text-right">{currentPercentage}%</div>
-          </div>
-        )}
-
-        {/* FOOTER CONTROLS */}
-        {showHeaderFooter && (
-          <div
-            className={`px-3 py-2 flex items-center justify-between border-t backdrop-blur-md relative z-10 ${
-              isLight
-                ? "bg-[#f4ecd8]/92 text-stone-800 border-stone-900/10"
-                : "bg-[#18181c]/92 text-zinc-100 border-white/[0.08]"
-            }`}
-          >
-            {/* Left Side: Typography, Reader Theme & Read Aloud */}
-            <div className="relative w-1/3">
-              <button
-                onClick={() => setShowFontMenu(!showFontMenu)}
-                className={`rounded-xl font-semibold text-sm py-2 px-3 flex items-center justify-center border transition-colors cursor-pointer ${
-                  isLight
-                    ? "bg-stone-900/[0.05] hover:bg-stone-900/[0.1] border-stone-900/10 text-stone-800"
-                    : "bg-white/[0.07] hover:bg-white/[0.14] border-white/10 text-zinc-100"
-                }`}
-              >
-                Aa
-              </button>
-
-              {showFontMenu && (
-                <div
-                  className={`absolute bottom-full left-0 mb-3 p-3 rounded-2xl shadow-2xl border backdrop-blur-xl flex flex-col gap-2.5 min-w-[160px] ${
-                    isLight
-                      ? "bg-[#fdfaf3]/95 text-stone-800 border-stone-900/10"
-                      : "bg-[#18181c]/95 text-zinc-100 border-white/10"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <button
-                      onClick={() => changeFontSize(-10)}
-                      className={`w-8 h-8 rounded-xl font-semibold text-lg flex items-center justify-center border transition-colors cursor-pointer ${
-                        isLight
-                          ? "bg-stone-900/[0.05] hover:bg-stone-900/[0.1] border-stone-900/10"
-                          : "bg-white/[0.07] hover:bg-white/[0.14] border-white/10"
-                      }`}
-                    >
-                      −
-                    </button>
-                    <span className="w-12 text-center text-xs font-semibold">
-                      {fontSize}%
-                    </span>
-                    <button
-                      onClick={() => changeFontSize(10)}
-                      className={`w-8 h-8 rounded-xl font-semibold text-lg flex items-center justify-center border transition-colors cursor-pointer ${
-                        isLight
-                          ? "bg-stone-900/[0.05] hover:bg-stone-900/[0.1] border-stone-900/10"
-                          : "bg-white/[0.07] hover:bg-white/[0.14] border-white/10"
-                      }`}
-                    >
-                      +
-                    </button>
-                  </div>
-
-                  <div
-                    className={`border-t ${
-                      isLight ? "border-stone-900/10" : "border-white/10"
-                    }`}
-                  />
-
-                  <button
-                    onClick={toggleTheme}
-                    className={`w-full py-2 px-3 rounded-xl text-xs font-medium border transition-colors whitespace-nowrap cursor-pointer ${
-                      isLight
-                        ? "bg-stone-900/[0.05] hover:bg-stone-900/[0.1] border-stone-900/10"
-                        : "bg-white/[0.07] hover:bg-white/[0.14] border-white/10"
-                    }`}
-                  >
-                    {theme === "dark" ? "Light mode" : "Dark mode"}
-                  </button>
-
-                  <div
-                    className={`border-t ${
-                      isLight ? "border-stone-900/10" : "border-white/10"
-                    }`}
-                  />
-
-                  <button
-                    onClick={handleOpenReadAloud}
-                    className={`w-full py-2 px-3 rounded-xl text-xs font-medium border transition-colors whitespace-nowrap flex items-center justify-center gap-1.5 cursor-pointer ${
-                      ttsBarOpen
-                        ? isLight
-                          ? "bg-blue-600/12 hover:bg-blue-600/20 text-blue-700 border-blue-600/20"
-                          : "bg-blue-500/18 hover:bg-blue-500/28 text-blue-300 border-blue-400/25"
-                        : isLight
-                          ? "bg-stone-900/[0.05] hover:bg-stone-900/[0.1] border-stone-900/10"
-                          : "bg-white/[0.07] hover:bg-white/[0.14] border-white/10"
-                    }`}
-                  >
-                    <svg
-                      className="w-3.5 h-3.5 shrink-0"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    >
-                      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-                      <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
-                      <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
-                    </svg>
-                    <span>Read Aloud</span>
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* Center Side: Navigation and Page Info */}
-            <div className="flex items-center gap-3 sm:gap-5">
-              <button
-                onClick={() => {
-                  if (ttsBarOpenRef.current) {
-                    pauseReadAloud(true);
-                  }
-                  hasUserInputRef.current = true;
-                  scrollAnimTargetRef.current = null;
-                  rendition?.prev();
-                }}
-                aria-label="Previous page"
-                className={`flex items-center justify-center rounded-xl p-2 border transition-colors cursor-pointer ${
-                  isLight
-                    ? "bg-stone-900/[0.05] hover:bg-stone-900/[0.1] active:bg-stone-900/20 border-stone-900/10"
-                    : "bg-white/[0.07] hover:bg-white/[0.14] active:bg-white/25 border-white/10"
-                }`}
-              >
-                <svg
-                  className="w-4 h-4"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <polyline points="15 18 9 12 15 6" />
-                </svg>
-              </button>
-
-              <div
-                className={`text-center text-[11px] uppercase whitespace-nowrap font-semibold tracking-wider ${
-                  isLight ? "text-stone-600" : "text-zinc-400"
-                }`}
-              >
-                {pageInfo}
-              </div>
-
-              <button
-                onClick={() => {
-                  if (ttsBarOpenRef.current) {
-                    pauseReadAloud(true);
-                  }
-                  hasUserInputRef.current = true;
-                  scrollAnimTargetRef.current = null;
-                  rendition?.next();
-                }}
-                aria-label="Next page"
-                className={`flex items-center justify-center rounded-xl p-2 border transition-colors cursor-pointer ${
-                  isLight
-                    ? "bg-stone-900/[0.05] hover:bg-stone-900/[0.1] active:bg-stone-900/20 border-stone-900/10"
-                    : "bg-white/[0.07] hover:bg-white/[0.14] active:bg-white/25 border-white/10"
-                }`}
-              >
-                <svg
-                  className="w-4 h-4"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <polyline points="9 18 15 12 9 6" />
-                </svg>
-              </button>
-            </div>
-
-            {/* Right Side: Search */}
-            <div className="w-1/3 flex justify-end">
-              <button
-                onClick={handleSearchSelection}
-                aria-label="Search book"
-                className={`rounded-xl p-2.5 border transition-colors cursor-pointer ${
-                  isLight
-                    ? "bg-blue-600/12 hover:bg-blue-600/20 text-blue-700 border-blue-600/20"
-                    : "bg-blue-500/18 hover:bg-blue-500/28 text-blue-300 border-blue-400/25"
-                }`}
-              >
-                <svg
-                  className="w-4 h-4"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <circle cx="11" cy="11" r="7" />
-                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
-                </svg>
-              </button>
-            </div>
-          </div>
+          <ReaderSyncToast
+            syncNotice={syncNotice}
+            isLight={isLight}
+            showTtsBar={showTtsBar}
+            onDismiss={() => {
+              if (syncNoticeTimerRef.current) {
+                clearTimeout(syncNoticeTimerRef.current);
+                syncNoticeTimerRef.current = null;
+              }
+              setSyncNotice(null);
+            }}
+          />
         )}
       </div>
-    </>
+
+      {/* FOOTER (PERSISTENT OR EXPANDED CONTROLS) */}
+      <ReaderFooter
+        isLight={isLight}
+        showHeaderFooter={showHeaderFooter}
+        showSidebar={showSidebar}
+        pageInfo={pageInfo}
+        currentChapter={currentChapter}
+        currentPercentage={currentPercentage}
+        fontSize={fontSize}
+        theme={theme}
+        showFontMenu={showFontMenu}
+        ttsBarOpen={ttsBarOpen}
+        onExpandFooter={() => setShowHeaderFooter(true)}
+        onToggleFontMenu={() => setShowFontMenu((prev) => !prev)}
+        onChangeFontSize={changeFontSize}
+        onToggleTheme={toggleTheme}
+        onOpenReadAloud={handleOpenReadAloud}
+        onPrevPage={() => {
+          if (ttsBarOpenRef.current) {
+            pauseReadAloud(true);
+          }
+          hasUserInputRef.current = true;
+          scrollAnimTargetRef.current = null;
+          rendition?.prev();
+        }}
+        onNextPage={() => {
+          if (ttsBarOpenRef.current) {
+            pauseReadAloud(true);
+          }
+          hasUserInputRef.current = true;
+          scrollAnimTargetRef.current = null;
+          rendition?.next();
+        }}
+        onOpenSearch={handleSearchSelection}
+      />
+    </div>
   );
 }
