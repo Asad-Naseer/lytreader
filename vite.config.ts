@@ -47,10 +47,31 @@ export default defineConfig({
             urlPattern: /^https:\/\/(api|content)\.dropboxapi\.com\/.*/i,
             handler: 'NetworkOnly',
           },
+          {
+            // Cache Piper phonemizer & ONNX Runtime WASM/mjs assets for offline Read Aloud
+            urlPattern: /^https:\/\/cdn\.jsdelivr\.net\/npm\/(?:onnxruntime-web|@diffusionstudio\/piper-wasm).*/i,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'piper-tts-runtime',
+              expiration: {
+                maxEntries: 20,
+                maxAgeSeconds: 60 * 60 * 24 * 365,
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
+          },
         ],
       },
     }),
   ],
+  optimizeDeps: {
+    exclude: ['onnxruntime-web', '@realtimex/piper-tts-web'],
+  },
+  worker: {
+    format: 'es',
+  },
   server: {
     allowedHosts: ['.trycloudflare.com'],
   },

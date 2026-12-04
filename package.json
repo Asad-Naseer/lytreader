@@ -12,9 +12,11 @@
     "deploy": "gh-pages -d dist"
   },
   "dependencies": {
+    "@realtimex/piper-tts-web": "^1.1.1",
     "dropbox": "^10.34.0",
     "epubjs": "^0.3.93",
     "localforage": "^1.10.0",
+    "onnxruntime-web": "1.22.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "tachyons": "^4.12.0"
