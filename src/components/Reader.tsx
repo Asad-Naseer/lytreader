@@ -46,6 +46,88 @@ const TOUCH_OVERSCROLL_THRESHOLD = 115;
 const WHEEL_BOUNDARY_SETTLE_MS = 160;
 const MOUSE_DBLCLICK_GUARD_MS = 150;
 const IMAGE_HOLD_MS = 320;
+const READER_THEME_STYLE_ID = "lyt-reader-theme-style";
+const READER_THEME_SELECTOR = "html:not(#__lyt_0):not(#__lyt_1)";
+
+const applyThemeToDocument = (
+  doc: Document | null | undefined,
+  activeTheme: "dark" | "light",
+) => {
+  if (!doc?.documentElement) return;
+
+  const isLightTheme = activeTheme === "light";
+  const bg = isLightTheme ? "#fbf5e6" : "#1c1c1c";
+  const fg = isLightTheme ? "#2b2b2b" : "#c2c2c2";
+
+  if (doc.body) {
+    doc.body.querySelectorAll('[style*="important"]').forEach((node) => {
+      const el = node as HTMLElement;
+      if (!el.style) return;
+      if (el.style.getPropertyPriority("color") === "important") {
+        el.style.setProperty("color", el.style.getPropertyValue("color"), "");
+      }
+      if (el.style.getPropertyPriority("background") === "important") {
+        el.style.setProperty(
+          "background",
+          el.style.getPropertyValue("background"),
+          "",
+        );
+      }
+      if (el.style.getPropertyPriority("background-color") === "important") {
+        el.style.setProperty(
+          "background-color",
+          el.style.getPropertyValue("background-color"),
+          "",
+        );
+      }
+      if (
+        el.style.getPropertyPriority("-webkit-text-fill-color") === "important"
+      ) {
+        el.style.setProperty(
+          "-webkit-text-fill-color",
+          el.style.getPropertyValue("-webkit-text-fill-color"),
+          "",
+        );
+      }
+    });
+  }
+
+  let styleEl = doc.getElementById(
+    READER_THEME_STYLE_ID,
+  ) as HTMLStyleElement | null;
+  if (!styleEl) {
+    styleEl = doc.createElement("style");
+    styleEl.id = READER_THEME_STYLE_ID;
+    (doc.head || doc.documentElement).appendChild(styleEl);
+  }
+
+  styleEl.textContent = `
+${READER_THEME_SELECTOR} {
+  color-scheme: ${isLightTheme ? "light" : "dark"};
+  background-color: ${bg} !important;
+  color: ${fg} !important;
+}
+${READER_THEME_SELECTOR} body {
+  background-color: ${bg} !important;
+  color: ${fg} !important;
+  -webkit-text-fill-color: ${fg} !important;
+}
+${READER_THEME_SELECTOR} body * {
+  color: ${fg} !important;
+  -webkit-text-fill-color: ${fg} !important;
+}
+${READER_THEME_SELECTOR} body *::before,
+${READER_THEME_SELECTOR} body *::after,
+${READER_THEME_SELECTOR} body *::first-letter,
+${READER_THEME_SELECTOR} body *::first-line {
+  color: ${fg} !important;
+  -webkit-text-fill-color: ${fg} !important;
+}
+${READER_THEME_SELECTOR} body *:not(img):not(picture):not(video):not(canvas):not(svg):not(svg *):not(hr) {
+  background-color: transparent !important;
+}
+`.trim();
+};
 
 export default function Reader({
   bookData,
@@ -262,6 +344,8 @@ export default function Reader({
   const [fontSize, setFontSize] = useState<number>(100);
   const [showFontMenu, setShowFontMenu] = useState<boolean>(false);
   const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const themeRef = useRef<"dark" | "light">(theme);
+  themeRef.current = theme;
   const isLight = theme === "light";
 
   // Keyboard navigation refs (avoid stale closures inside rendition listeners)
@@ -1975,6 +2059,7 @@ export default function Reader({
       const body = doc.body;
       activeContentsRef.current = contents;
       lastTapDocRef.current = doc;
+      applyThemeToDocument(doc, themeRef.current);
 
       if (body) {
         body.setAttribute("tabindex", "-1");
@@ -2846,6 +2931,30 @@ export default function Reader({
       isLightTheme ? "#2b2b2b" : "#c2c2c2",
       true,
     );
+
+    const syncRenderedTheme = (_section?: unknown, viewOrContents?: any) => {
+      applyThemeToDocument(
+        viewOrContents?.document ?? viewOrContents?.contents?.document,
+        theme,
+      );
+      try {
+        const allContents = rendition.getContents?.() ?? [];
+        allContents.forEach((contents: any) => {
+          applyThemeToDocument(contents?.document, theme);
+        });
+      } catch {
+        // Ignore if rendition is tearing down
+      }
+      viewerRef.current?.querySelectorAll("iframe").forEach((iframe) => {
+        applyThemeToDocument(iframe.contentDocument, theme);
+      });
+    };
+
+    syncRenderedTheme();
+    rendition.on("rendered", syncRenderedTheme);
+    return () => {
+      rendition.off("rendered", syncRenderedTheme);
+    };
   }, [theme, rendition]);
 
   const changeFontSize = (delta: number) => {
