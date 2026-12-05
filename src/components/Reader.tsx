@@ -48,6 +48,8 @@ const MOUSE_DBLCLICK_GUARD_MS = 150;
 const IMAGE_HOLD_MS = 320;
 const READER_THEME_STYLE_ID = "lyt-reader-theme-style";
 const READER_THEME_SELECTOR = "html:not(#__lyt_0):not(#__lyt_1)";
+const READER_ALIGN_STYLE_ID = "lyt-reader-align-style";
+const READER_ALIGN_ATTR = "data-lyt-align";
 
 const applyThemeToDocument = (
   doc: Document | null | undefined,
@@ -127,6 +129,246 @@ ${READER_THEME_SELECTOR} body *:not(img):not(picture):not(video):not(canvas):not
   background-color: transparent !important;
 }
 `.trim();
+};
+
+const ALIGN_EXCLUDED_TAGS = new Set([
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "header",
+  "footer",
+  "caption",
+  "figcaption",
+  "pre",
+  "code",
+  "table",
+  "thead",
+  "tbody",
+  "tfoot",
+  "tr",
+  "th",
+  "td",
+  "colgroup",
+  "col",
+  "nav",
+  "dt",
+  "svg",
+  "math",
+  "script",
+  "style",
+  "noscript",
+  "template",
+  "button",
+  "input",
+  "select",
+  "textarea",
+  "label",
+]);
+
+const ALIGN_BLOCK_CHILD_TAGS = new Set([
+  "p",
+  "div",
+  "section",
+  "article",
+  "aside",
+  "main",
+  "blockquote",
+  "figure",
+  "figcaption",
+  "header",
+  "footer",
+  "nav",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "ul",
+  "ol",
+  "li",
+  "dl",
+  "dt",
+  "dd",
+  "table",
+  "pre",
+  "hr",
+  "address",
+  "details",
+  "summary",
+]);
+
+const isPreservedTextAlign = (align: string): boolean =>
+  align === "center" ||
+  align === "-webkit-center" ||
+  align === "right" ||
+  align === "-webkit-right" ||
+  align === "end";
+
+const isExcludedAlignElement = (el: Element): boolean => {
+  const tag = el.tagName.toLowerCase();
+  if (ALIGN_EXCLUDED_TAGS.has(tag)) return true;
+  if (el.getAttribute("role") === "heading") return true;
+  const epubType = (el.getAttribute("epub:type") || "").toLowerCase();
+  if (
+    epubType &&
+    /\b(title|fulltitle|halftitle|covertitle|subtitle|bridgehead|toc|landmarks)\b/.test(
+      epubType,
+    )
+  ) {
+    return true;
+  }
+  return false;
+};
+
+const hasBlockChildElement = (el: Element): boolean => {
+  for (let i = 0; i < el.children.length; i++) {
+    if (ALIGN_BLOCK_CHILD_TAGS.has(el.children[i].tagName.toLowerCase())) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const hasDirectInlineText = (el: Element): boolean => {
+  for (let node = el.firstChild; node; node = node.nextSibling) {
+    if (node.nodeType === 3 && node.nodeValue && /\S/.test(node.nodeValue)) {
+      return true;
+    }
+    if (node.nodeType === 1) {
+      const child = node as Element;
+      const childTag = child.tagName.toLowerCase();
+      if (
+        !ALIGN_BLOCK_CHILD_TAGS.has(childTag) &&
+        !ALIGN_EXCLUDED_TAGS.has(childTag) &&
+        child.textContent &&
+        /\S/.test(child.textContent)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+};
+
+const applyDefaultAlignmentToDocument = (doc: Document | null | undefined) => {
+  const win = doc?.defaultView;
+  if (!doc?.documentElement || !doc.body || !win) return;
+  if (doc.getElementById(READER_ALIGN_STYLE_ID)) return;
+
+  const toJustify: Element[] = [];
+  const toKeep: Array<{ el: Element; align: string }> = [];
+
+  const walk = (
+    el: Element,
+    inExcludedAncestor: boolean,
+    hasJustifiedAncestor: boolean,
+  ) => {
+    const excluded = inExcludedAncestor || isExcludedAlignElement(el);
+    const style = win.getComputedStyle(el);
+    const align = style.textAlign;
+    const display = style.display;
+
+    if (excluded) {
+      if (
+        hasJustifiedAncestor &&
+        align !== "justify" &&
+        align !== "justify-all"
+      ) {
+        toKeep.push({
+          el,
+          align: align === "match-parent" ? "start" : align,
+        });
+      }
+      return;
+    }
+
+    if (isPreservedTextAlign(align)) {
+      if (hasJustifiedAncestor) {
+        toKeep.push({ el, align });
+      }
+      for (let i = 0; i < el.children.length; i++) {
+        walk(el.children[i], false, false);
+      }
+      return;
+    }
+
+    const isFlowContainer =
+      display !== "none" &&
+      display !== "inline" &&
+      !display.includes("flex") &&
+      !display.includes("grid") &&
+      !display.includes("table");
+
+    const hasBlockChild = hasBlockChildElement(el);
+    const shouldJustify =
+      isFlowContainer &&
+      (hasDirectInlineText(el) ||
+        (!hasBlockChild && Boolean(el.textContent && /\S/.test(el.textContent))));
+
+    if (shouldJustify) {
+      toJustify.push(el);
+    }
+
+    const nextJustifiedAncestor = hasJustifiedAncestor || shouldJustify;
+    for (let i = 0; i < el.children.length; i++) {
+      walk(el.children[i], false, nextJustifiedAncestor);
+    }
+  };
+
+  walk(doc.body, false, false);
+
+  for (const el of toJustify) {
+    const htmlEl = el as HTMLElement;
+    if (htmlEl.style?.getPropertyPriority("text-align") === "important") {
+      htmlEl.style.setProperty(
+        "text-align",
+        htmlEl.style.getPropertyValue("text-align"),
+        "",
+      );
+    }
+    el.setAttribute(READER_ALIGN_ATTR, "justify");
+  }
+
+  for (const { el, align } of toKeep) {
+    el.setAttribute(READER_ALIGN_ATTR, align);
+  }
+
+  const styleEl = doc.createElement("style");
+  styleEl.id = READER_ALIGN_STYLE_ID;
+  styleEl.textContent = `
+${READER_THEME_SELECTOR} [${READER_ALIGN_ATTR}="justify"] {
+  text-align: justify !important;
+}
+${READER_THEME_SELECTOR} [${READER_ALIGN_ATTR}="start"] {
+  text-align: start !important;
+}
+${READER_THEME_SELECTOR} [${READER_ALIGN_ATTR}="end"] {
+  text-align: end !important;
+}
+${READER_THEME_SELECTOR} [${READER_ALIGN_ATTR}="left"] {
+  text-align: left !important;
+}
+${READER_THEME_SELECTOR} [${READER_ALIGN_ATTR}="-webkit-left"] {
+  text-align: -webkit-left !important;
+}
+${READER_THEME_SELECTOR} [${READER_ALIGN_ATTR}="center"] {
+  text-align: center !important;
+}
+${READER_THEME_SELECTOR} [${READER_ALIGN_ATTR}="-webkit-center"] {
+  text-align: -webkit-center !important;
+}
+${READER_THEME_SELECTOR} [${READER_ALIGN_ATTR}="right"] {
+  text-align: right !important;
+}
+${READER_THEME_SELECTOR} [${READER_ALIGN_ATTR}="-webkit-right"] {
+  text-align: -webkit-right !important;
+}
+`.trim();
+  (doc.head || doc.documentElement).appendChild(styleEl);
 };
 
 export default function Reader({
@@ -2060,6 +2302,7 @@ export default function Reader({
       activeContentsRef.current = contents;
       lastTapDocRef.current = doc;
       applyThemeToDocument(doc, themeRef.current);
+      applyDefaultAlignmentToDocument(doc);
 
       if (body) {
         body.setAttribute("tabindex", "-1");
@@ -2956,6 +3199,33 @@ export default function Reader({
       rendition.off("rendered", syncRenderedTheme);
     };
   }, [theme, rendition]);
+
+  useEffect(() => {
+    if (!rendition) return;
+
+    const syncRenderedAlignment = (_section?: unknown, viewOrContents?: any) => {
+      applyDefaultAlignmentToDocument(
+        viewOrContents?.document ?? viewOrContents?.contents?.document,
+      );
+      try {
+        const allContents = rendition.getContents?.() ?? [];
+        allContents.forEach((contents: any) => {
+          applyDefaultAlignmentToDocument(contents?.document);
+        });
+      } catch {
+        // Ignore if rendition is tearing down
+      }
+      viewerRef.current?.querySelectorAll("iframe").forEach((iframe) => {
+        applyDefaultAlignmentToDocument(iframe.contentDocument);
+      });
+    };
+
+    syncRenderedAlignment();
+    rendition.on("rendered", syncRenderedAlignment);
+    return () => {
+      rendition.off("rendered", syncRenderedAlignment);
+    };
+  }, [rendition]);
 
   const changeFontSize = (delta: number) => {
     setFontSize((prev) => {
