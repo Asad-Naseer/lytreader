@@ -1412,36 +1412,92 @@ export default function Reader({
   const resetChapterOverscrollRef = useRef(resetChapterOverscroll);
   resetChapterOverscrollRef.current = resetChapterOverscroll;
 
+  const getActiveViewerIframe = (): HTMLIFrameElement | null => {
+    const candidate = activeContentsRef.current?.window
+      ?.frameElement as HTMLIFrameElement | null | undefined;
+    if (
+      candidate &&
+      candidate.isConnected &&
+      viewerRef.current?.contains(candidate)
+    ) {
+      return candidate;
+    }
+    return viewerRef.current?.querySelector("iframe") ?? null;
+  };
+
+  const isEpubContainerVerticallyScrollable = (
+    epubContainer: HTMLElement | null,
+  ): epubContainer is HTMLElement => {
+    if (!epubContainer || epubContainer.clientHeight <= 0) return false;
+    const overflowY = getComputedStyle(epubContainer).overflowY;
+    if (
+      overflowY !== "auto" &&
+      overflowY !== "scroll" &&
+      overflowY !== "overlay"
+    ) {
+      return false;
+    }
+    return epubContainer.scrollHeight > epubContainer.clientHeight + 3;
+  };
+
+  const isIframeDocVerticallyScrollable = (
+    iframe: HTMLIFrameElement | null,
+    docWin: Window | null | undefined,
+    doc: Document | null | undefined,
+    docEl: HTMLElement | null | undefined,
+  ): boolean => {
+    if (!iframe || !docWin || !docEl || docEl.clientHeight <= 0) return false;
+    const scrollingAttr = (
+      iframe.getAttribute("scrolling") || ""
+    ).toLowerCase();
+    if (scrollingAttr === "no") return false;
+
+    const docElOverflowY = docWin.getComputedStyle(docEl).overflowY;
+    if (docElOverflowY === "hidden" || docElOverflowY === "clip") {
+      return false;
+    }
+    if ((docElOverflowY === "visible" || !docElOverflowY) && doc?.body) {
+      const bodyOverflowY = docWin.getComputedStyle(doc.body).overflowY;
+      if (bodyOverflowY === "hidden" || bodyOverflowY === "clip") {
+        return false;
+      }
+    }
+
+    return docEl.scrollHeight > docEl.clientHeight + 3;
+  };
+
   const getActiveScrollInfo = () => {
     const epubContainer = viewerRef.current?.querySelector(
       ".epub-container",
     ) as HTMLElement | null;
-    const iframe = viewerRef.current?.querySelector("iframe");
+    const iframe = getActiveViewerIframe();
+    const doc = iframe?.contentDocument;
     const docWin = iframe?.contentWindow;
-    const docEl = iframe?.contentDocument?.documentElement;
+    const docEl = doc?.documentElement;
 
-    if (
-      epubContainer &&
-      epubContainer.scrollHeight > epubContainer.clientHeight + 2
-    ) {
+    if (isEpubContainerVerticallyScrollable(epubContainer)) {
       const maxTop = epubContainer.scrollHeight - epubContainer.clientHeight;
       const scrollTop = epubContainer.scrollTop;
       return {
         scrollTop,
         maxTop,
-        isAtTop: scrollTop <= 2,
-        isAtBottom: scrollTop >= maxTop - 2,
+        isAtTop: scrollTop <= 3,
+        isAtBottom: scrollTop >= maxTop - 3,
       };
     }
 
-    if (docWin && docEl && docEl.scrollHeight > docEl.clientHeight + 2) {
+    if (
+      docWin &&
+      docEl &&
+      isIframeDocVerticallyScrollable(iframe, docWin, doc, docEl)
+    ) {
       const maxTop = docEl.scrollHeight - docEl.clientHeight;
       const scrollTop = docWin.scrollY ?? docEl.scrollTop ?? 0;
       return {
         scrollTop,
         maxTop,
-        isAtTop: scrollTop <= 2,
-        isAtBottom: scrollTop >= maxTop - 2,
+        isAtTop: scrollTop <= 3,
+        isAtBottom: scrollTop >= maxTop - 3,
       };
     }
 
@@ -1464,7 +1520,10 @@ export default function Reader({
       const href = loc?.start?.href;
       const section =
         (cfi ? book.spine.get(cfi) : null) ||
-        (href ? book.spine.get(href) : null);
+        (href ? book.spine.get(href) : null) ||
+        (typeof loc?.start?.index === "number"
+          ? book.spine.get(loc.start.index)
+          : null);
       if (!section) return { hasPrev: false, hasNext: false };
       const hasPrev =
         typeof section.prev === "function"
@@ -3253,14 +3312,12 @@ export default function Reader({
     const epubContainer = viewerRef.current?.querySelector(
       ".epub-container",
     ) as HTMLElement | null;
-    const iframe = viewerRef.current?.querySelector("iframe");
+    const iframe = getActiveViewerIframe();
+    const doc = iframe?.contentDocument;
     const docWin = iframe?.contentWindow;
-    const docEl = iframe?.contentDocument?.documentElement;
+    const docEl = doc?.documentElement;
 
-    if (
-      epubContainer &&
-      epubContainer.scrollHeight > epubContainer.clientHeight + 2
-    ) {
+    if (isEpubContainerVerticallyScrollable(epubContainer)) {
       const pageHeight =
         epubContainer.clientHeight ||
         viewerRef.current?.clientHeight ||
@@ -3274,14 +3331,14 @@ export default function Reader({
           : null;
       const baseTop = activeAnim ? activeAnim.targetTop : epubContainer.scrollTop;
 
-      if (fraction > 0 && baseTop >= maxTop - 2) {
+      if (fraction > 0 && baseTop >= maxTop - 3) {
         if (!isRepeat) {
           scrollAnimTargetRef.current = null;
           rendition.next();
         }
         return;
       }
-      if (fraction < 0 && baseTop <= 2) {
+      if (fraction < 0 && baseTop <= 3) {
         if (!isRepeat) {
           scrollAnimTargetRef.current = null;
           rendition.prev();
@@ -3300,7 +3357,11 @@ export default function Reader({
       return;
     }
 
-    if (docWin && docEl && docEl.scrollHeight > docEl.clientHeight + 2) {
+    if (
+      docWin &&
+      docEl &&
+      isIframeDocVerticallyScrollable(iframe, docWin, doc, docEl)
+    ) {
       const pageHeight =
         docEl.clientHeight ||
         viewerRef.current?.clientHeight ||
@@ -3316,14 +3377,14 @@ export default function Reader({
         ? activeAnim.targetTop
         : (docWin.scrollY ?? docEl.scrollTop ?? 0);
 
-      if (fraction > 0 && baseTop >= maxTop - 2) {
+      if (fraction > 0 && baseTop >= maxTop - 3) {
         if (!isRepeat) {
           scrollAnimTargetRef.current = null;
           rendition.next();
         }
         return;
       }
-      if (fraction < 0 && baseTop <= 2) {
+      if (fraction < 0 && baseTop <= 3) {
         if (!isRepeat) {
           scrollAnimTargetRef.current = null;
           rendition.prev();
