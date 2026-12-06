@@ -5,6 +5,7 @@ import Shelf from "./components/Shelf.tsx";
 import Reader from "./components/Reader.tsx";
 import localforage from "localforage";
 import { initDropboxAuth, DropboxAuthError } from "./utils/dropbox";
+import { extractEpubCover, isValidImageDataUrl } from "./utils/cover";
 import {
   syncWithDropbox,
   deleteBookLocally,
@@ -40,7 +41,56 @@ interface SyncToastState {
 }
 
 const SHELF_THEME_KEY = "shelf-theme";
+const COVER_CHECKED_KEY = "lytreader-cover-checked-v2";
 const PAGE_SESSION_ID = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+const recoverMissingBookCovers = async (
+  initialBooks: Book[],
+  isActive: () => boolean,
+  onCoverRecovered: (bookId: string, cover: string) => void,
+): Promise<void> => {
+  const checked =
+    (await localforage.getItem<Record<string, boolean>>(COVER_CHECKED_KEY)) ??
+    {};
+  const candidates = initialBooks.filter(
+    (b) => b.data && (!isValidImageDataUrl(b.cover) || !checked[b.id]),
+  );
+  if (candidates.length === 0) return;
+
+  let checkedChanged = false;
+  void localforage.removeItem("lytreader-cover-checked-v1");
+
+  try {
+    for (const book of candidates) {
+      if (!isActive()) return;
+
+      try {
+        const recovered = await extractEpubCover(book.data);
+        if (!isActive()) return;
+
+        if (isValidImageDataUrl(recovered)) {
+          const latest = await localforage.getItem<Book>(book.id);
+          if (latest && latest.cover !== recovered) {
+            await localforage.setItem(book.id, { ...latest, cover: recovered });
+            if (!isActive()) return;
+            onCoverRecovered(book.id, recovered);
+          }
+        }
+
+        if (!checked[book.id]) {
+          checked[book.id] = true;
+          checkedChanged = true;
+        }
+      } catch {
+        // Leave unchecked so transient failures can retry on next launch
+      }
+    }
+  } finally {
+    if (checkedChanged) {
+      await localforage.setItem(COVER_CHECKED_KEY, checked);
+    }
+  }
+};
 
 function App() {
   const [books, setBooks] = useState<Book[]>([]);
@@ -343,8 +393,20 @@ function App() {
 
         setPinnedIds(pinned);
         setBookStats(stats);
-        setBooks(
-          sortBooksList(savedBooks.filter(Boolean) as Book[], timestamps, pinned),
+        const loadedBooks = sortBooksList(
+          savedBooks.filter(Boolean) as Book[],
+          timestamps,
+          pinned,
+        );
+        setBooks(loadedBooks);
+        void recoverMissingBookCovers(
+          loadedBooks,
+          () => active,
+          (bookId, cover) => {
+            setBooks((prev) =>
+              prev.map((b) => (b.id === bookId ? { ...b, cover } : b)),
+            );
+          },
         );
 
         const connected = await initDropboxAuth();

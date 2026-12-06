@@ -1,6 +1,6 @@
 import { useRef, useState, useEffect } from "react";
 import localforage from "localforage";
-import ePub from "epubjs";
+import { extractEpubCover } from "../utils/cover";
 import { bufferToBase64, base64ToBuffer } from "../utils/backup";
 import { startDropboxAuth, disconnectDropbox } from "../utils/dropbox";
 import {
@@ -323,23 +323,7 @@ function Navigation({
 
         if (alreadyExists) continue;
 
-        const book = ePub(arrayBuffer);
-        let permanentCover = "";
-        try {
-          const coverUrl = await book.coverUrl();
-          if (coverUrl) {
-            const response = await fetch(coverUrl);
-            const blob = await response.blob();
-            permanentCover = await new Promise((resolve) => {
-              const reader = new FileReader();
-              reader.onloadend = () => resolve(reader.result as string);
-              reader.readAsDataURL(blob);
-            });
-            URL.revokeObjectURL(coverUrl);
-          }
-        } finally {
-          book.destroy();
-        }
+        const permanentCover = await extractEpubCover(arrayBuffer);
 
         const newBookObj: Book = {
           id: bookId,

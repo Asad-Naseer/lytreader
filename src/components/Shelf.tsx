@@ -42,6 +42,9 @@ const formatReadingDuration = (rawSeconds: number): string => {
   return `${hours}h ${mins}m`;
 };
 
+const getCoverKey = (book: Book): string =>
+  `${book.id}:${book.cover.length}:${book.cover.slice(0, 48)}`;
+
 function Shelf({
   books,
   totalBooksCount,
@@ -58,8 +61,20 @@ function Shelf({
     align: "left" | "right";
   } | null>(null);
   const [infoBook, setInfoBook] = useState<Book | null>(null);
+  const [failedCoverKeys, setFailedCoverKeys] = useState<Set<string>>(
+    () => new Set(),
+  );
 
   const isLight = shelfTheme === "light";
+
+  const markCoverFailed = (coverKey: string) => {
+    setFailedCoverKeys((prev) => {
+      if (prev.has(coverKey)) return prev;
+      const next = new Set(prev);
+      next.add(coverKey);
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (!openMenu) return;
@@ -144,6 +159,9 @@ function Shelf({
     (sum, stat) => sum + (stat.readingSeconds ?? stat.seconds ?? 0),
     0,
   );
+  const infoCoverKey = infoBook?.cover ? getCoverKey(infoBook) : "";
+  const showInfoCoverImage =
+    Boolean(infoBook?.cover) && !failedCoverKeys.has(infoCoverKey);
 
   return (
     <>
@@ -154,6 +172,9 @@ function Shelf({
             const isMenuOpen = openMenu?.bookId === book.id;
             const menuAlign = openMenu?.align ?? "right";
             const displayTitle = formatDisplayTitle(book.name);
+            const coverKey = book.cover ? getCoverKey(book) : "";
+            const showCoverImage =
+              Boolean(book.cover) && !failedCoverKeys.has(coverKey);
 
             return (
               <div key={book.id} className="group flex flex-col">
@@ -170,10 +191,11 @@ function Shelf({
                 >
                   {/* Cover Image / Fallback */}
                   <div className="w-full h-full rounded-xl overflow-hidden">
-                    {book.cover ? (
+                    {showCoverImage ? (
                       <img
                         src={book.cover}
                         alt={displayTitle}
+                        onError={() => markCoverFailed(coverKey)}
                         className="w-full h-full object-cover block"
                       />
                     ) : (
@@ -386,10 +408,11 @@ function Shelf({
                 isLight ? "border-stone-900/[0.08]" : "border-white/[0.08]"
               }`}
             >
-              {infoBook.cover ? (
+              {showInfoCoverImage ? (
                 <img
                   src={infoBook.cover}
                   alt={formatDisplayTitle(infoBook.name)}
+                  onError={() => markCoverFailed(infoCoverKey)}
                   className="w-12 h-16 rounded-lg object-cover shrink-0 border border-black/10"
                 />
               ) : (

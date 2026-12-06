@@ -1,7 +1,7 @@
 import localforage from "localforage";
-import ePub from "epubjs";
 import type { Dropbox, files } from "dropbox";
 import type { Book } from "../App";
+import { extractEpubDetails } from "./cover";
 import {
   getDropboxClient,
   clearDropboxAuth,
@@ -1493,40 +1493,6 @@ const uploadBookBinary = async (
   }
 };
 
-const extractBookDetails = async (
-  arrayBuffer: ArrayBuffer,
-  fallbackName: string,
-): Promise<{ cover: string; title: string }> => {
-  const epubBook = ePub(arrayBuffer);
-  let cover = "";
-  let title = fallbackName;
-
-  try {
-    const coverUrl = await epubBook.coverUrl();
-    if (coverUrl) {
-      const response = await fetch(coverUrl);
-      const blob = await response.blob();
-      cover = await new Promise<string>((resolve) => {
-        const reader = new FileReader();
-        reader.onloadend = () => resolve((reader.result as string) || "");
-        reader.readAsDataURL(blob);
-      });
-      URL.revokeObjectURL(coverUrl);
-    }
-
-    const metadata = await epubBook.loaded.metadata.catch(() => null);
-    if (metadata?.title) {
-      title = metadata.title;
-    }
-  } catch (err) {
-    console.warn("Could not extract EPUB cover/metadata:", err);
-  } finally {
-    epubBook.destroy();
-  }
-
-  return { cover, title };
-};
-
 export const syncWithDropbox = async (): Promise<SyncResult> => {
   const dbx = await getDropboxClient();
 
@@ -1588,7 +1554,7 @@ export const syncWithDropbox = async (): Promise<SyncResult> => {
         const blob = readDownloadedBlob(res.result as any);
         const arrayBuffer = await blob.arrayBuffer();
         const cloudName = mergedData.books[bookId]?.name || entry.name;
-        const { cover, title } = await extractBookDetails(arrayBuffer, cloudName);
+        const { cover, title } = await extractEpubDetails(arrayBuffer, cloudName);
 
         const newBookObj: Book = {
           id: bookId,
