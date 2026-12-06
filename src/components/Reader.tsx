@@ -895,6 +895,9 @@ export default function Reader({
   const [showSearch, setShowSearch] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [backwardsOnly, setBackwardsOnly] = useState<boolean>(false);
+  const backwardsOnlyRef = useRef<boolean>(backwardsOnly);
+  backwardsOnlyRef.current = backwardsOnly;
+  const backwardsOnlyUserChangedRef = useRef<boolean>(false);
 
   // Active reading WPM & daily progress tracking refs
   const readingAnchorRef = useRef<{ cfi: string; timestamp: number } | null>(
@@ -1298,7 +1301,7 @@ export default function Reader({
     };
   }, []);
 
-  // 1. Load saved local font size and reader theme on initial mount
+  // 1. Load saved local font size, reader theme, and search settings on initial mount
   useEffect(() => {
     let cancelled = false;
     const loadSavedSettings = async () => {
@@ -1316,6 +1319,17 @@ export default function Reader({
         (savedTheme === "dark" || savedTheme === "light")
       ) {
         setTheme(savedTheme);
+      }
+      const savedBackwardsOnly = await localforage.getItem<boolean>(
+        "reader-search-backwards-only",
+      );
+      if (
+        !cancelled &&
+        !backwardsOnlyUserChangedRef.current &&
+        typeof savedBackwardsOnly === "boolean"
+      ) {
+        backwardsOnlyRef.current = savedBackwardsOnly;
+        setBackwardsOnly(savedBackwardsOnly);
       }
     };
     void loadSavedSettings();
@@ -4650,6 +4664,14 @@ export default function Reader({
     });
   };
 
+  const toggleBackwardsOnly = () => {
+    backwardsOnlyUserChangedRef.current = true;
+    const next = !backwardsOnlyRef.current;
+    backwardsOnlyRef.current = next;
+    setBackwardsOnly(next);
+    void localforage.setItem("reader-search-backwards-only", next);
+  };
+
   const handleSearchSelection = () => {
     const selected = selectionText.replace(/\s+/g, " ").trim();
     openOverlayWithCfi(setShowSearch);
@@ -4754,7 +4776,7 @@ export default function Reader({
           backwardsOnly={backwardsOnly}
           isLight={isLight}
           onSearchQueryChange={setSearchQuery}
-          onBackwardsOnlyToggle={() => setBackwardsOnly((prev) => !prev)}
+          onBackwardsOnlyToggle={toggleBackwardsOnly}
           onInputFocus={() => {
             overlayInputFocusedRef.current = true;
           }}
