@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { HighlightColor } from "../../utils/sync";
 import {
   HIGHLIGHT_COLORS,
@@ -20,6 +20,7 @@ interface ReaderContextCardProps {
   onDeleteHighlight: (cfi: string) => void;
   onCloseDeleteMenu: () => void;
   onDefine: () => void;
+  onCopySelection: () => Promise<boolean> | boolean;
   onSearchSelection: () => void;
   onHighlightSelection: () => void;
   onCloseSelection: () => void;
@@ -38,15 +39,33 @@ export default function ReaderContextCard({
   onDeleteHighlight,
   onCloseDeleteMenu,
   onDefine,
+  onCopySelection,
   onSearchSelection,
   onHighlightSelection,
   onCloseSelection,
 }: ReaderContextCardProps) {
   const contextCardRef = useRef<HTMLDivElement>(null);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [copied, setCopied] = useState<boolean>(false);
   const [contextCardCoords, setContextCardCoords] = useState<{
     left: number;
     top: number;
   } | null>(null);
+
+  const clearCopiedTimer = () => {
+    if (copiedTimerRef.current) {
+      clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    clearCopiedTimer();
+    setCopied(false);
+    return () => {
+      clearCopiedTimer();
+    };
+  }, [selectionText, deleteMenu, anchor]);
 
   useLayoutEffect(() => {
     const container = containerRef.current;
@@ -78,7 +97,22 @@ export default function ReaderContextCard({
     const top = Math.max(minTop, Math.min(preferredTop, maxTop));
 
     setContextCardCoords({ left, top });
-  }, [anchor, showTtsBar, selectionText, deleteMenu, containerRef]);
+  }, [anchor, showTtsBar, selectionText, deleteMenu, copied, containerRef]);
+
+  const handleCopyClick = async () => {
+    clearCopiedTimer();
+    const ok = await onCopySelection();
+    if (!ok) {
+      onCloseSelection();
+      return;
+    }
+    setCopied(true);
+    copiedTimerRef.current = setTimeout(() => {
+      copiedTimerRef.current = null;
+      setCopied(false);
+      onCloseSelection();
+    }, 650);
+  };
 
   return (
     <div
@@ -226,10 +260,13 @@ export default function ReaderContextCard({
           )}
         </div>
       ) : (
-        <div className="flex items-center gap-1.5 whitespace-nowrap">
+        <div className="flex flex-wrap items-center justify-center gap-1.5">
           <button
-            onClick={onDefine}
-            className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 transition-colors cursor-pointer ${
+            onClick={() => {
+              clearCopiedTimer();
+              onDefine();
+            }}
+            className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
               isLight
                 ? "bg-stone-900/[0.06] hover:bg-stone-900/[0.12] text-stone-800 border-stone-900/10"
                 : "bg-white/[0.08] hover:bg-white/[0.14] text-zinc-100 border-white/10"
@@ -253,8 +290,53 @@ export default function ReaderContextCard({
             <span>Define</span>
           </button>
           <button
-            onClick={onSearchSelection}
-            className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 transition-colors cursor-pointer ${
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => void handleCopyClick()}
+            className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+              copied
+                ? isLight
+                  ? "bg-emerald-600/15 text-emerald-700 border-emerald-600/25"
+                  : "bg-emerald-500/20 text-emerald-300 border-emerald-400/25"
+                : isLight
+                  ? "bg-stone-900/[0.06] hover:bg-stone-900/[0.12] text-stone-800 border-stone-900/10"
+                  : "bg-white/[0.08] hover:bg-white/[0.14] text-zinc-100 border-white/10"
+            }`}
+          >
+            {copied ? (
+              <svg
+                className="w-3.5 h-3.5"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <polyline points="20 6 9 17 4 12" />
+              </svg>
+            ) : (
+              <svg
+                className="w-3.5 h-3.5"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+              </svg>
+            )}
+            <span>{copied ? "Copied" : "Copy"}</span>
+          </button>
+          <button
+            onClick={() => {
+              clearCopiedTimer();
+              onSearchSelection();
+            }}
+            className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
               isLight
                 ? "bg-blue-600/12 hover:bg-blue-600/20 text-blue-700 border-blue-600/20"
                 : "bg-blue-500/18 hover:bg-blue-500/28 text-blue-300 border-blue-400/25"
@@ -275,8 +357,11 @@ export default function ReaderContextCard({
             <span>Search</span>
           </button>
           <button
-            onClick={onHighlightSelection}
-            className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 transition-colors cursor-pointer ${
+            onClick={() => {
+              clearCopiedTimer();
+              onHighlightSelection();
+            }}
+            className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
               isLight
                 ? "bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 border-amber-600/25"
                 : "bg-amber-500/18 hover:bg-amber-500/28 text-amber-300 border-amber-400/25"
@@ -297,7 +382,10 @@ export default function ReaderContextCard({
             <span>Highlight</span>
           </button>
           <button
-            onClick={onCloseSelection}
+            onClick={() => {
+              clearCopiedTimer();
+              onCloseSelection();
+            }}
             aria-label="Cancel selection"
             className={`p-1.5 rounded-xl text-xs transition-colors cursor-pointer ${
               isLight

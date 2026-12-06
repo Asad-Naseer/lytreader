@@ -58,6 +58,19 @@ const MEDIA_TAG_SELECTOR_REGEX = /^\s*(img|svg)(\s*,\s*(img|svg))*\s*$/i;
 
 type RgbaColor = { r: number; g: number; b: number; a: number };
 type PseudoKind = "first-letter" | "first-line" | "before" | "after";
+type HeldImageScrollLock = {
+  targets: Array<{
+    el: HTMLElement;
+    prevOverflowY: string;
+    prevTouchAction: string;
+    prevOverscrollBehaviorY: string;
+    scrollTop: number;
+    scrollLeft: number;
+  }>;
+  docWin: Window | null;
+  docScrollX: number;
+  docScrollY: number;
+};
 
 const PSEUDO_COLOR_ATTRS: Record<PseudoKind, string> = {
   "first-letter": "data-lyt-fl-color",
@@ -1061,9 +1074,28 @@ ${READER_THEME_SELECTOR} picture,
 ${READER_THEME_SELECTOR} svg:not(svg svg) {
   max-width: 100% !important;
 }
+${READER_THEME_SELECTOR} img,
+${READER_THEME_SELECTOR} picture,
+${READER_THEME_SELECTOR} image {
+  touch-action: none !important;
+  -webkit-touch-callout: none !important;
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  -webkit-user-drag: none !important;
+}
 `.trim();
     (doc.head || doc.documentElement).appendChild(styleEl);
   }
+
+  doc.body?.querySelectorAll("svg").forEach((svg) => {
+    if (svg.querySelector("image")) {
+      const svgEl = svg as SVGElement;
+      svgEl.style.setProperty("touch-action", "none", "important");
+      svgEl.style.setProperty("-webkit-touch-callout", "none", "important");
+      svgEl.style.setProperty("-webkit-user-select", "none", "important");
+      svgEl.style.setProperty("user-select", "none", "important");
+    }
+  });
 
   stripEpubjsMediaConstraints(doc);
   rewriteViewportVhInDocument(doc);
@@ -1209,12 +1241,31 @@ export default function Reader({
   // Image hold & double-click viewer refs
   const heldImageRef = useRef<{
     el: HTMLElement;
+    touchId: number;
     prevTransition: string;
     prevTransform: string;
     prevOpacity: string;
+    bodyEl: HTMLElement | null;
+    prevBodyContentEditable: string | null;
     ready: boolean;
     timer: ReturnType<typeof setTimeout> | null;
+    scrollLock: HeldImageScrollLock | null;
   } | null>(null);
+  const imageJsScrollRef = useRef<{
+    active: boolean;
+    touchId: number | null;
+    lastScreenY: number;
+    samples: Array<{ y: number; t: number }>;
+    momentumRafId: number | null;
+    boundaryStarted: boolean;
+  }>({
+    active: false,
+    touchId: null,
+    lastScreenY: 0,
+    samples: [],
+    momentumRafId: null,
+    boundaryStarted: false,
+  });
   const suppressImageTapUntilRef = useRef<number>(0);
   const lastImageDblOpenedAtRef = useRef<number>(0);
   const openedImageBlobUrlsRef = useRef<string[]>([]);
@@ -1605,6 +1656,50 @@ export default function Reader({
     }
   };
 
+  const stopImageScrollMomentum = () => {
+    const jsScroll = imageJsScrollRef.current;
+    if (jsScroll.momentumRafId !== null) {
+      cancelAnimationFrame(jsScroll.momentumRafId);
+      jsScroll.momentumRafId = null;
+    }
+  };
+
+  const restoreHeldImageScrollLock = (
+    scrollLock: HeldImageScrollLock | null,
+  ) => {
+    if (!scrollLock) return;
+    for (const entry of scrollLock.targets) {
+      entry.el.style.overflowY = entry.prevOverflowY;
+      entry.el.style.touchAction = entry.prevTouchAction;
+      entry.el.style.overscrollBehaviorY = entry.prevOverscrollBehaviorY;
+      if (
+        entry.prevOverflowY !== "hidden" &&
+        Math.abs(entry.el.scrollTop - entry.scrollTop) > 1
+      ) {
+        entry.el.scrollTop = entry.scrollTop;
+      }
+      if (Math.abs(entry.el.scrollLeft - entry.scrollLeft) > 1) {
+        entry.el.scrollLeft = entry.scrollLeft;
+      }
+    }
+    if (
+      scrollLock.docWin &&
+      typeof scrollLock.docWin.scrollTo === "function"
+    ) {
+      const currX = scrollLock.docWin.scrollX ?? 0;
+      const currY = scrollLock.docWin.scrollY ?? 0;
+      if (
+        Math.abs(currX - scrollLock.docScrollX) > 1 ||
+        Math.abs(currY - scrollLock.docScrollY) > 1
+      ) {
+        scrollLock.docWin.scrollTo(
+          scrollLock.docScrollX,
+          scrollLock.docScrollY,
+        );
+      }
+    }
+  };
+
   const clearHeldImage = () => {
     const held = heldImageRef.current;
     if (!held) return;
@@ -1614,6 +1709,10 @@ export default function Reader({
     held.el.style.transition = held.prevTransition;
     held.el.style.transform = held.prevTransform;
     held.el.style.opacity = held.prevOpacity;
+    if (held.bodyEl && held.prevBodyContentEditable !== null) {
+      held.bodyEl.setAttribute("contenteditable", held.prevBodyContentEditable);
+    }
+    restoreHeldImageScrollLock(held.scrollLock);
     heldImageRef.current = null;
   };
 
@@ -2178,6 +2277,122 @@ export default function Reader({
     return docEl.scrollHeight > docEl.clientHeight + 3;
   };
 
+  const applyVerticalScrollDelta = (doc: Document, dy: number) => {
+    const epubContainer = viewerRef.current?.querySelector(
+      ".epub-container",
+    ) as HTMLElement | null;
+
+    if (isEpubContainerVerticallyScrollable(epubContainer)) {
+      const prevTop = epubContainer.scrollTop;
+      const maxTop = epubContainer.scrollHeight - epubContainer.clientHeight;
+      const nextTop = Math.max(0, Math.min(maxTop, prevTop + dy));
+      epubContainer.scrollTop = nextTop;
+      const actualTop = epubContainer.scrollTop;
+      return {
+        scrolled: actualTop - prevTop,
+        remaining: dy - (actualTop - prevTop),
+        isAtTop: actualTop <= 3,
+        isAtBottom: actualTop >= maxTop - 3,
+      };
+    }
+
+    const iframe =
+      (doc.defaultView?.frameElement as HTMLIFrameElement | null) ??
+      getActiveViewerIframe();
+    const docWin = doc.defaultView ?? null;
+    const docEl = doc.documentElement as HTMLElement | null;
+
+    if (
+      docWin &&
+      docEl &&
+      isIframeDocVerticallyScrollable(iframe, docWin, doc, docEl)
+    ) {
+      const prevTop = docWin.scrollY ?? docEl.scrollTop ?? 0;
+      const maxTop = docEl.scrollHeight - docEl.clientHeight;
+      const nextTop = Math.max(0, Math.min(maxTop, prevTop + dy));
+      docWin.scrollTo(docWin.scrollX ?? docEl.scrollLeft ?? 0, nextTop);
+      const actualTop = docWin.scrollY ?? docEl.scrollTop ?? 0;
+      return {
+        scrolled: actualTop - prevTop,
+        remaining: dy - (actualTop - prevTop),
+        isAtTop: actualTop <= 3,
+        isAtBottom: actualTop >= maxTop - 3,
+      };
+    }
+
+    return {
+      scrolled: 0,
+      remaining: dy,
+      isAtTop: true,
+      isAtBottom: true,
+    };
+  };
+
+  const lockScrollForHeldImage = (
+    doc: Document,
+    imgTarget: HTMLElement,
+  ): HeldImageScrollLock => {
+    const targets: HeldImageScrollLock["targets"] = [];
+    const seen = new Set<HTMLElement>();
+
+    const lockEl = (
+      el: HTMLElement | null | undefined,
+      lockOverflowY: boolean,
+    ) => {
+      if (!el || seen.has(el)) return;
+      seen.add(el);
+      targets.push({
+        el,
+        prevOverflowY: el.style.overflowY,
+        prevTouchAction: el.style.touchAction,
+        prevOverscrollBehaviorY: el.style.overscrollBehaviorY,
+        scrollTop: el.scrollTop,
+        scrollLeft: el.scrollLeft,
+      });
+      if (lockOverflowY) {
+        el.style.overflowY = "hidden";
+      }
+      el.style.touchAction = "none";
+      el.style.overscrollBehaviorY = "none";
+    };
+
+    const epubContainer = viewerRef.current?.querySelector(
+      ".epub-container",
+    ) as HTMLElement | null;
+    if (isEpubContainerVerticallyScrollable(epubContainer)) {
+      lockEl(epubContainer, true);
+    }
+
+    const iframe =
+      (doc.defaultView?.frameElement as HTMLIFrameElement | null) ??
+      getActiveViewerIframe();
+    const docWin = doc.defaultView ?? null;
+    const docEl = doc.documentElement as HTMLElement | null;
+    const iframeScrollable = isIframeDocVerticallyScrollable(
+      iframe,
+      docWin,
+      doc,
+      docEl,
+    );
+    const docScrollX = docWin?.scrollX ?? docEl?.scrollLeft ?? 0;
+    const docScrollY = docWin?.scrollY ?? docEl?.scrollTop ?? 0;
+
+    if (docEl) {
+      lockEl(docEl, iframeScrollable);
+    }
+    if (doc.body) {
+      lockEl(doc.body, false);
+    }
+    lockEl(imgTarget, false);
+
+    return {
+      targets,
+      docWin,
+      docScrollX,
+      docScrollY,
+    };
+  };
+
   const getActiveScrollInfo = () => {
     const epubContainer = viewerRef.current?.querySelector(
       ".epub-container",
@@ -2434,6 +2649,7 @@ export default function Reader({
   const handleBoundaryTouchStart = (e: TouchEvent) => {
     const s = chapterOverscrollRef.current;
     if (
+      heldImageRef.current?.ready ||
       e.touches.length !== 1 ||
       showSearchRef.current ||
       showSidebarRef.current ||
@@ -2459,6 +2675,11 @@ export default function Reader({
 
   const handleBoundaryTouchMove = (e: TouchEvent, doc?: Document | null) => {
     const s = chapterOverscrollRef.current;
+    if (heldImageRef.current?.ready) {
+      s.touchActive = false;
+      resetChapterOverscroll();
+      return;
+    }
     if (!s.touchActive || e.touches.length !== 1) return;
     if (Date.now() < s.cooldownUntil) return;
 
@@ -2813,6 +3034,15 @@ export default function Reader({
     clearSelectionEmptyTimer();
     clearPointerSelectionDismissTimer();
     clearPendingBarToggleTimer();
+    stopImageScrollMomentum();
+    imageJsScrollRef.current = {
+      active: false,
+      touchId: null,
+      lastScreenY: 0,
+      samples: [],
+      momentumRafId: null,
+      boundaryStarted: false,
+    };
     clearHeldImage();
     resetChapterOverscrollRef.current();
 
@@ -2838,15 +3068,32 @@ export default function Reader({
     };
 
     const handleViewerScroll = () => {
+      const held = heldImageRef.current;
+      if (held?.ready) {
+        if (held.scrollLock) {
+          for (const entry of held.scrollLock.targets) {
+            if (Math.abs(entry.el.scrollTop - entry.scrollTop) > 1) {
+              entry.el.scrollTop = entry.scrollTop;
+            }
+            if (Math.abs(entry.el.scrollLeft - entry.scrollLeft) > 1) {
+              entry.el.scrollLeft = entry.scrollLeft;
+            }
+          }
+        }
+        return;
+      }
+      if (held || imageJsScrollRef.current.active) {
+        return;
+      }
       if (highlightGestureRef.current.activeTouch) {
         highlightGestureRef.current.movedOrScrolled = true;
-        clearHeldImage();
       }
       if (viewerGestureRef.current.activeTouch) {
         viewerGestureRef.current.touchMoved = true;
       }
     };
     const handleViewerWheel = (e: WheelEvent) => {
+      stopImageScrollMomentum();
       scrollAnimTargetRef.current = null;
       if (hasCompletedInitialDisplayRef.current) {
         hasUserInputRef.current = true;
@@ -2854,6 +3101,7 @@ export default function Reader({
       handleBoundaryWheelRef.current(e);
     };
     const handleViewerMouseDown = (e: MouseEvent) => {
+      stopImageScrollMomentum();
       scrollAnimTargetRef.current = null;
       clearPendingBarToggleTimer();
       const v = viewerGestureRef.current;
@@ -2896,7 +3144,14 @@ export default function Reader({
       }
     };
     const handleViewerTouchStart = (e: TouchEvent) => {
+      stopImageScrollMomentum();
       scrollAnimTargetRef.current = null;
+      if (heldImageRef.current?.ready && e.touches.length > 1) {
+        if (e.cancelable) {
+          e.preventDefault();
+        }
+        return;
+      }
       const v = viewerGestureRef.current;
       const t = e.touches?.[0];
       if (e.touches.length > 1) {
@@ -2911,6 +3166,12 @@ export default function Reader({
       handleBoundaryTouchStartRef.current(e);
     };
     const handleViewerTouchMove = (e: TouchEvent) => {
+      if (heldImageRef.current?.ready) {
+        if (e.cancelable) {
+          e.preventDefault();
+        }
+        return;
+      }
       const v = viewerGestureRef.current;
       const t = e.touches?.[0] || e.changedTouches?.[0];
       if (
@@ -2927,8 +3188,10 @@ export default function Reader({
     };
     const handleViewerTouchEnd = (e: TouchEvent) => {
       const v = viewerGestureRef.current;
+      const isHeldImageReady = Boolean(heldImageRef.current?.ready);
       const t = e.changedTouches?.[0];
       if (
+        !isHeldImageReady &&
         v.activeTouch &&
         t &&
         Math.hypot(t.screenX - v.startX, t.screenY - v.startY) > 10
@@ -2938,7 +3201,7 @@ export default function Reader({
       if (e.touches.length === 0) {
         v.activeTouch = false;
         v.lastTouchEndAt = Date.now();
-        handleBoundaryTouchEndRef.current(false);
+        handleBoundaryTouchEndRef.current(isHeldImageReady);
       }
     };
     const handleViewerTouchCancel = () => {
@@ -2990,15 +3253,15 @@ export default function Reader({
     viewerEl.addEventListener("mousemove", handleViewerMouseMove, true);
     viewerEl.addEventListener("touchstart", handleViewerTouchStart, {
       capture: true,
-      passive: true,
+      passive: false,
     });
     viewerEl.addEventListener("touchmove", handleViewerTouchMove, {
       capture: true,
-      passive: true,
+      passive: false,
     });
     viewerEl.addEventListener("touchend", handleViewerTouchEnd, {
       capture: true,
-      passive: true,
+      passive: false,
     });
     viewerEl.addEventListener("touchcancel", handleViewerTouchCancel, {
       capture: true,
@@ -3006,6 +3269,14 @@ export default function Reader({
     });
     viewerEl.addEventListener("click", handleViewerClick);
     viewerEl.addEventListener("dblclick", handleViewerDblClick);
+
+    const handleHeldImageVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        stopImageScrollMomentum();
+        clearHeldImage();
+      }
+    };
+    document.addEventListener("visibilitychange", handleHeldImageVisibility);
 
     const finishMouseUpGesture = (
       targetDoc: Document | null = lastTapDocRef.current,
@@ -3261,9 +3532,23 @@ export default function Reader({
       };
 
       const handleTouchStart = (e: TouchEvent) => {
+        stopImageScrollMomentum();
         scrollAnimTargetRef.current = null;
         clearPendingBarToggleTimer();
+
+        if (heldImageRef.current?.ready && e.touches.length > 1) {
+          if (e.cancelable) {
+            e.preventDefault();
+          }
+          return;
+        }
+
         clearHeldImage();
+        imageJsScrollRef.current.active = false;
+        imageJsScrollRef.current.touchId = null;
+        imageJsScrollRef.current.boundaryStarted = false;
+        imageJsScrollRef.current.samples = [];
+
         recordTapCoords(e);
         lastTapDocRef.current = doc;
         activeContentsRef.current = contents;
@@ -3298,6 +3583,15 @@ export default function Reader({
           !noteModalRef.current &&
           !showKeybindsRef.current
         ) {
+          const touchId = t.identifier;
+          let bodyEl: HTMLElement | null = null;
+          let prevBodyContentEditable: string | null = null;
+          if (doc.body && doc.body.hasAttribute("contenteditable")) {
+            bodyEl = doc.body;
+            prevBodyContentEditable = doc.body.getAttribute("contenteditable");
+            doc.body.setAttribute("contenteditable", "false");
+          }
+
           const prevTransition = imgTarget.style.transition;
           const prevTransform = imgTarget.style.transform;
           const prevOpacity = imgTarget.style.opacity;
@@ -3307,11 +3601,13 @@ export default function Reader({
               !held ||
               held.el !== imgTarget ||
               !highlightGestureRef.current.activeTouch ||
-              highlightGestureRef.current.movedOrScrolled
+              highlightGestureRef.current.movedOrScrolled ||
+              imageJsScrollRef.current.active
             ) {
               return;
             }
             held.ready = true;
+            held.scrollLock = lockScrollForHeldImage(doc, imgTarget);
             imgTarget.style.transition =
               "transform 140ms ease, opacity 140ms ease";
             imgTarget.style.transform = "scale(0.97)";
@@ -3326,42 +3622,133 @@ export default function Reader({
 
           heldImageRef.current = {
             el: imgTarget,
+            touchId,
             prevTransition,
             prevTransform,
             prevOpacity,
+            bodyEl,
+            prevBodyContentEditable,
             ready: false,
             timer,
+            scrollLock: null,
           };
         }
       };
 
       const handleTouchMove = (e: TouchEvent) => {
+        const held = heldImageRef.current;
+        if (held?.ready) {
+          if (e.cancelable) {
+            e.preventDefault();
+          }
+          return;
+        }
+
+        const jsScroll = imageJsScrollRef.current;
+        if (jsScroll.active && jsScroll.touchId !== null) {
+          const touch = Array.from(e.touches).find(
+            (item) => item.identifier === jsScroll.touchId,
+          );
+          if (!touch) return;
+          if (e.cancelable) {
+            e.preventDefault();
+          }
+          const currY = touch.screenY;
+          const dy = jsScroll.lastScreenY - currY;
+          jsScroll.lastScreenY = currY;
+          const now = Date.now();
+          jsScroll.samples.push({ y: currY, t: now });
+          if (jsScroll.samples.length > 8) {
+            jsScroll.samples.shift();
+          }
+
+          if (Math.abs(dy) >= 0.5) {
+            const res = applyVerticalScrollDelta(doc, dy);
+            if (
+              Math.abs(res.remaining) > 0.5 &&
+              (res.isAtTop || res.isAtBottom)
+            ) {
+              if (!jsScroll.boundaryStarted) {
+                jsScroll.boundaryStarted = true;
+                chapterOverscrollRef.current.touchActive = true;
+                chapterOverscrollRef.current.touchReadyToTrigger = false;
+                chapterOverscrollRef.current.touchLastY = currY + dy;
+                chapterOverscrollRef.current.touchPrevAtTop = res.isAtTop;
+                chapterOverscrollRef.current.touchPrevAtBottom = res.isAtBottom;
+              }
+              handleBoundaryTouchMoveRef.current(e, doc);
+            } else if (jsScroll.boundaryStarted) {
+              jsScroll.boundaryStarted = false;
+              chapterOverscrollRef.current.touchActive = false;
+              resetChapterOverscrollRef.current();
+            }
+          }
+          return;
+        }
+
         const g = highlightGestureRef.current;
         if (g.activeTouch) {
           if (e.touches.length > 1) {
             g.movedOrScrolled = true;
             clearHeldImage();
           } else {
-            const t = e.touches[0] || e.changedTouches[0];
-            if (
-              t &&
-              Number.isFinite(t.screenX) &&
-              Number.isFinite(t.screenY) &&
-              Math.hypot(t.screenX - g.startX, t.screenY - g.startY) > 10
-            ) {
+            const t =
+              (held
+                ? Array.from(e.touches).find(
+                  (item) => item.identifier === held.touchId,
+                )
+                : null) ||
+              e.touches[0] ||
+              e.changedTouches?.[0];
+            const moveSlop = held ? 16 : 10;
+            const dist =
+              t && Number.isFinite(t.screenX) && Number.isFinite(t.screenY)
+                ? Math.hypot(t.screenX - g.startX, t.screenY - g.startY)
+                : 0;
+            if (dist > moveSlop) {
               g.movedOrScrolled = true;
-              clearHeldImage();
               if (hasCompletedInitialDisplayRef.current) {
                 hasUserInputRef.current = true;
               }
-            } else {
+              if (held && t) {
+                const absDx = Math.abs(t.screenX - g.startX);
+                const absDy = Math.abs(t.screenY - g.startY);
+                clearHeldImage();
+                if (absDy >= absDx * 0.75) {
+                  jsScroll.active = true;
+                  jsScroll.touchId = t.identifier;
+                  jsScroll.lastScreenY = t.screenY;
+                  jsScroll.samples = [{ y: t.screenY, t: Date.now() }];
+                  jsScroll.boundaryStarted = false;
+                  const initialDy = g.startY - t.screenY;
+                  if (e.cancelable) {
+                    e.preventDefault();
+                  }
+                  const res = applyVerticalScrollDelta(doc, initialDy);
+                  if (
+                    Math.abs(res.remaining) > 0.5 &&
+                    (res.isAtTop || res.isAtBottom)
+                  ) {
+                    jsScroll.boundaryStarted = true;
+                    chapterOverscrollRef.current.touchActive = true;
+                    chapterOverscrollRef.current.touchReadyToTrigger = false;
+                    chapterOverscrollRef.current.touchLastY = t.screenY;
+                    chapterOverscrollRef.current.touchPrevAtTop = res.isAtTop;
+                    chapterOverscrollRef.current.touchPrevAtBottom =
+                      res.isAtBottom;
+                  }
+                  return;
+                }
+              } else {
+                clearHeldImage();
+              }
+            } else if (!held) {
               const scroll = getScrollOffsets(doc);
               if (
                 Math.abs(scroll.top - g.startScrollTop) > 2 ||
                 Math.abs(scroll.left - g.startScrollLeft) > 2
               ) {
                 g.movedOrScrolled = true;
-                clearHeldImage();
                 if (hasCompletedInitialDisplayRef.current) {
                   hasUserInputRef.current = true;
                 }
@@ -3374,26 +3761,108 @@ export default function Reader({
 
       const handleTouchEnd = (e: TouchEvent) => {
         const g = highlightGestureRef.current;
-        const t = e.changedTouches?.[0];
-        if (
-          g.activeTouch &&
-          t &&
-          Number.isFinite(t.screenX) &&
-          Number.isFinite(t.screenY) &&
-          Math.hypot(t.screenX - g.startX, t.screenY - g.startY) > 10
-        ) {
-          g.movedOrScrolled = true;
-        }
-        const scroll = getScrollOffsets(doc);
-        if (
-          g.activeTouch &&
-          (Math.abs(scroll.top - g.startScrollTop) > 2 ||
-            Math.abs(scroll.left - g.startScrollLeft) > 2)
-        ) {
-          g.movedOrScrolled = true;
+        const heldAtEnd = heldImageRef.current;
+        const isHeldImageReady = Boolean(heldAtEnd?.ready);
+        const heldTouchEnded =
+          !heldAtEnd ||
+          e.touches.length === 0 ||
+          Array.from(e.changedTouches).some(
+            (item) => item.identifier === heldAtEnd.touchId,
+          );
+
+        if (isHeldImageReady && !heldTouchEnded) {
+          if (e.cancelable) {
+            e.preventDefault();
+          }
+          return;
         }
 
-        if (e.touches.length === 0) {
+        const jsScroll = imageJsScrollRef.current;
+        if (jsScroll.active) {
+          const jsScrollEnded =
+            e.touches.length === 0 ||
+            Array.from(e.changedTouches).some(
+              (item) => item.identifier === jsScroll.touchId,
+            );
+          if (jsScrollEnded) {
+            const now = Date.now();
+            const recent = jsScroll.samples.filter((s) => now - s.t <= 110);
+            if (recent.length >= 2 && !jsScroll.boundaryStarted) {
+              const first = recent[0];
+              const last = recent[recent.length - 1];
+              const dt = last.t - first.t;
+              if (dt >= 12) {
+                let velocity = ((first.y - last.y) / dt) * 16;
+                if (Math.abs(velocity) > 1.5) {
+                  velocity = Math.max(-45, Math.min(45, velocity));
+                  const step = () => {
+                    if (
+                      isDestroyed ||
+                      isClosingRef.current ||
+                      Math.abs(velocity) < 0.4
+                    ) {
+                      jsScroll.momentumRafId = null;
+                      return;
+                    }
+                    const res = applyVerticalScrollDelta(doc, velocity);
+                    if (Math.abs(res.scrolled) < 0.3) {
+                      jsScroll.momentumRafId = null;
+                      return;
+                    }
+                    velocity *= 0.94;
+                    jsScroll.momentumRafId = requestAnimationFrame(step);
+                  };
+                  jsScroll.momentumRafId = requestAnimationFrame(step);
+                }
+              }
+            }
+            const hadBoundary = jsScroll.boundaryStarted;
+            jsScroll.active = false;
+            jsScroll.touchId = null;
+            jsScroll.samples = [];
+            jsScroll.boundaryStarted = false;
+            g.activeTouch = false;
+            g.lastTouchEndAt = now;
+            g.touchStartAt = 0;
+            suppressImageTapUntilRef.current = now + 400;
+            if (e.cancelable) {
+              e.preventDefault();
+            }
+            handleBoundaryTouchEndRef.current(!hadBoundary);
+          }
+          return;
+        }
+
+        if (!isHeldImageReady) {
+          const t =
+            (heldAtEnd
+              ? Array.from(e.changedTouches).find(
+                (item) => item.identifier === heldAtEnd.touchId,
+              )
+              : null) || e.changedTouches?.[0];
+          const moveSlop = heldAtEnd ? 16 : 10;
+          if (
+            g.activeTouch &&
+            t &&
+            Number.isFinite(t.screenX) &&
+            Number.isFinite(t.screenY) &&
+            Math.hypot(t.screenX - g.startX, t.screenY - g.startY) > moveSlop
+          ) {
+            g.movedOrScrolled = true;
+          }
+          if (!heldAtEnd) {
+            const scroll = getScrollOffsets(doc);
+            if (
+              g.activeTouch &&
+              (Math.abs(scroll.top - g.startScrollTop) > 2 ||
+                Math.abs(scroll.left - g.startScrollLeft) > 2)
+            ) {
+              g.movedOrScrolled = true;
+            }
+          }
+        }
+
+        if (e.touches.length === 0 || (isHeldImageReady && heldTouchEnded)) {
           g.activeTouch = false;
           const now = Date.now();
           g.lastTouchEndAt = now;
@@ -3401,14 +3870,18 @@ export default function Reader({
           g.touchStartAt = 0;
 
           const held = heldImageRef.current;
-          const shouldOpenHeldImage =
+          const shouldOpenHeldImage = Boolean(
             held &&
-            !g.movedOrScrolled &&
-            (held.ready || g.lastTouchHoldMs >= IMAGE_HOLD_MS);
+            (held.ready ||
+              (!g.movedOrScrolled && g.lastTouchHoldMs >= IMAGE_HOLD_MS)),
+          );
           const targetImgEl = held?.el ?? null;
           clearHeldImage();
 
           if (shouldOpenHeldImage && targetImgEl) {
+            if (e.cancelable) {
+              e.preventDefault();
+            }
             suppressImageTapUntilRef.current = now + 600;
             clearPendingBarToggleTimer();
             clearSelectionCommitTimer();
@@ -3420,11 +3893,25 @@ export default function Reader({
               scheduleSelectionCommit(doc, contents);
             }
           }
-          handleBoundaryTouchEndRef.current(false);
+          handleBoundaryTouchEndRef.current(isHeldImageReady);
         }
       };
 
-      const handleTouchCancel = () => {
+      const handleTouchCancel = (e: TouchEvent) => {
+        const held = heldImageRef.current;
+        if (held?.ready) {
+          const canceledHeldTouch = Array.from(e.changedTouches).some(
+            (item) => item.identifier === held.touchId,
+          );
+          if (!canceledHeldTouch && e.touches.length > 0) {
+            return;
+          }
+        }
+        const jsScroll = imageJsScrollRef.current;
+        jsScroll.active = false;
+        jsScroll.touchId = null;
+        jsScroll.samples = [];
+        jsScroll.boundaryStarted = false;
         const g = highlightGestureRef.current;
         g.activeTouch = false;
         g.movedOrScrolled = true;
@@ -3438,6 +3925,7 @@ export default function Reader({
       };
 
       const handleMouseDown = (e: MouseEvent) => {
+        stopImageScrollMomentum();
         // Cancel any pending single-click bar toggle before click 2 of a double-click arrives
         clearPendingBarToggleTimer();
         if (e.button === 0 && e.detail >= 2 && getImageTarget(e.target)) {
@@ -3592,13 +4080,39 @@ export default function Reader({
       };
 
       const handleDocScroll = () => {
+        const held = heldImageRef.current;
+        if (held?.ready) {
+          if (held.scrollLock) {
+            for (const entry of held.scrollLock.targets) {
+              if (Math.abs(entry.el.scrollTop - entry.scrollTop) > 1) {
+                entry.el.scrollTop = entry.scrollTop;
+              }
+              if (Math.abs(entry.el.scrollLeft - entry.scrollLeft) > 1) {
+                entry.el.scrollLeft = entry.scrollLeft;
+              }
+            }
+            if (held.scrollLock.docWin) {
+              const { docWin, docScrollX, docScrollY } = held.scrollLock;
+              if (
+                Math.abs((docWin.scrollX ?? 0) - docScrollX) > 1 ||
+                Math.abs((docWin.scrollY ?? 0) - docScrollY) > 1
+              ) {
+                docWin.scrollTo(docScrollX, docScrollY);
+              }
+            }
+          }
+          return;
+        }
+        if (held || imageJsScrollRef.current.active) {
+          return;
+        }
         if (highlightGestureRef.current.activeTouch) {
           highlightGestureRef.current.movedOrScrolled = true;
-          clearHeldImage();
         }
       };
 
       const handleDocWheel = (e: WheelEvent) => {
+        stopImageScrollMomentum();
         scrollAnimTargetRef.current = null;
         if (hasCompletedInitialDisplayRef.current) {
           hasUserInputRef.current = true;
@@ -3608,15 +4122,15 @@ export default function Reader({
 
       doc.addEventListener("touchstart", handleTouchStart, {
         capture: true,
-        passive: true,
+        passive: false,
       });
       doc.addEventListener("touchmove", handleTouchMove, {
         capture: true,
-        passive: true,
+        passive: false,
       });
       doc.addEventListener("touchend", handleTouchEnd, {
         capture: true,
-        passive: true,
+        passive: false,
       });
       doc.addEventListener("touchcancel", handleTouchCancel, {
         capture: true,
@@ -3650,10 +4164,19 @@ export default function Reader({
         margin: "0 auto !important",
         padding: "0 10px !important",
       },
-      "img, svg, image": {
+      "img, picture, image": {
         "-webkit-touch-callout": "none",
         "-webkit-user-select": "none",
         "user-select": "none",
+        "-webkit-user-drag": "none",
+        "touch-action": "none",
+      },
+      "svg:has(image)": {
+        "-webkit-touch-callout": "none",
+        "-webkit-user-select": "none",
+        "user-select": "none",
+        "-webkit-user-drag": "none",
+        "touch-action": "none",
       },
       "::selection": {
         background: "rgba(59, 130, 246, 0.3)",
@@ -4027,11 +4550,16 @@ export default function Reader({
       clearSelectionEmptyTimer();
       clearPointerSelectionDismissTimer();
       clearPendingBarToggleTimer();
+      stopImageScrollMomentum();
       clearHeldImage();
       resetChapterOverscrollRef.current();
       viewerResizeObserver?.disconnect();
       newRendition.off("rendered", handleRenderedMedia);
       newRendition.off("resized", handleResizedMedia);
+      document.removeEventListener(
+        "visibilitychange",
+        handleHeldImageVisibility,
+      );
       window.removeEventListener("mouseup", handleWindowMouseUp, true);
       viewerEl.removeEventListener("scroll", handleViewerScroll, true);
       viewerEl.removeEventListener("wheel", handleViewerWheel, true);
@@ -4462,6 +4990,12 @@ export default function Reader({
     };
 
     const handleTouchEnd = (e: any) => {
+      if (
+        heldImageRef.current?.ready ||
+        Date.now() < suppressImageTapUntilRef.current
+      ) {
+        return;
+      }
       touchEndX = e.changedTouches[0].screenX;
 
       const swipeDistance = touchStartX - touchEndX;
@@ -4725,6 +5259,7 @@ export default function Reader({
     if (!rendition) return;
     skipNextReadingTrackRef.current = true;
     scrollAnimTargetRef.current = null;
+    stopImageScrollMomentum();
     await rendition.display(cfi);
     await rendition.display(cfi);
   };
@@ -4760,6 +5295,8 @@ export default function Reader({
     clearPointerSelectionDismissTimer();
     dismissedSelectionOnPointerRef.current = false;
     clearPendingBarToggleTimer();
+    stopImageScrollMomentum();
+    clearHeldImage();
     resetChapterOverscroll();
     if (restoreTimerRef.current) {
       clearTimeout(restoreTimerRef.current);
@@ -4892,6 +5429,8 @@ export default function Reader({
     if (isClosingRef.current) return;
     isClosingRef.current = true;
     clearPendingBarToggleTimer();
+    stopImageScrollMomentum();
+    clearHeldImage();
     closeReadAloud();
     try {
       await flushClosingPercentage();
@@ -4924,16 +5463,49 @@ export default function Reader({
   }, [book, rendition, bookData.id]);
 
   const handleDictionaryLookup = () => {
-    if (!selectionText) return;
+    const query = selectionText.replace(/\s+/g, " ").trim();
+    if (!query) return;
 
-    const word = selectionText
-      .split(/\s+/)[0]
-      .replace(/[.,\/#!$%\^&\*;:{}=\-_`~()]/g, "");
-
-    const searchUrl = `https://www.google.com/search?q=${encodeURIComponent("define " + word)}`;
+    const searchUrl = `https://www.google.com/search?q=${encodeURIComponent("define " + query)}`;
     lookupCfiRef.current = getCurrentCfi();
     window.open(searchUrl, "_blank", "noopener,noreferrer");
     closeContextUI();
+  };
+
+  const copyTextToClipboard = async (text: string): Promise<boolean> => {
+    if (!text) return false;
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {
+        // Fallback to execCommand below
+      }
+    }
+    try {
+      const textarea = document.createElement("textarea");
+      textarea.value = text;
+      textarea.setAttribute("readonly", "");
+      textarea.style.position = "fixed";
+      textarea.style.top = "-9999px";
+      textarea.style.left = "-9999px";
+      textarea.style.opacity = "0";
+      textarea.style.fontSize = "16px";
+      document.body.appendChild(textarea);
+      textarea.focus({ preventScroll: true });
+      textarea.select();
+      textarea.setSelectionRange(0, text.length);
+      const ok = document.execCommand("copy");
+      document.body.removeChild(textarea);
+      return ok;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleCopySelection = async (): Promise<boolean> => {
+    if (!selectionText) return false;
+    return copyTextToClipboard(selectionText);
   };
 
   useEffect(() => {
@@ -5049,6 +5621,7 @@ export default function Reader({
     overlayInputFocusedRef.current = false;
     hasUserInputRef.current = true;
     scrollAnimTargetRef.current = null;
+    stopImageScrollMomentum();
     skipNextReadingTrackRef.current = true;
     resumeActiveReadingTimer();
     await rendition.display(href);
@@ -5275,6 +5848,7 @@ export default function Reader({
                 setContextCardAnchor(null);
               }}
               onDefine={handleDictionaryLookup}
+              onCopySelection={handleCopySelection}
               onSearchSelection={handleSearchSelection}
               onHighlightSelection={handleFinalizePendingHighlight}
               onCloseSelection={closeContextUI}
