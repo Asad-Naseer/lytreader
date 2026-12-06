@@ -51,6 +51,10 @@ const READER_THEME_SELECTOR = "html:not(#__lyt_0):not(#__lyt_1)";
 const READER_COLOR_ATTR = "data-lyt-color";
 const READER_ALIGN_STYLE_ID = "lyt-reader-align-style";
 const READER_ALIGN_ATTR = "data-lyt-align";
+const READER_MEDIA_STYLE_ID = "lyt-reader-media-style";
+const VIEWPORT_VH_REGEX =
+  /(\d+(?:\.\d+)?|\.\d+)\s*(?:d|s|l)?vh(?![a-zA-Z0-9_-])/gi;
+const MEDIA_TAG_SELECTOR_REGEX = /^\s*(img|svg)(\s*,\s*(img|svg))*\s*$/i;
 
 type RgbaColor = { r: number; g: number; b: number; a: number };
 type PseudoKind = "first-letter" | "first-line" | "before" | "after";
@@ -875,6 +879,194 @@ ${READER_THEME_SELECTOR} [${READER_ALIGN_ATTR}="-webkit-right"] {
 }
 `.trim();
   (doc.head || doc.documentElement).appendChild(styleEl);
+};
+
+const replaceViewportVhUnits = (value: string): string | null => {
+  if (!value || value.includes("--lyt-vh")) return null;
+  VIEWPORT_VH_REGEX.lastIndex = 0;
+  if (!VIEWPORT_VH_REGEX.test(value)) return null;
+  VIEWPORT_VH_REGEX.lastIndex = 0;
+  return value.replace(
+    VIEWPORT_VH_REGEX,
+    "calc($1 * var(--lyt-vh, 8px))",
+  );
+};
+
+const stripEpubjsMediaConstraints = (
+  doc: Document | null | undefined,
+): boolean => {
+  if (!doc) return false;
+  let changed = false;
+
+  const processRules = (
+    rules: CSSRuleList | undefined,
+    isEpubjsSheet: boolean,
+  ) => {
+    if (!rules) return;
+    for (let i = 0; i < rules.length; i++) {
+      const rule = rules[i];
+      if ("selectorText" in rule && "style" in rule) {
+        const styleRule = rule as CSSStyleRule;
+        if (!MEDIA_TAG_SELECTOR_REGEX.test(styleRule.selectorText)) continue;
+        const objFit = styleRule.style.getPropertyValue("object-fit");
+        const boxSizing = styleRule.style.getPropertyValue("box-sizing");
+        const maxHeightVal = styleRule.style.getPropertyValue("max-height");
+        const maxHeightPriority =
+          styleRule.style.getPropertyPriority("max-height");
+        if (
+          maxHeightPriority === "important" &&
+          /px\s*$/i.test(maxHeightVal) &&
+          (isEpubjsSheet ||
+            (objFit === "contain" && boxSizing === "border-box"))
+        ) {
+          styleRule.style.removeProperty("max-height");
+          if (
+            styleRule.style.getPropertyValue("max-width") &&
+            styleRule.style.getPropertyPriority("max-width") === "important"
+          ) {
+            styleRule.style.setProperty("max-width", "100%", "important");
+          }
+          changed = true;
+        }
+      } else if ("cssRules" in rule) {
+        try {
+          processRules((rule as CSSGroupingRule).cssRules, isEpubjsSheet);
+        } catch {
+          // Ignore inaccessible grouping rules
+        }
+      }
+    }
+  };
+
+  for (let i = 0; i < doc.styleSheets.length; i++) {
+    const sheet = doc.styleSheets[i];
+    const ownerEl = sheet.ownerNode as Element | null;
+    if (!ownerEl || ownerEl.nodeName?.toLowerCase() !== "style") {
+      continue;
+    }
+    if (
+      ownerEl.id?.startsWith("lyt-reader-") ||
+      ownerEl.id === "epubjs-inserted-css-default"
+    ) {
+      continue;
+    }
+    const isEpubjsSheet = Boolean(
+      ownerEl.id?.startsWith("epubjs-inserted-css"),
+    );
+    if (ownerEl.id && !isEpubjsSheet) {
+      continue;
+    }
+    try {
+      processRules(sheet.cssRules, isEpubjsSheet);
+    } catch {
+      // Ignore inaccessible stylesheet
+    }
+  }
+
+  return changed;
+};
+
+const rewriteStyleDeclarationVh = (style: CSSStyleDeclaration) => {
+  const updates: Array<{ prop: string; val: string; priority: string }> = [];
+  for (let i = 0; i < style.length; i++) {
+    const prop = style[i];
+    const val = style.getPropertyValue(prop);
+    const replaced = replaceViewportVhUnits(val);
+    if (replaced !== null) {
+      updates.push({
+        prop,
+        val: replaced,
+        priority: style.getPropertyPriority(prop),
+      });
+    }
+  }
+  for (const { prop, val, priority } of updates) {
+    style.setProperty(prop, val, priority);
+  }
+};
+
+const rewriteViewportVhInDocument = (doc: Document) => {
+  const rewriteRuleList = (rules: CSSRuleList | undefined) => {
+    if (!rules) return;
+    for (let i = 0; i < rules.length; i++) {
+      const rule = rules[i];
+      if ("style" in rule) {
+        rewriteStyleDeclarationVh((rule as CSSStyleRule).style);
+      }
+      if ("cssRules" in rule) {
+        try {
+          rewriteRuleList((rule as CSSGroupingRule).cssRules);
+        } catch {
+          // Ignore inaccessible grouping rules
+        }
+      }
+    }
+  };
+
+  for (let i = 0; i < doc.styleSheets.length; i++) {
+    const sheet = doc.styleSheets[i];
+    const ownerEl = sheet.ownerNode as Element | null;
+    if (ownerEl?.id?.startsWith("lyt-reader-")) {
+      continue;
+    }
+    try {
+      rewriteRuleList(sheet.cssRules);
+    } catch {
+      // Ignore cross-origin stylesheets
+    }
+  }
+
+  const rootStyle = (doc.documentElement as HTMLElement | null)?.style;
+  if (rootStyle) {
+    rewriteStyleDeclarationVh(rootStyle);
+  }
+  const bodyStyle = (doc.body as HTMLElement | null)?.style;
+  if (bodyStyle) {
+    rewriteStyleDeclarationVh(bodyStyle);
+  }
+  doc.body?.querySelectorAll('[style*="vh" i]').forEach((el) => {
+    const inlineStyle = (el as HTMLElement | SVGElement).style;
+    if (inlineStyle) {
+      rewriteStyleDeclarationVh(inlineStyle);
+    }
+  });
+};
+
+const applyMediaFixToDocument = (
+  doc: Document | null | undefined,
+  viewportHeight: number,
+) => {
+  if (!doc?.documentElement) return;
+
+  if (Number.isFinite(viewportHeight) && viewportHeight > 0) {
+    doc.documentElement.style.setProperty(
+      "--lyt-vh",
+      `${(viewportHeight / 100).toFixed(4)}px`,
+    );
+  }
+
+  let styleEl = doc.getElementById(
+    READER_MEDIA_STYLE_ID,
+  ) as HTMLStyleElement | null;
+  if (!styleEl) {
+    styleEl = doc.createElement("style");
+    styleEl.id = READER_MEDIA_STYLE_ID;
+    styleEl.textContent = `
+${READER_THEME_SELECTOR},
+${READER_THEME_SELECTOR} body {
+  height: auto !important;
+}
+${READER_THEME_SELECTOR} img,
+${READER_THEME_SELECTOR} picture,
+${READER_THEME_SELECTOR} svg:not(svg svg) {
+  max-width: 100% !important;
+}
+`.trim();
+    (doc.head || doc.documentElement).appendChild(styleEl);
+  }
+
+  stripEpubjsMediaConstraints(doc);
+  rewriteViewportVhInDocument(doc);
 };
 
 export default function Reader({
@@ -2640,6 +2832,11 @@ export default function Reader({
 
     const viewerEl = viewerRef.current;
 
+    const getViewerViewportHeight = () => {
+      const h = viewerEl.clientHeight;
+      return h > 0 ? h : window.innerHeight || 800;
+    };
+
     const handleViewerScroll = () => {
       if (highlightGestureRef.current.activeTouch) {
         highlightGestureRef.current.movedOrScrolled = true;
@@ -2867,6 +3064,66 @@ export default function Reader({
     } as any);
     activeRenditionRef.current = newRendition;
 
+    const syncMediaLayoutAcrossViews = () => {
+      if (isDestroyed) return;
+      const vh = getViewerViewportHeight();
+      try {
+        const rawContents = (newRendition as any).getContents?.();
+        const allContents: any[] = Array.isArray(rawContents)
+          ? rawContents
+          : rawContents
+            ? [rawContents]
+            : [];
+        allContents.forEach((contents: any) => {
+          const doc = contents?.document;
+          if (!doc) return;
+          applyMediaFixToDocument(doc, vh);
+          const currHeight = doc.documentElement?.scrollHeight ?? 0;
+          const frameEl = doc.defaultView?.frameElement as HTMLElement | null;
+          const frameHeight = frameEl?.clientHeight ?? 0;
+          if (currHeight > 0 && Math.abs(currHeight - frameHeight) > 2) {
+            try {
+              contents?.expand?.();
+            } catch {
+              // Ignore if view was destroyed
+            }
+          }
+        });
+      } catch {
+        // Ignore if rendition is tearing down
+      }
+    };
+
+    const handleRenderedMedia = (_section?: unknown, viewOrContents?: any) => {
+      const doc =
+        viewOrContents?.document ?? viewOrContents?.contents?.document;
+      if (doc) {
+        applyMediaFixToDocument(doc, getViewerViewportHeight());
+      }
+      syncMediaLayoutAcrossViews();
+      requestAnimationFrame(() => {
+        syncMediaLayoutAcrossViews();
+      });
+    };
+
+    const handleResizedMedia = () => {
+      syncMediaLayoutAcrossViews();
+      requestAnimationFrame(() => {
+        syncMediaLayoutAcrossViews();
+      });
+    };
+
+    newRendition.on("rendered", handleRenderedMedia);
+    newRendition.on("resized", handleResizedMedia);
+
+    let viewerResizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      viewerResizeObserver = new ResizeObserver(() => {
+        syncMediaLayoutAcrossViews();
+      });
+      viewerResizeObserver.observe(viewerEl);
+    }
+
     newBook.loaded.metadata
       .then((meta: any) => {
         if (!isDestroyed && meta?.title) {
@@ -2882,6 +3139,90 @@ export default function Reader({
       lastTapDocRef.current = doc;
       applyThemeToDocument(doc, themeRef.current);
       applyDefaultAlignmentToDocument(doc);
+
+      let lastExpandedHeight = 0;
+      let expandRafId: number | null = null;
+      const scheduleMediaExpand = () => {
+        if (isDestroyed || !doc.body) return;
+        const win = doc.defaultView || window;
+        if (expandRafId !== null) {
+          win.cancelAnimationFrame(expandRafId);
+        }
+        expandRafId = win.requestAnimationFrame(() => {
+          expandRafId = null;
+          if (isDestroyed || !doc.body) return;
+          applyMediaFixToDocument(doc, getViewerViewportHeight());
+          const currHeight = doc.documentElement?.scrollHeight ?? 0;
+          const frameEl = doc.defaultView?.frameElement as HTMLElement | null;
+          const frameHeight = frameEl?.clientHeight ?? 0;
+          if (
+            currHeight > 0 &&
+            (currHeight !== lastExpandedHeight ||
+              Math.abs(currHeight - frameHeight) > 2)
+          ) {
+            lastExpandedHeight = currHeight;
+            try {
+              contents?.expand?.();
+            } catch {
+              // Ignore if view was destroyed
+            }
+          }
+        });
+      };
+
+      applyMediaFixToDocument(doc, getViewerViewportHeight());
+      scheduleMediaExpand();
+
+      if (
+        typeof contents?.addStylesheetRules === "function" &&
+        !contents.__lytPatchedAddStylesheetRules
+      ) {
+        const origAddStylesheetRules =
+          contents.addStylesheetRules.bind(contents);
+        contents.__lytPatchedAddStylesheetRules = true;
+        contents.addStylesheetRules = (...args: any[]) => {
+          const result = origAddStylesheetRules(...args);
+          if (stripEpubjsMediaConstraints(doc)) {
+            scheduleMediaExpand();
+          }
+          return result;
+        };
+      }
+
+      const handleMediaResourceLoad = (e: Event) => {
+        const targetName = (e.target as Element | null)?.nodeName?.toLowerCase();
+        if (
+          targetName === "img" ||
+          targetName === "image" ||
+          targetName === "link" ||
+          targetName === "svg"
+        ) {
+          applyMediaFixToDocument(doc, getViewerViewportHeight());
+          scheduleMediaExpand();
+        }
+      };
+      doc.addEventListener("load", handleMediaResourceLoad, true);
+
+      let headObserver: MutationObserver | null = null;
+      if (doc.head && typeof MutationObserver !== "undefined") {
+        headObserver = new MutationObserver(() => {
+          applyMediaFixToDocument(doc, getViewerViewportHeight());
+          scheduleMediaExpand();
+        });
+        headObserver.observe(doc.head, { childList: true });
+      }
+
+      if (typeof contents?.on === "function") {
+        contents.on("unload", () => {
+          if (expandRafId !== null) {
+            (doc.defaultView || window).cancelAnimationFrame(expandRafId);
+            expandRafId = null;
+          }
+          doc.removeEventListener("load", handleMediaResourceLoad, true);
+          headObserver?.disconnect();
+          headObserver = null;
+        });
+      }
 
       if (body) {
         body.setAttribute("tabindex", "-1");
@@ -3688,6 +4029,9 @@ export default function Reader({
       clearPendingBarToggleTimer();
       clearHeldImage();
       resetChapterOverscrollRef.current();
+      viewerResizeObserver?.disconnect();
+      newRendition.off("rendered", handleRenderedMedia);
+      newRendition.off("resized", handleResizedMedia);
       window.removeEventListener("mouseup", handleWindowMouseUp, true);
       viewerEl.removeEventListener("scroll", handleViewerScroll, true);
       viewerEl.removeEventListener("wheel", handleViewerWheel, true);
