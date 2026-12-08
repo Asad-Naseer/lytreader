@@ -44,6 +44,42 @@ const SHELF_THEME_KEY = "shelf-theme";
 const COVER_CHECKED_KEY = "lytreader-cover-checked-v2";
 const PAGE_SESSION_ID = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
+const getCleanLibraryUrl = (): string =>
+  `${window.location.pathname}${window.location.search}`;
+
+const isReaderHash = (hash: string): boolean =>
+  hash === "#reader" || hash.startsWith("#reader-");
+
+const canNavigateBackFromReader = (pendingToken: number | null): boolean => {
+  if (pendingToken === null) return false;
+  const hState = window.history.state;
+  if (
+    hState?.lytreaderView !== "reader" ||
+    hState?.token !== pendingToken ||
+    hState?.sessionId !== PAGE_SESSION_ID
+  ) {
+    return false;
+  }
+
+  const nav = (window as any).navigation;
+  if (nav && typeof nav.entries === "function") {
+    const curEntry = nav.currentEntry;
+    const entries = nav.entries();
+    if (!curEntry || !Array.isArray(entries)) {
+      return false;
+    }
+    if (!nav.canGoBack || curEntry.index <= 0) {
+      return false;
+    }
+    const prevEntry = entries[curEntry.index - 1];
+    if (!prevEntry || !prevEntry.sameDocument) {
+      return false;
+    }
+  }
+
+  return true;
+};
+
 const recoverMissingBookCovers = async (
   initialBooks: Book[],
   isActive: () => boolean,
@@ -141,17 +177,19 @@ function App() {
     showKeybindsRef.current = showKeybinds;
   }, [showKeybinds]);
 
-  // Clear any stale reader history state left over from a previous page load/reload
+  // Clear any stale reader history state or hash left over from a previous page load/reload
   useEffect(() => {
     if (
       !activeBookRef.current &&
-      window.history.state?.lytreaderView === "reader" &&
-      window.history.state?.sessionId !== PAGE_SESSION_ID
+      ((window.history.state?.lytreaderView === "reader" &&
+        window.history.state?.sessionId !== PAGE_SESSION_ID) ||
+        isReaderHash(window.location.hash))
     ) {
       try {
         window.history.replaceState(
           { lytreaderView: "library", sessionId: PAGE_SESSION_ID },
           "",
+          getCleanLibraryUrl(),
         );
       } catch {
         // Ignore history restrictions if any
@@ -247,12 +285,7 @@ function App() {
         activeBookRef.current = null;
         setActiveBook(null);
         setReaderSyncUpdate(null);
-        if (
-          pendingToken !== null &&
-          window.history.state?.lytreaderView === "reader" &&
-          window.history.state?.token === pendingToken &&
-          window.history.state?.sessionId === PAGE_SESSION_ID
-        ) {
+        if (canNavigateBackFromReader(pendingToken)) {
           isProgrammaticBackRef.current = true;
           if (programmaticBackTimerRef.current) {
             clearTimeout(programmaticBackTimerRef.current);
@@ -269,6 +302,19 @@ function App() {
               clearTimeout(programmaticBackTimerRef.current);
               programmaticBackTimerRef.current = null;
             }
+          }
+        } else if (
+          window.history.state?.lytreaderView === "reader" ||
+          isReaderHash(window.location.hash)
+        ) {
+          try {
+            window.history.replaceState(
+              { lytreaderView: "library", sessionId: PAGE_SESSION_ID },
+              "",
+              getCleanLibraryUrl(),
+            );
+          } catch {
+            // Ignore history restrictions if any
           }
         }
         showToast(
@@ -508,6 +554,9 @@ function App() {
 
     const token = ++historyTokenRef.current;
     activeHistoryTokenRef.current = token;
+    const baseUrl = getCleanLibraryUrl();
+    const targetHash =
+      window.location.hash === "#reader" ? `#reader-${token}` : "#reader";
     try {
       if (window.history.state?.lytreaderView === "reader") {
         window.history.replaceState(
@@ -523,6 +572,7 @@ function App() {
           sessionId: PAGE_SESSION_ID,
         },
         "",
+        `${baseUrl}${targetHash}`,
       );
     } catch {
       // Ignore history restrictions if any
@@ -549,12 +599,7 @@ function App() {
     setReaderSyncUpdate(null);
     setShowKeybinds(false);
 
-    if (
-      pendingToken !== null &&
-      window.history.state?.lytreaderView === "reader" &&
-      window.history.state?.token === pendingToken &&
-      window.history.state?.sessionId === PAGE_SESSION_ID
-    ) {
+    if (canNavigateBackFromReader(pendingToken)) {
       isProgrammaticBackRef.current = true;
       if (programmaticBackTimerRef.current) {
         clearTimeout(programmaticBackTimerRef.current);
@@ -571,6 +616,19 @@ function App() {
           clearTimeout(programmaticBackTimerRef.current);
           programmaticBackTimerRef.current = null;
         }
+      }
+    } else if (
+      window.history.state?.lytreaderView === "reader" ||
+      isReaderHash(window.location.hash)
+    ) {
+      try {
+        window.history.replaceState(
+          { lytreaderView: "library", sessionId: PAGE_SESSION_ID },
+          "",
+          getCleanLibraryUrl(),
+        );
+      } catch {
+        // Ignore history restrictions if any
       }
     }
 
@@ -613,6 +671,7 @@ function App() {
             window.history.replaceState(
               { lytreaderView: "library", sessionId: PAGE_SESSION_ID },
               "",
+              getCleanLibraryUrl(),
             );
           } catch {
             // Ignore history restrictions if any
@@ -636,6 +695,7 @@ function App() {
               window.history.replaceState(
                 { lytreaderView: "library", sessionId: PAGE_SESSION_ID },
                 "",
+                getCleanLibraryUrl(),
               );
             } catch {
               // Ignore history restrictions if any
@@ -653,10 +713,23 @@ function App() {
             setReaderSyncUpdate(null);
             setActiveBook(target);
           } else {
-            try {
-              window.history.back();
-            } catch {
-              // Ignore history error
+            const nav = (window as any).navigation;
+            if (!nav || nav.canGoBack) {
+              try {
+                window.history.back();
+              } catch {
+                // Ignore history error
+              }
+            } else {
+              try {
+                window.history.replaceState(
+                  { lytreaderView: "library", sessionId: PAGE_SESSION_ID },
+                  "",
+                  getCleanLibraryUrl(),
+                );
+              } catch {
+                // Ignore history restrictions if any
+              }
             }
           }
         }
