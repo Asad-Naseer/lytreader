@@ -1,0 +1,1122 @@
+import {
+  applyDefaultAlignmentToDocument,
+  applyMediaFixToDocument,
+  stripEpubjsMediaConstraints,
+} from "./readerDocLayout";
+import { applyThemeToDocument } from "./readerTheme";
+import {
+  applyVerticalScrollDelta,
+  clearHeldImageState,
+  getImageTarget,
+  getScrollOffsets,
+  lockScrollForHeldImage,
+  stopImageScrollMomentum,
+  type HeldImageState,
+  type HighlightGestureState,
+  type ImageJsScrollState,
+  type ScrollAnimTarget,
+  type SurfaceClickParams,
+  type ViewerGestureState,
+} from "./readerDomUtils";
+import type { ContextCardAnchor, DeleteMenuState } from "./readerUtils";
+
+const IMAGE_HOLD_MS = 320;
+
+export interface ReaderGesturesContext {
+  viewerEl: HTMLDivElement;
+  getViewerViewportHeight: () => number;
+  isDestroyed: () => boolean;
+  isClosingRef: { readonly current: boolean };
+  themeRef: { readonly current: "dark" | "light" };
+  activeContentsRef: { current: any };
+  lastTapDocRef: { current: Document | null };
+  lastTapViewportRef: { current: { x: number; y: number } | null };
+  viewerGestureRef: { readonly current: ViewerGestureState };
+  highlightGestureRef: { readonly current: HighlightGestureState };
+  heldImageRef: { current: HeldImageState | null };
+  imageJsScrollRef: { readonly current: ImageJsScrollState };
+  scrollAnimTargetRef: { current: ScrollAnimTarget | null };
+  suppressImageTapUntilRef: { current: number };
+  lastImageDblOpenedAtRef: { current: number };
+  hasCompletedInitialDisplayRef: { readonly current: boolean };
+  hasUserInputRef: { current: boolean };
+  isMouseDownRef: { current: boolean };
+  isTouchSelectingRef: { current: boolean };
+  lastSelectionChangeAtRef: { current: number };
+  pendingHighlight: { current: { cfi: string; contents: any } | null };
+  pendingSelectionRef: { current: { cfi: string; contents: any } | null };
+  committedSelectionCfiRef: { current: string | null };
+  dismissedSelectionOnPointerRef: { current: boolean };
+  setSelectionText: (text: string) => void;
+  setDeleteMenu: (menu: DeleteMenuState | null) => void;
+  setContextCardAnchor: (anchor: ContextCardAnchor | null) => void;
+  showSearchRef: { readonly current: boolean };
+  showSidebarRef: { readonly current: boolean };
+  noteModalRef: { readonly current: unknown };
+  showKeybindsRef: { readonly current: boolean };
+  clearPendingBarToggleTimer: () => void;
+  clearSelectionCommitTimer: () => void;
+  clearSelectionEmptyTimer: () => void;
+  clearPointerSelectionDismissTimer: () => void;
+  scheduleSelectionCommit: (
+    doc: Document | null | undefined,
+    contents: any,
+  ) => void;
+  scheduleSelectionEmptyCleanup: (doc: Document | null) => void;
+  schedulePointerSelectionDismissReset: () => void;
+  chapterOverscrollRef: {
+    readonly current: {
+      touchActive: boolean;
+      touchLastY: number;
+      touchPrevAtTop: boolean;
+      touchPrevAtBottom: boolean;
+      touchReadyToTrigger: boolean;
+    };
+  };
+  resetChapterOverscrollRef: { readonly current: () => void };
+  handleBoundaryWheelRef: { readonly current: (e: WheelEvent) => void };
+  handleBoundaryTouchStartRef: { readonly current: (e: TouchEvent) => void };
+  handleBoundaryTouchMoveRef: {
+    readonly current: (e: TouchEvent, doc?: Document | null) => void;
+  };
+  handleBoundaryTouchEndRef: {
+    readonly current: (cancelled?: boolean) => void;
+  };
+  handleSurfaceClickRef: {
+    readonly current: (params: SurfaceClickParams) => void;
+  };
+  openImageElementRef: { readonly current: (el: Element) => boolean };
+}
+
+const finishMouseUpGesture = (
+  ctx: ReaderGesturesContext,
+  targetDoc: Document | null = ctx.lastTapDocRef.current,
+  targetContents: any = ctx.activeContentsRef.current,
+) => {
+  const g = ctx.highlightGestureRef.current;
+  if (g.mouseDownAt > 0) {
+    g.lastMouseHoldMs = Date.now() - g.mouseDownAt;
+    g.mouseDownAt = 0;
+  }
+  if (!ctx.isMouseDownRef.current) return;
+  ctx.isMouseDownRef.current = false;
+  const sel = targetDoc?.defaultView?.getSelection();
+  const selText = sel && !sel.isCollapsed ? sel.toString().trim() : "";
+  if (targetDoc && targetContents && sel && !sel.isCollapsed && selText) {
+    ctx.dismissedSelectionOnPointerRef.current = false;
+    ctx.clearPointerSelectionDismissTimer();
+    ctx.scheduleSelectionCommit(targetDoc, targetContents);
+    return;
+  }
+  ctx.scheduleSelectionEmptyCleanup(targetDoc);
+  ctx.schedulePointerSelectionDismissReset();
+};
+
+export const attachViewerInputListeners = (
+  ctx: ReaderGesturesContext,
+): (() => void) => {
+  const { viewerEl } = ctx;
+
+  const handleViewerScroll = () => {
+    const held = ctx.heldImageRef.current;
+    if (held?.ready) {
+      if (held.scrollLock) {
+        for (const entry of held.scrollLock.targets) {
+          if (Math.abs(entry.el.scrollTop - entry.scrollTop) > 1) {
+            entry.el.scrollTop = entry.scrollTop;
+          }
+          if (Math.abs(entry.el.scrollLeft - entry.scrollLeft) > 1) {
+            entry.el.scrollLeft = entry.scrollLeft;
+          }
+        }
+      }
+      return;
+    }
+    if (held || ctx.imageJsScrollRef.current.active) {
+      return;
+    }
+    if (ctx.highlightGestureRef.current.activeTouch) {
+      ctx.highlightGestureRef.current.movedOrScrolled = true;
+    }
+    if (ctx.viewerGestureRef.current.activeTouch) {
+      ctx.viewerGestureRef.current.touchMoved = true;
+    }
+  };
+
+  const handleViewerWheel = (e: WheelEvent) => {
+    stopImageScrollMomentum(ctx.imageJsScrollRef.current);
+    ctx.scrollAnimTargetRef.current = null;
+    if (ctx.hasCompletedInitialDisplayRef.current) {
+      ctx.hasUserInputRef.current = true;
+    }
+    ctx.handleBoundaryWheelRef.current(e);
+  };
+
+  const handleViewerMouseDown = (e: MouseEvent) => {
+    stopImageScrollMomentum(ctx.imageJsScrollRef.current);
+    ctx.scrollAnimTargetRef.current = null;
+    ctx.clearPendingBarToggleTimer();
+    const v = ctx.viewerGestureRef.current;
+    v.pointerStartX = e.screenX;
+    v.pointerStartY = e.screenY;
+    v.pointerMoved = false;
+    if (
+      !(e.target instanceof Element && e.target.closest("iframe")) &&
+      e.button === 0
+    ) {
+      const g = ctx.highlightGestureRef.current;
+      const isTouchEmulated =
+        g.activeTouch ||
+        v.activeTouch ||
+        Date.now() - Math.max(g.lastTouchEndAt, v.lastTouchEndAt) <= 600;
+      if (!isTouchEmulated) {
+        const activeDoc = ctx.lastTapDocRef.current;
+        const currentSelText =
+          activeDoc?.defaultView?.getSelection()?.toString().trim() || "";
+        if (ctx.pendingHighlight.current || currentSelText) {
+          ctx.clearPointerSelectionDismissTimer();
+          ctx.dismissedSelectionOnPointerRef.current = true;
+          ctx.isMouseDownRef.current = true;
+        }
+      }
+    }
+    if (!ctx.hasCompletedInitialDisplayRef.current) return;
+    const epubContainer = viewerEl.querySelector(".epub-container");
+    if (e.target === epubContainer || e.button === 1) {
+      ctx.hasUserInputRef.current = true;
+    }
+  };
+
+  const handleViewerMouseMove = (e: MouseEvent) => {
+    if (!e.buttons) return;
+    const v = ctx.viewerGestureRef.current;
+    if (
+      Math.hypot(e.screenX - v.pointerStartX, e.screenY - v.pointerStartY) > 6
+    ) {
+      v.pointerMoved = true;
+    }
+  };
+
+  const handleViewerTouchStart = (e: TouchEvent) => {
+    stopImageScrollMomentum(ctx.imageJsScrollRef.current);
+    ctx.scrollAnimTargetRef.current = null;
+    if (ctx.heldImageRef.current?.ready && e.touches.length > 1) {
+      if (e.cancelable) {
+        e.preventDefault();
+      }
+      return;
+    }
+    const v = ctx.viewerGestureRef.current;
+    const t = e.touches?.[0];
+    if (e.touches.length > 1) {
+      v.touchMoved = true;
+      ctx.handleBoundaryTouchStartRef.current(e);
+      return;
+    }
+    v.activeTouch = true;
+    v.startX = t ? t.screenX : 0;
+    v.startY = t ? t.screenY : 0;
+    v.touchMoved = false;
+    ctx.handleBoundaryTouchStartRef.current(e);
+  };
+
+  const handleViewerTouchMove = (e: TouchEvent) => {
+    if (ctx.heldImageRef.current?.ready) {
+      if (e.cancelable) {
+        e.preventDefault();
+      }
+      return;
+    }
+    const v = ctx.viewerGestureRef.current;
+    const t = e.touches?.[0] || e.changedTouches?.[0];
+    if (
+      t &&
+      v.activeTouch &&
+      Math.hypot(t.screenX - v.startX, t.screenY - v.startY) > 6
+    ) {
+      v.touchMoved = true;
+      if (ctx.hasCompletedInitialDisplayRef.current) {
+        ctx.hasUserInputRef.current = true;
+      }
+    }
+    ctx.handleBoundaryTouchMoveRef.current(e, null);
+  };
+
+  const handleViewerTouchEnd = (e: TouchEvent) => {
+    const v = ctx.viewerGestureRef.current;
+    const isHeldImageReady = Boolean(ctx.heldImageRef.current?.ready);
+    const t = e.changedTouches?.[0];
+    if (
+      !isHeldImageReady &&
+      v.activeTouch &&
+      t &&
+      Math.hypot(t.screenX - v.startX, t.screenY - v.startY) > 10
+    ) {
+      v.touchMoved = true;
+    }
+    if (e.touches.length === 0) {
+      v.activeTouch = false;
+      v.lastTouchEndAt = Date.now();
+      ctx.handleBoundaryTouchEndRef.current(isHeldImageReady);
+    }
+  };
+
+  const handleViewerTouchCancel = () => {
+    const v = ctx.viewerGestureRef.current;
+    v.activeTouch = false;
+    v.touchMoved = true;
+    v.lastTouchEndAt = Date.now();
+    ctx.handleBoundaryTouchEndRef.current(true);
+  };
+
+  const handleViewerClick = (e: MouseEvent) => {
+    if (e.target instanceof Element && e.target.closest("iframe")) {
+      return;
+    }
+    if (e.button !== 0) return;
+
+    const v = ctx.viewerGestureRef.current;
+    const touchJustEnded =
+      v.activeTouch || Date.now() - v.lastTouchEndAt < 1000;
+
+    if ((touchJustEnded && v.touchMoved) || (!touchJustEnded && v.pointerMoved)) {
+      return;
+    }
+
+    const viewerRect = viewerEl.getBoundingClientRect();
+    ctx.handleSurfaceClickRef.current({
+      clientX: e.clientX,
+      clientY: e.clientY,
+      viewerRelativeX: e.clientX - viewerRect.left,
+      detail: typeof e.detail === "number" ? e.detail : 1,
+      button: e.button,
+      target: e.target,
+      clickDoc: null,
+      isTouch: touchJustEnded,
+    });
+  };
+
+  const handleViewerDblClick = () => {
+    ctx.clearPendingBarToggleTimer();
+  };
+
+  const handleHeldImageVisibility = () => {
+    if (document.visibilityState === "hidden") {
+      stopImageScrollMomentum(ctx.imageJsScrollRef.current);
+      clearHeldImageState(ctx.heldImageRef);
+    }
+  };
+
+  const handleWindowMouseUp = () => {
+    finishMouseUpGesture(ctx);
+  };
+
+  viewerEl.addEventListener("scroll", handleViewerScroll, {
+    capture: true,
+    passive: true,
+  });
+  viewerEl.addEventListener("wheel", handleViewerWheel, {
+    capture: true,
+    passive: true,
+  });
+  viewerEl.addEventListener("mousedown", handleViewerMouseDown, true);
+  viewerEl.addEventListener("mousemove", handleViewerMouseMove, true);
+  viewerEl.addEventListener("touchstart", handleViewerTouchStart, {
+    capture: true,
+    passive: false,
+  });
+  viewerEl.addEventListener("touchmove", handleViewerTouchMove, {
+    capture: true,
+    passive: false,
+  });
+  viewerEl.addEventListener("touchend", handleViewerTouchEnd, {
+    capture: true,
+    passive: false,
+  });
+  viewerEl.addEventListener("touchcancel", handleViewerTouchCancel, {
+    capture: true,
+    passive: true,
+  });
+  viewerEl.addEventListener("click", handleViewerClick);
+  viewerEl.addEventListener("dblclick", handleViewerDblClick);
+  document.addEventListener("visibilitychange", handleHeldImageVisibility);
+  window.addEventListener("mouseup", handleWindowMouseUp, true);
+
+  return () => {
+    document.removeEventListener(
+      "visibilitychange",
+      handleHeldImageVisibility,
+    );
+    window.removeEventListener("mouseup", handleWindowMouseUp, true);
+    viewerEl.removeEventListener("scroll", handleViewerScroll, true);
+    viewerEl.removeEventListener("wheel", handleViewerWheel, true);
+    viewerEl.removeEventListener("mousedown", handleViewerMouseDown, true);
+    viewerEl.removeEventListener("mousemove", handleViewerMouseMove, true);
+    viewerEl.removeEventListener("touchstart", handleViewerTouchStart, true);
+    viewerEl.removeEventListener("touchmove", handleViewerTouchMove, true);
+    viewerEl.removeEventListener("touchend", handleViewerTouchEnd, true);
+    viewerEl.removeEventListener("touchcancel", handleViewerTouchCancel, true);
+    viewerEl.removeEventListener("click", handleViewerClick);
+    viewerEl.removeEventListener("dblclick", handleViewerDblClick);
+  };
+};
+
+export const registerDocContentHooks = (
+  newRendition: any,
+  ctx: ReaderGesturesContext,
+) => {
+  newRendition.hooks.content.register((contents: any) => {
+    const doc = contents.document as Document;
+    const body = doc.body;
+    ctx.activeContentsRef.current = contents;
+    ctx.lastTapDocRef.current = doc;
+    applyThemeToDocument(doc, ctx.themeRef.current);
+    applyDefaultAlignmentToDocument(doc);
+
+    let lastExpandedHeight = 0;
+    let expandRafId: number | null = null;
+    const scheduleMediaExpand = () => {
+      if (ctx.isDestroyed() || !doc.body) return;
+      const win = doc.defaultView || window;
+      if (expandRafId !== null) {
+        win.cancelAnimationFrame(expandRafId);
+      }
+      expandRafId = win.requestAnimationFrame(() => {
+        expandRafId = null;
+        if (ctx.isDestroyed() || !doc.body) return;
+        applyMediaFixToDocument(doc, ctx.getViewerViewportHeight());
+        const currHeight = doc.documentElement?.scrollHeight ?? 0;
+        const frameEl = doc.defaultView?.frameElement as HTMLElement | null;
+        const frameHeight = frameEl?.clientHeight ?? 0;
+        if (
+          currHeight > 0 &&
+          (currHeight !== lastExpandedHeight ||
+            Math.abs(currHeight - frameHeight) > 2)
+        ) {
+          lastExpandedHeight = currHeight;
+          try {
+            contents?.expand?.();
+          } catch {
+            // Ignore if view was destroyed
+          }
+        }
+      });
+    };
+
+    applyMediaFixToDocument(doc, ctx.getViewerViewportHeight());
+    scheduleMediaExpand();
+
+    if (
+      typeof contents?.addStylesheetRules === "function" &&
+      !contents.__lytPatchedAddStylesheetRules
+    ) {
+      const origAddStylesheetRules = contents.addStylesheetRules.bind(contents);
+      contents.__lytPatchedAddStylesheetRules = true;
+      contents.addStylesheetRules = (...args: any[]) => {
+        const result = origAddStylesheetRules(...args);
+        if (stripEpubjsMediaConstraints(doc)) {
+          scheduleMediaExpand();
+        }
+        return result;
+      };
+    }
+
+    const handleMediaResourceLoad = (e: Event) => {
+      const targetName = (e.target as Element | null)?.nodeName?.toLowerCase();
+      if (
+        targetName === "img" ||
+        targetName === "image" ||
+        targetName === "link" ||
+        targetName === "svg"
+      ) {
+        applyMediaFixToDocument(doc, ctx.getViewerViewportHeight());
+        scheduleMediaExpand();
+      }
+    };
+    doc.addEventListener("load", handleMediaResourceLoad, true);
+
+    let headObserver: MutationObserver | null = null;
+    if (doc.head && typeof MutationObserver !== "undefined") {
+      headObserver = new MutationObserver(() => {
+        applyMediaFixToDocument(doc, ctx.getViewerViewportHeight());
+        scheduleMediaExpand();
+      });
+      headObserver.observe(doc.head, { childList: true });
+    }
+
+    if (typeof contents?.on === "function") {
+      contents.on("unload", () => {
+        if (expandRafId !== null) {
+          (doc.defaultView || window).cancelAnimationFrame(expandRafId);
+          expandRafId = null;
+        }
+        doc.removeEventListener("load", handleMediaResourceLoad, true);
+        headObserver?.disconnect();
+        headObserver = null;
+      });
+    }
+
+    if (body) {
+      body.setAttribute("tabindex", "-1");
+      body.setAttribute("contenteditable", "true");
+      body.setAttribute("inputmode", "none");
+      body.setAttribute("spellcheck", "false");
+      body.setAttribute("data-reader-content", "true");
+    }
+
+    const preventDefault = (e: Event) => {
+      e.preventDefault();
+    };
+    doc.addEventListener("beforeinput", preventDefault);
+    doc.addEventListener("paste", preventDefault);
+    doc.addEventListener("cut", preventDefault);
+    doc.addEventListener("drop", preventDefault);
+    doc.addEventListener("dragstart", preventDefault);
+    doc.addEventListener("contextmenu", preventDefault);
+
+    const recordTapCoords = (e: MouseEvent | TouchEvent) => {
+      const touch =
+        "touches" in e && e.touches?.length
+          ? e.touches[0]
+          : "changedTouches" in e && e.changedTouches?.length
+            ? e.changedTouches[0]
+            : null;
+      const cx = touch ? touch.clientX : (e as MouseEvent).clientX;
+      const cy = touch ? touch.clientY : (e as MouseEvent).clientY;
+      if (!Number.isFinite(cx) || !Number.isFinite(cy)) return;
+      const iframeRect = doc.defaultView?.frameElement?.getBoundingClientRect();
+      ctx.lastTapViewportRef.current = {
+        x: (iframeRect?.left ?? 0) + cx,
+        y: (iframeRect?.top ?? 0) + cy,
+      };
+    };
+
+    const handleTouchStart = (e: TouchEvent) => {
+      stopImageScrollMomentum(ctx.imageJsScrollRef.current);
+      ctx.scrollAnimTargetRef.current = null;
+      ctx.clearPendingBarToggleTimer();
+
+      if (ctx.heldImageRef.current?.ready && e.touches.length > 1) {
+        if (e.cancelable) {
+          e.preventDefault();
+        }
+        return;
+      }
+
+      clearHeldImageState(ctx.heldImageRef);
+      ctx.imageJsScrollRef.current.active = false;
+      ctx.imageJsScrollRef.current.touchId = null;
+      ctx.imageJsScrollRef.current.boundaryStarted = false;
+      ctx.imageJsScrollRef.current.samples = [];
+
+      recordTapCoords(e);
+      ctx.lastTapDocRef.current = doc;
+      ctx.activeContentsRef.current = contents;
+      ctx.isMouseDownRef.current = false;
+      ctx.isTouchSelectingRef.current = true;
+      ctx.clearSelectionCommitTimer();
+      const g = ctx.highlightGestureRef.current;
+      if (e.touches.length > 1) {
+        g.movedOrScrolled = true;
+        ctx.handleBoundaryTouchStartRef.current(e);
+        return;
+      }
+      const t = e.touches[0];
+      if (!t) return;
+      const scroll = getScrollOffsets(ctx.viewerEl, doc);
+      g.activeTouch = true;
+      g.startX = t.screenX;
+      g.startY = t.screenY;
+      g.startScrollTop = scroll.top;
+      g.startScrollLeft = scroll.left;
+      g.movedOrScrolled = false;
+      g.touchStartAt = Date.now();
+      g.lastTouchHoldMs = 0;
+
+      ctx.handleBoundaryTouchStartRef.current(e);
+
+      const imgTarget = getImageTarget(e.target);
+      if (
+        imgTarget &&
+        !ctx.showSearchRef.current &&
+        !ctx.showSidebarRef.current &&
+        !ctx.noteModalRef.current &&
+        !ctx.showKeybindsRef.current
+      ) {
+        const touchId = t.identifier;
+        let bodyEl: HTMLElement | null = null;
+        let prevBodyContentEditable: string | null = null;
+        if (doc.body && doc.body.hasAttribute("contenteditable")) {
+          bodyEl = doc.body;
+          prevBodyContentEditable = doc.body.getAttribute("contenteditable");
+          doc.body.setAttribute("contenteditable", "false");
+        }
+
+        const prevTransition = imgTarget.style.transition;
+        const prevTransform = imgTarget.style.transform;
+        const prevOpacity = imgTarget.style.opacity;
+        const timer = setTimeout(() => {
+          const held = ctx.heldImageRef.current;
+          if (
+            !held ||
+            held.el !== imgTarget ||
+            !ctx.highlightGestureRef.current.activeTouch ||
+            ctx.highlightGestureRef.current.movedOrScrolled ||
+            ctx.imageJsScrollRef.current.active
+          ) {
+            return;
+          }
+          held.ready = true;
+          held.scrollLock = lockScrollForHeldImage(
+            ctx.viewerEl,
+            ctx.activeContentsRef.current,
+            doc,
+            imgTarget,
+          );
+          imgTarget.style.transition =
+            "transform 140ms ease, opacity 140ms ease";
+          imgTarget.style.transform = "scale(0.97)";
+          imgTarget.style.opacity = "0.8";
+          try {
+            navigator.vibrate?.(12);
+          } catch {
+            // Ignore if vibrate not supported
+          }
+          doc.defaultView?.getSelection()?.removeAllRanges();
+        }, IMAGE_HOLD_MS);
+
+        ctx.heldImageRef.current = {
+          el: imgTarget,
+          touchId,
+          prevTransition,
+          prevTransform,
+          prevOpacity,
+          bodyEl,
+          prevBodyContentEditable,
+          ready: false,
+          timer,
+          scrollLock: null,
+        };
+      }
+    };
+
+    const handleTouchMove = (e: TouchEvent) => {
+      const held = ctx.heldImageRef.current;
+      if (held?.ready) {
+        if (e.cancelable) {
+          e.preventDefault();
+        }
+        return;
+      }
+
+      const jsScroll = ctx.imageJsScrollRef.current;
+      if (jsScroll.active && jsScroll.touchId !== null) {
+        const touch = Array.from(e.touches).find(
+          (item) => item.identifier === jsScroll.touchId,
+        );
+        if (!touch) return;
+        if (e.cancelable) {
+          e.preventDefault();
+        }
+        const currY = touch.screenY;
+        const dy = jsScroll.lastScreenY - currY;
+        jsScroll.lastScreenY = currY;
+        const now = Date.now();
+        jsScroll.samples.push({ y: currY, t: now });
+        if (jsScroll.samples.length > 8) {
+          jsScroll.samples.shift();
+        }
+
+        if (Math.abs(dy) >= 0.5) {
+          const res = applyVerticalScrollDelta(
+            ctx.viewerEl,
+            ctx.activeContentsRef.current,
+            doc,
+            dy,
+          );
+          if (
+            Math.abs(res.remaining) > 0.5 &&
+            (res.isAtTop || res.isAtBottom)
+          ) {
+            if (!jsScroll.boundaryStarted) {
+              jsScroll.boundaryStarted = true;
+              ctx.chapterOverscrollRef.current.touchActive = true;
+              ctx.chapterOverscrollRef.current.touchReadyToTrigger = false;
+              ctx.chapterOverscrollRef.current.touchLastY = currY + dy;
+              ctx.chapterOverscrollRef.current.touchPrevAtTop = res.isAtTop;
+              ctx.chapterOverscrollRef.current.touchPrevAtBottom =
+                res.isAtBottom;
+            }
+            ctx.handleBoundaryTouchMoveRef.current(e, doc);
+          } else if (jsScroll.boundaryStarted) {
+            jsScroll.boundaryStarted = false;
+            ctx.chapterOverscrollRef.current.touchActive = false;
+            ctx.resetChapterOverscrollRef.current();
+          }
+        }
+        return;
+      }
+
+      const g = ctx.highlightGestureRef.current;
+      if (g.activeTouch) {
+        if (e.touches.length > 1) {
+          g.movedOrScrolled = true;
+          clearHeldImageState(ctx.heldImageRef);
+        } else {
+          const t =
+            (held
+              ? Array.from(e.touches).find(
+                  (item) => item.identifier === held.touchId,
+                )
+              : null) ||
+            e.touches[0] ||
+            e.changedTouches?.[0];
+          const moveSlop = held ? 16 : 10;
+          const dist =
+            t && Number.isFinite(t.screenX) && Number.isFinite(t.screenY)
+              ? Math.hypot(t.screenX - g.startX, t.screenY - g.startY)
+              : 0;
+          if (dist > moveSlop) {
+            g.movedOrScrolled = true;
+            if (ctx.hasCompletedInitialDisplayRef.current) {
+              ctx.hasUserInputRef.current = true;
+            }
+            if (held && t) {
+              const absDx = Math.abs(t.screenX - g.startX);
+              const absDy = Math.abs(t.screenY - g.startY);
+              clearHeldImageState(ctx.heldImageRef);
+              if (absDy >= absDx * 0.75) {
+                jsScroll.active = true;
+                jsScroll.touchId = t.identifier;
+                jsScroll.lastScreenY = t.screenY;
+                jsScroll.samples = [{ y: t.screenY, t: Date.now() }];
+                jsScroll.boundaryStarted = false;
+                const initialDy = g.startY - t.screenY;
+                if (e.cancelable) {
+                  e.preventDefault();
+                }
+                const res = applyVerticalScrollDelta(
+                  ctx.viewerEl,
+                  ctx.activeContentsRef.current,
+                  doc,
+                  initialDy,
+                );
+                if (
+                  Math.abs(res.remaining) > 0.5 &&
+                  (res.isAtTop || res.isAtBottom)
+                ) {
+                  jsScroll.boundaryStarted = true;
+                  ctx.chapterOverscrollRef.current.touchActive = true;
+                  ctx.chapterOverscrollRef.current.touchReadyToTrigger = false;
+                  ctx.chapterOverscrollRef.current.touchLastY = t.screenY;
+                  ctx.chapterOverscrollRef.current.touchPrevAtTop = res.isAtTop;
+                  ctx.chapterOverscrollRef.current.touchPrevAtBottom =
+                    res.isAtBottom;
+                }
+                return;
+              }
+            } else {
+              clearHeldImageState(ctx.heldImageRef);
+            }
+          } else if (!held) {
+            const scroll = getScrollOffsets(ctx.viewerEl, doc);
+            if (
+              Math.abs(scroll.top - g.startScrollTop) > 2 ||
+              Math.abs(scroll.left - g.startScrollLeft) > 2
+            ) {
+              g.movedOrScrolled = true;
+              if (ctx.hasCompletedInitialDisplayRef.current) {
+                ctx.hasUserInputRef.current = true;
+              }
+            }
+          }
+        }
+      }
+      ctx.handleBoundaryTouchMoveRef.current(e, doc);
+    };
+
+    const handleTouchEnd = (e: TouchEvent) => {
+      const g = ctx.highlightGestureRef.current;
+      const heldAtEnd = ctx.heldImageRef.current;
+      const isHeldImageReady = Boolean(heldAtEnd?.ready);
+      const heldTouchEnded =
+        !heldAtEnd ||
+        e.touches.length === 0 ||
+        Array.from(e.changedTouches).some(
+          (item) => item.identifier === heldAtEnd.touchId,
+        );
+
+      if (isHeldImageReady && !heldTouchEnded) {
+        if (e.cancelable) {
+          e.preventDefault();
+        }
+        return;
+      }
+
+      const jsScroll = ctx.imageJsScrollRef.current;
+      if (jsScroll.active) {
+        const jsScrollEnded =
+          e.touches.length === 0 ||
+          Array.from(e.changedTouches).some(
+            (item) => item.identifier === jsScroll.touchId,
+          );
+        if (jsScrollEnded) {
+          const now = Date.now();
+          const recent = jsScroll.samples.filter((s) => now - s.t <= 110);
+          if (recent.length >= 2 && !jsScroll.boundaryStarted) {
+            const first = recent[0];
+            const last = recent[recent.length - 1];
+            const dt = last.t - first.t;
+            if (dt >= 12) {
+              let velocity = ((first.y - last.y) / dt) * 16;
+              if (Math.abs(velocity) > 1.5) {
+                velocity = Math.max(-45, Math.min(45, velocity));
+                const step = () => {
+                  if (
+                    ctx.isDestroyed() ||
+                    ctx.isClosingRef.current ||
+                    Math.abs(velocity) < 0.4
+                  ) {
+                    jsScroll.momentumRafId = null;
+                    return;
+                  }
+                  const res = applyVerticalScrollDelta(
+                    ctx.viewerEl,
+                    ctx.activeContentsRef.current,
+                    doc,
+                    velocity,
+                  );
+                  if (Math.abs(res.scrolled) < 0.3) {
+                    jsScroll.momentumRafId = null;
+                    return;
+                  }
+                  velocity *= 0.94;
+                  jsScroll.momentumRafId = requestAnimationFrame(step);
+                };
+                jsScroll.momentumRafId = requestAnimationFrame(step);
+              }
+            }
+          }
+          const hadBoundary = jsScroll.boundaryStarted;
+          jsScroll.active = false;
+          jsScroll.touchId = null;
+          jsScroll.samples = [];
+          jsScroll.boundaryStarted = false;
+          g.activeTouch = false;
+          g.lastTouchEndAt = now;
+          g.touchStartAt = 0;
+          ctx.suppressImageTapUntilRef.current = now + 400;
+          if (e.cancelable) {
+            e.preventDefault();
+          }
+          ctx.handleBoundaryTouchEndRef.current(!hadBoundary);
+        }
+        return;
+      }
+
+      if (!isHeldImageReady) {
+        const t =
+          (heldAtEnd
+            ? Array.from(e.changedTouches).find(
+                (item) => item.identifier === heldAtEnd.touchId,
+              )
+            : null) || e.changedTouches?.[0];
+        const moveSlop = heldAtEnd ? 16 : 10;
+        if (
+          g.activeTouch &&
+          t &&
+          Number.isFinite(t.screenX) &&
+          Number.isFinite(t.screenY) &&
+          Math.hypot(t.screenX - g.startX, t.screenY - g.startY) > moveSlop
+        ) {
+          g.movedOrScrolled = true;
+        }
+        if (!heldAtEnd) {
+          const scroll = getScrollOffsets(ctx.viewerEl, doc);
+          if (
+            g.activeTouch &&
+            (Math.abs(scroll.top - g.startScrollTop) > 2 ||
+              Math.abs(scroll.left - g.startScrollLeft) > 2)
+          ) {
+            g.movedOrScrolled = true;
+          }
+        }
+      }
+
+      if (e.touches.length === 0 || (isHeldImageReady && heldTouchEnded)) {
+        g.activeTouch = false;
+        const now = Date.now();
+        g.lastTouchEndAt = now;
+        g.lastTouchHoldMs = g.touchStartAt > 0 ? now - g.touchStartAt : 0;
+        g.touchStartAt = 0;
+
+        const held = ctx.heldImageRef.current;
+        const shouldOpenHeldImage = Boolean(
+          held &&
+            (held.ready ||
+              (!g.movedOrScrolled && g.lastTouchHoldMs >= IMAGE_HOLD_MS)),
+        );
+        const targetImgEl = held?.el ?? null;
+        clearHeldImageState(ctx.heldImageRef);
+
+        if (shouldOpenHeldImage && targetImgEl) {
+          if (e.cancelable) {
+            e.preventDefault();
+          }
+          ctx.suppressImageTapUntilRef.current = now + 600;
+          ctx.clearPendingBarToggleTimer();
+          ctx.clearSelectionCommitTimer();
+          doc.defaultView?.getSelection()?.removeAllRanges();
+          ctx.openImageElementRef.current(targetImgEl);
+        } else {
+          const sel = doc.defaultView?.getSelection();
+          if (sel && !sel.isCollapsed && sel.toString().trim()) {
+            ctx.scheduleSelectionCommit(doc, contents);
+          }
+        }
+        ctx.handleBoundaryTouchEndRef.current(isHeldImageReady);
+      }
+    };
+
+    const handleTouchCancel = (e: TouchEvent) => {
+      const held = ctx.heldImageRef.current;
+      if (held?.ready) {
+        const canceledHeldTouch = Array.from(e.changedTouches).some(
+          (item) => item.identifier === held.touchId,
+        );
+        if (!canceledHeldTouch && e.touches.length > 0) {
+          return;
+        }
+      }
+      const jsScroll = ctx.imageJsScrollRef.current;
+      jsScroll.active = false;
+      jsScroll.touchId = null;
+      jsScroll.samples = [];
+      jsScroll.boundaryStarted = false;
+      const g = ctx.highlightGestureRef.current;
+      g.activeTouch = false;
+      g.movedOrScrolled = true;
+      g.lastTouchEndAt = Date.now();
+      g.touchStartAt = 0;
+      g.lastTouchHoldMs = 9999;
+      ctx.isMouseDownRef.current = false;
+      ctx.clearSelectionCommitTimer();
+      clearHeldImageState(ctx.heldImageRef);
+      ctx.handleBoundaryTouchEndRef.current(true);
+    };
+
+    const handleMouseDown = (e: MouseEvent) => {
+      stopImageScrollMomentum(ctx.imageJsScrollRef.current);
+      // Cancel any pending single-click bar toggle before click 2 of a double-click arrives
+      ctx.clearPendingBarToggleTimer();
+      if (e.button === 0 && e.detail >= 2 && getImageTarget(e.target)) {
+        e.preventDefault();
+      }
+      recordTapCoords(e);
+      ctx.lastTapDocRef.current = doc;
+      ctx.activeContentsRef.current = contents;
+      if (
+        ctx.hasCompletedInitialDisplayRef.current &&
+        (e.button === 1 ||
+          (doc.documentElement && e.clientX > doc.documentElement.clientWidth))
+      ) {
+        ctx.hasUserInputRef.current = true;
+      }
+      const g = ctx.highlightGestureRef.current;
+      if (!g.activeTouch && Date.now() - g.lastTouchEndAt > 600) {
+        g.lastTouchEndAt = 0;
+        g.movedOrScrolled = false;
+        ctx.isTouchSelectingRef.current = false;
+        ctx.isMouseDownRef.current = true;
+        ctx.clearSelectionCommitTimer();
+        if (e.button === 0) {
+          g.mouseDownAt = Date.now();
+          g.lastMouseHoldMs = 0;
+          const currentSelText =
+            doc.defaultView?.getSelection()?.toString().trim() || "";
+          if (ctx.pendingHighlight.current || currentSelText) {
+            ctx.clearPointerSelectionDismissTimer();
+            ctx.dismissedSelectionOnPointerRef.current = true;
+          }
+        }
+      }
+      g.pointerStartX = e.screenX;
+      g.pointerStartY = e.screenY;
+      g.pointerMoved = false;
+    };
+
+    const handleMouseMove = (e: MouseEvent) => {
+      const g = ctx.highlightGestureRef.current;
+      if (!e.buttons) {
+        ctx.isMouseDownRef.current = false;
+        return;
+      }
+      if (
+        Math.hypot(e.screenX - g.pointerStartX, e.screenY - g.pointerStartY) > 6
+      ) {
+        g.pointerMoved = true;
+      }
+    };
+
+    const handleMouseUp = () => {
+      finishMouseUpGesture(ctx, doc, contents);
+    };
+
+    const handleDocDblClick = (e: MouseEvent) => {
+      ctx.clearPendingBarToggleTimer();
+      const g = ctx.highlightGestureRef.current;
+      const touchJustEnded =
+        g.activeTouch || Date.now() - g.lastTouchEndAt < 1000;
+      if (touchJustEnded) return;
+
+      const imgTarget = getImageTarget(e.target);
+      if (imgTarget) {
+        e.preventDefault();
+        e.stopPropagation();
+        ctx.clearSelectionCommitTimer();
+        ctx.clearSelectionEmptyTimer();
+        ctx.pendingSelectionRef.current = null;
+        ctx.committedSelectionCfiRef.current = null;
+        ctx.pendingHighlight.current = null;
+        ctx.setSelectionText("");
+        ctx.setContextCardAnchor(null);
+        doc.defaultView?.getSelection()?.removeAllRanges();
+
+        const now = Date.now();
+        if (now - ctx.lastImageDblOpenedAtRef.current > 250) {
+          ctx.lastImageDblOpenedAtRef.current = now;
+          ctx.openImageElementRef.current(imgTarget);
+        }
+      }
+    };
+
+    const handleSelectionChange = () => {
+      ctx.activeContentsRef.current = contents;
+      ctx.lastTapDocRef.current = doc;
+      if (ctx.heldImageRef.current) {
+        doc.defaultView?.getSelection()?.removeAllRanges();
+        return;
+      }
+
+      const sel = doc.defaultView?.getSelection();
+      const text = sel && !sel.isCollapsed ? sel.toString().trim() : "";
+
+      if (!text) {
+        ctx.clearSelectionCommitTimer();
+        ctx.pendingSelectionRef.current = null;
+        ctx.committedSelectionCfiRef.current = null;
+        if (!ctx.isMouseDownRef.current) {
+          ctx.scheduleSelectionEmptyCleanup(doc);
+        }
+        return;
+      }
+
+      ctx.dismissedSelectionOnPointerRef.current = false;
+      ctx.clearPointerSelectionDismissTimer();
+      ctx.clearPendingBarToggleTimer();
+      ctx.clearSelectionEmptyTimer();
+      ctx.lastSelectionChangeAtRef.current = Date.now();
+      ctx.pendingSelectionRef.current = null;
+      ctx.committedSelectionCfiRef.current = null;
+
+      ctx.setDeleteMenu(null);
+      if (ctx.pendingHighlight.current) {
+        ctx.pendingHighlight.current = null;
+      }
+      ctx.setSelectionText("");
+      ctx.setContextCardAnchor(null);
+
+      if (
+        !ctx.highlightGestureRef.current.activeTouch &&
+        !ctx.isMouseDownRef.current
+      ) {
+        ctx.scheduleSelectionCommit(doc, contents);
+      }
+    };
+
+    const handleDocClick = (e: MouseEvent) => {
+      ctx.lastTapDocRef.current = doc;
+      ctx.activeContentsRef.current = contents;
+      if (
+        ctx.hasCompletedInitialDisplayRef.current &&
+        (e.target as Element | null)?.closest?.("a[href]")
+      ) {
+        ctx.hasUserInputRef.current = true;
+      }
+    };
+
+    const handleDocScroll = () => {
+      const held = ctx.heldImageRef.current;
+      if (held?.ready) {
+        if (held.scrollLock) {
+          for (const entry of held.scrollLock.targets) {
+            if (Math.abs(entry.el.scrollTop - entry.scrollTop) > 1) {
+              entry.el.scrollTop = entry.scrollTop;
+            }
+            if (Math.abs(entry.el.scrollLeft - entry.scrollLeft) > 1) {
+              entry.el.scrollLeft = entry.scrollLeft;
+            }
+          }
+          if (held.scrollLock.docWin) {
+            const { docWin, docScrollX, docScrollY } = held.scrollLock;
+            if (
+              Math.abs((docWin.scrollX ?? 0) - docScrollX) > 1 ||
+              Math.abs((docWin.scrollY ?? 0) - docScrollY) > 1
+            ) {
+              docWin.scrollTo(docScrollX, docScrollY);
+            }
+          }
+        }
+        return;
+      }
+      if (held || ctx.imageJsScrollRef.current.active) {
+        return;
+      }
+      if (ctx.highlightGestureRef.current.activeTouch) {
+        ctx.highlightGestureRef.current.movedOrScrolled = true;
+      }
+    };
+
+    const handleDocWheel = (e: WheelEvent) => {
+      stopImageScrollMomentum(ctx.imageJsScrollRef.current);
+      ctx.scrollAnimTargetRef.current = null;
+      if (ctx.hasCompletedInitialDisplayRef.current) {
+        ctx.hasUserInputRef.current = true;
+      }
+      ctx.handleBoundaryWheelRef.current(e);
+    };
+
+    doc.addEventListener("touchstart", handleTouchStart, {
+      capture: true,
+      passive: false,
+    });
+    doc.addEventListener("touchmove", handleTouchMove, {
+      capture: true,
+      passive: false,
+    });
+    doc.addEventListener("touchend", handleTouchEnd, {
+      capture: true,
+      passive: false,
+    });
+    doc.addEventListener("touchcancel", handleTouchCancel, {
+      capture: true,
+      passive: true,
+    });
+    doc.addEventListener("mousedown", handleMouseDown, true);
+    doc.addEventListener("mousemove", handleMouseMove, true);
+    doc.addEventListener("mouseup", handleMouseUp, true);
+    doc.addEventListener("dblclick", handleDocDblClick, true);
+    doc.addEventListener("selectionchange", handleSelectionChange, {
+      passive: true,
+    });
+    doc.addEventListener("click", handleDocClick, true);
+    doc.addEventListener("scroll", handleDocScroll, {
+      capture: true,
+      passive: true,
+    });
+    doc.addEventListener("wheel", handleDocWheel, {
+      capture: true,
+      passive: true,
+    });
+  });
+};
