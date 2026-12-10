@@ -1,10 +1,11 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import "./App.css";
-import Navigation from "./components/Navigation.tsx";
+import Navigation, { KeybindsModal } from "./components/Navigation.tsx";
 import Shelf from "./components/Shelf.tsx";
 import Reader from "./components/Reader.tsx";
 import localforage from "localforage";
 import { initDropboxAuth, DropboxAuthError } from "./utils/dropbox";
+import { extractEpubCover, isValidImageDataUrl } from "./utils/cover";
 import {
   syncWithDropbox,
   deleteBookLocally,
@@ -31,7 +32,6 @@ export interface ReaderSyncUpdate {
   bookId: string;
   progressCfi?: string;
   highlightsUpdated?: boolean;
-  fontSize?: number;
   theme?: "dark" | "light";
 }
 
@@ -41,6 +41,92 @@ interface SyncToastState {
 }
 
 const SHELF_THEME_KEY = "shelf-theme";
+const COVER_CHECKED_KEY = "lytreader-cover-checked-v2";
+const PAGE_SESSION_ID = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+const getCleanLibraryUrl = (): string =>
+  `${window.location.pathname}${window.location.search}`;
+
+const isReaderHash = (hash: string): boolean =>
+  hash === "#reader" || hash.startsWith("#reader-");
+
+const canNavigateBackFromReader = (pendingToken: number | null): boolean => {
+  if (pendingToken === null) return false;
+  const hState = window.history.state;
+  if (
+    hState?.lytreaderView !== "reader" ||
+    hState?.token !== pendingToken ||
+    hState?.sessionId !== PAGE_SESSION_ID
+  ) {
+    return false;
+  }
+
+  const nav = (window as any).navigation;
+  if (nav && typeof nav.entries === "function") {
+    const curEntry = nav.currentEntry;
+    const entries = nav.entries();
+    if (!curEntry || !Array.isArray(entries)) {
+      return false;
+    }
+    if (!nav.canGoBack || curEntry.index <= 0) {
+      return false;
+    }
+    const prevEntry = entries[curEntry.index - 1];
+    if (!prevEntry || !prevEntry.sameDocument) {
+      return false;
+    }
+  }
+
+  return true;
+};
+
+const recoverMissingBookCovers = async (
+  initialBooks: Book[],
+  isActive: () => boolean,
+  onCoverRecovered: (bookId: string, cover: string) => void,
+): Promise<void> => {
+  const checked =
+    (await localforage.getItem<Record<string, boolean>>(COVER_CHECKED_KEY)) ??
+    {};
+  const candidates = initialBooks.filter(
+    (b) => b.data && (!isValidImageDataUrl(b.cover) || !checked[b.id]),
+  );
+  if (candidates.length === 0) return;
+
+  let checkedChanged = false;
+  void localforage.removeItem("lytreader-cover-checked-v1");
+
+  try {
+    for (const book of candidates) {
+      if (!isActive()) return;
+
+      try {
+        const recovered = await extractEpubCover(book.data);
+        if (!isActive()) return;
+
+        if (isValidImageDataUrl(recovered)) {
+          const latest = await localforage.getItem<Book>(book.id);
+          if (latest && latest.cover !== recovered) {
+            await localforage.setItem(book.id, { ...latest, cover: recovered });
+            if (!isActive()) return;
+            onCoverRecovered(book.id, recovered);
+          }
+        }
+
+        if (!checked[book.id]) {
+          checked[book.id] = true;
+          checkedChanged = true;
+        }
+      } catch {
+        // Leave unchecked so transient failures can retry on next launch
+      }
+    }
+  } finally {
+    if (checkedChanged) {
+      await localforage.setItem(COVER_CHECKED_KEY, checked);
+    }
+  }
+};
 
 function App() {
   const [books, setBooks] = useState<Book[]>([]);
@@ -53,6 +139,8 @@ function App() {
   );
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [shelfTheme, setShelfTheme] = useState<ShelfTheme>("dark");
+  const [readerTheme, setReaderTheme] = useState<"dark" | "light">("dark");
+  const [showKeybinds, setShowKeybinds] = useState<boolean>(false);
 
   const [isLoggedInDropbox, setIsLoggedInDropbox] = useState<boolean>(false);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
@@ -62,7 +150,16 @@ function App() {
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pinnedIdsRef = useRef<Set<string>>(pinnedIds);
   const activeBookRef = useRef<Book | null>(activeBook);
+  const booksRef = useRef<Book[]>(books);
+  const showKeybindsRef = useRef<boolean>(showKeybinds);
   const readerSyncIdRef = useRef<number>(0);
+  const readerCloseFnRef = useRef<(() => Promise<void> | void) | null>(null);
+  const historyTokenRef = useRef<number>(0);
+  const activeHistoryTokenRef = useRef<number | null>(null);
+  const isProgrammaticBackRef = useRef<boolean>(false);
+  const programmaticBackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
 
   useEffect(() => {
     pinnedIdsRef.current = pinnedIds;
@@ -71,6 +168,49 @@ function App() {
   useEffect(() => {
     activeBookRef.current = activeBook;
   }, [activeBook]);
+
+  useEffect(() => {
+    booksRef.current = books;
+  }, [books]);
+
+  useEffect(() => {
+    showKeybindsRef.current = showKeybinds;
+  }, [showKeybinds]);
+
+  // Clear any stale reader history state or hash left over from a previous page load/reload
+  useEffect(() => {
+    if (
+      !activeBookRef.current &&
+      ((window.history.state?.lytreaderView === "reader" &&
+        window.history.state?.sessionId !== PAGE_SESSION_ID) ||
+        isReaderHash(window.location.hash))
+    ) {
+      try {
+        window.history.replaceState(
+          { lytreaderView: "library", sessionId: PAGE_SESSION_ID },
+          "",
+          getCleanLibraryUrl(),
+        );
+      } catch {
+        // Ignore history restrictions if any
+      }
+    }
+  }, []);
+
+  const handleOpenKeybinds = useCallback(() => {
+    setShowKeybinds(true);
+  }, []);
+
+  const handleCloseKeybinds = useCallback(() => {
+    setShowKeybinds(false);
+  }, []);
+
+  const handleRegisterReaderClose = useCallback(
+    (fn: (() => Promise<void> | void) | null) => {
+      readerCloseFnRef.current = fn;
+    },
+    [],
+  );
 
   const showToast = useCallback(
     (toast: SyncToastState, autoDismissMs?: number) => {
@@ -121,6 +261,13 @@ function App() {
       setPinnedIds(pinned);
       setBookStats(stats);
 
+      if (
+        result.appliedChanges.theme === "dark" ||
+        result.appliedChanges.theme === "light"
+      ) {
+        setReaderTheme(result.appliedChanges.theme);
+      }
+
       const deletedSet = new Set(result.deletedBookIds);
       setBooks((prev) => {
         const remaining = prev.filter((b) => !deletedSet.has(b.id));
@@ -133,9 +280,43 @@ function App() {
 
       const currentActive = activeBookRef.current;
       if (currentActive && deletedSet.has(currentActive.id)) {
+        const pendingToken = activeHistoryTokenRef.current;
+        activeHistoryTokenRef.current = null;
         activeBookRef.current = null;
         setActiveBook(null);
         setReaderSyncUpdate(null);
+        if (canNavigateBackFromReader(pendingToken)) {
+          isProgrammaticBackRef.current = true;
+          if (programmaticBackTimerRef.current) {
+            clearTimeout(programmaticBackTimerRef.current);
+          }
+          programmaticBackTimerRef.current = setTimeout(() => {
+            programmaticBackTimerRef.current = null;
+            isProgrammaticBackRef.current = false;
+          }, 500);
+          try {
+            window.history.back();
+          } catch {
+            isProgrammaticBackRef.current = false;
+            if (programmaticBackTimerRef.current) {
+              clearTimeout(programmaticBackTimerRef.current);
+              programmaticBackTimerRef.current = null;
+            }
+          }
+        } else if (
+          window.history.state?.lytreaderView === "reader" ||
+          isReaderHash(window.location.hash)
+        ) {
+          try {
+            window.history.replaceState(
+              { lytreaderView: "library", sessionId: PAGE_SESSION_ID },
+              "",
+              getCleanLibraryUrl(),
+            );
+          } catch {
+            // Ignore history restrictions if any
+          }
+        }
         showToast(
           {
             status: "success",
@@ -148,8 +329,6 @@ function App() {
 
       if (currentActive) {
         const bookUpdate = result.appliedChanges.bookUpdates[currentActive.id];
-        const hasFontSizeUpdate =
-          result.appliedChanges.fontSize !== undefined;
         const hasThemeUpdate = result.appliedChanges.theme !== undefined;
         const hasProgressUpdate = bookUpdate?.progressCfi !== undefined;
         const hasHighlightsUpdate = Boolean(bookUpdate?.highlightsUpdated);
@@ -157,7 +336,6 @@ function App() {
         if (
           hasProgressUpdate ||
           hasHighlightsUpdate ||
-          hasFontSizeUpdate ||
           hasThemeUpdate
         ) {
           setReaderSyncUpdate({
@@ -167,9 +345,6 @@ function App() {
               ? { progressCfi: bookUpdate.progressCfi }
               : {}),
             ...(hasHighlightsUpdate ? { highlightsUpdated: true } : {}),
-            ...(hasFontSizeUpdate
-              ? { fontSize: result.appliedChanges.fontSize }
-              : {}),
             ...(hasThemeUpdate
               ? { theme: result.appliedChanges.theme }
               : {}),
@@ -237,15 +412,19 @@ function App() {
 
     const initApp = async () => {
       try {
-        const [keys, savedTheme] = await Promise.all([
+        const [keys, savedTheme, savedReaderTheme] = await Promise.all([
           localforage.keys(),
           localforage.getItem<ShelfTheme>(SHELF_THEME_KEY),
+          localforage.getItem<"dark" | "light">("reader-theme"),
         ]);
 
         if (!active) return;
 
         if (savedTheme === "dark" || savedTheme === "light") {
           setShelfTheme(savedTheme);
+        }
+        if (savedReaderTheme === "dark" || savedReaderTheme === "light") {
+          setReaderTheme(savedReaderTheme);
         }
 
         const bookKeys = keys.filter((key) => key.startsWith("book-"));
@@ -260,8 +439,20 @@ function App() {
 
         setPinnedIds(pinned);
         setBookStats(stats);
-        setBooks(
-          sortBooksList(savedBooks.filter(Boolean) as Book[], timestamps, pinned),
+        const loadedBooks = sortBooksList(
+          savedBooks.filter(Boolean) as Book[],
+          timestamps,
+          pinned,
+        );
+        setBooks(loadedBooks);
+        void recoverMissingBookCovers(
+          loadedBooks,
+          () => active,
+          (bookId, cover) => {
+            setBooks((prev) =>
+              prev.map((b) => (b.id === bookId ? { ...b, cover } : b)),
+            );
+          },
         );
 
         const connected = await initDropboxAuth();
@@ -303,11 +494,9 @@ function App() {
     });
   }, []);
 
-  // Shelf-only keyboard shortcuts (Dropbox sync with `s`, theme toggle with `Shift+T` or CapsLock+`t`)
+  // Global `/` shortcut to open Keybinds modal + Shelf-only keyboard shortcuts
   useEffect(() => {
-    if (activeBook) return;
-
-    const handleShelfKeyDown = (e: KeyboardEvent) => {
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
       if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
 
       const target = e.target as HTMLElement | null;
@@ -316,10 +505,19 @@ function App() {
         (target.tagName === "INPUT" ||
           target.tagName === "TEXTAREA" ||
           target.tagName === "SELECT" ||
-          target.isContentEditable)
+          (target.isContentEditable &&
+            !target.closest?.("[data-reader-content]")))
       ) {
         return;
       }
+
+      if (e.key === "/") {
+        e.preventDefault();
+        setShowKeybinds(true);
+        return;
+      }
+
+      if (activeBook || showKeybindsRef.current) return;
 
       const isToggleThemeKey =
         e.key === "T" ||
@@ -339,14 +537,47 @@ function App() {
       }
     };
 
-    window.addEventListener("keydown", handleShelfKeyDown);
-    return () => window.removeEventListener("keydown", handleShelfKeyDown);
+    window.addEventListener("keydown", handleGlobalKeyDown);
+    return () => window.removeEventListener("keydown", handleGlobalKeyDown);
   }, [activeBook, isLoggedInDropbox, handleToggleShelfTheme, runSync]);
 
   const handleOpenBook = (book: Book) => {
+    isProgrammaticBackRef.current = false;
+    if (programmaticBackTimerRef.current) {
+      clearTimeout(programmaticBackTimerRef.current);
+      programmaticBackTimerRef.current = null;
+    }
+
     activeBookRef.current = book;
     setReaderSyncUpdate(null);
     setActiveBook(book);
+
+    const token = ++historyTokenRef.current;
+    activeHistoryTokenRef.current = token;
+    const baseUrl = getCleanLibraryUrl();
+    const targetHash =
+      window.location.hash === "#reader" ? `#reader-${token}` : "#reader";
+    try {
+      if (window.history.state?.lytreaderView === "reader") {
+        window.history.replaceState(
+          { lytreaderView: "library", sessionId: PAGE_SESSION_ID },
+          "",
+        );
+      }
+      window.history.pushState(
+        {
+          lytreaderView: "reader",
+          bookId: book.id,
+          token,
+          sessionId: PAGE_SESSION_ID,
+        },
+        "",
+        `${baseUrl}${targetHash}`,
+      );
+    } catch {
+      // Ignore history restrictions if any
+    }
+
     void touchBookLastOpenedMeta(book.id);
     setBooks((prev) => {
       const reordered = [book, ...prev.filter((b) => b.id !== book.id)];
@@ -361,14 +592,159 @@ function App() {
   };
 
   const handleCloseBook = async () => {
+    const pendingToken = activeHistoryTokenRef.current;
+    activeHistoryTokenRef.current = null;
     activeBookRef.current = null;
     setActiveBook(null);
     setReaderSyncUpdate(null);
+    setShowKeybinds(false);
+
+    if (canNavigateBackFromReader(pendingToken)) {
+      isProgrammaticBackRef.current = true;
+      if (programmaticBackTimerRef.current) {
+        clearTimeout(programmaticBackTimerRef.current);
+      }
+      programmaticBackTimerRef.current = setTimeout(() => {
+        programmaticBackTimerRef.current = null;
+        isProgrammaticBackRef.current = false;
+      }, 500);
+      try {
+        window.history.back();
+      } catch {
+        isProgrammaticBackRef.current = false;
+        if (programmaticBackTimerRef.current) {
+          clearTimeout(programmaticBackTimerRef.current);
+          programmaticBackTimerRef.current = null;
+        }
+      }
+    } else if (
+      window.history.state?.lytreaderView === "reader" ||
+      isReaderHash(window.location.hash)
+    ) {
+      try {
+        window.history.replaceState(
+          { lytreaderView: "library", sessionId: PAGE_SESSION_ID },
+          "",
+          getCleanLibraryUrl(),
+        );
+      } catch {
+        // Ignore history restrictions if any
+      }
+    }
+
     await loadLibraryMetadata();
     if (isLoggedInDropbox) {
       void runSync();
     }
   };
+
+  const handleCloseBookRef = useRef(handleCloseBook);
+  handleCloseBookRef.current = handleCloseBook;
+
+  // Handle browser / mobile Back button while reading so it returns to the library
+  useEffect(() => {
+    const handlePopState = (e: PopStateEvent) => {
+      const wasProgrammaticBack = isProgrammaticBackRef.current;
+      if (wasProgrammaticBack) {
+        isProgrammaticBackRef.current = false;
+        if (programmaticBackTimerRef.current) {
+          clearTimeout(programmaticBackTimerRef.current);
+          programmaticBackTimerRef.current = null;
+        }
+      }
+
+      if (activeBookRef.current && activeHistoryTokenRef.current !== null) {
+        if (
+          e.state?.lytreaderView === "reader" &&
+          e.state?.sessionId === PAGE_SESSION_ID &&
+          e.state?.token === activeHistoryTokenRef.current
+        ) {
+          return;
+        }
+        activeHistoryTokenRef.current = null;
+        setShowKeybinds(false);
+        if (
+          e.state?.lytreaderView === "reader" &&
+          e.state?.sessionId !== PAGE_SESSION_ID
+        ) {
+          try {
+            window.history.replaceState(
+              { lytreaderView: "library", sessionId: PAGE_SESSION_ID },
+              "",
+              getCleanLibraryUrl(),
+            );
+          } catch {
+            // Ignore history restrictions if any
+          }
+        }
+        if (readerCloseFnRef.current) {
+          void readerCloseFnRef.current();
+        } else {
+          void handleCloseBookRef.current();
+        }
+        return;
+      }
+
+      if (e.state?.lytreaderView === "reader") {
+        if (
+          e.state?.sessionId !== PAGE_SESSION_ID ||
+          wasProgrammaticBack
+        ) {
+          if (e.state?.sessionId !== PAGE_SESSION_ID) {
+            try {
+              window.history.replaceState(
+                { lytreaderView: "library", sessionId: PAGE_SESSION_ID },
+                "",
+                getCleanLibraryUrl(),
+              );
+            } catch {
+              // Ignore history restrictions if any
+            }
+          }
+          return;
+        }
+
+        if (!activeBookRef.current && typeof e.state?.bookId === "string") {
+          const target = booksRef.current.find((b) => b.id === e.state.bookId);
+          if (target) {
+            activeBookRef.current = target;
+            activeHistoryTokenRef.current =
+              typeof e.state.token === "number" ? e.state.token : null;
+            setReaderSyncUpdate(null);
+            setActiveBook(target);
+          } else {
+            const nav = (window as any).navigation;
+            if (!nav || nav.canGoBack) {
+              try {
+                window.history.back();
+              } catch {
+                // Ignore history error
+              }
+            } else {
+              try {
+                window.history.replaceState(
+                  { lytreaderView: "library", sessionId: PAGE_SESSION_ID },
+                  "",
+                  getCleanLibraryUrl(),
+                );
+              } catch {
+                // Ignore history restrictions if any
+              }
+            }
+          }
+        }
+      }
+    };
+
+    window.addEventListener("popstate", handlePopState);
+    return () => {
+      window.removeEventListener("popstate", handlePopState);
+      if (programmaticBackTimerRef.current) {
+        clearTimeout(programmaticBackTimerRef.current);
+        programmaticBackTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const handleDeleteBook = async (book: Book) => {
     if (!confirm(`Delete "${book.name}" from your library?`)) return;
@@ -434,6 +810,7 @@ function App() {
             setIsLoggedInDropbox={setIsLoggedInDropbox}
             isSyncing={isSyncing}
             onSyncDropbox={runSync}
+            onOpenKeybinds={handleOpenKeybinds}
           />
 
           <Shelf
@@ -546,10 +923,21 @@ function App() {
       ) : (
         <Reader
           onClose={handleCloseBook}
+          onRegisterClose={handleRegisterReaderClose}
           bookData={activeBook}
           syncUpdate={readerSyncUpdate}
+          showKeybinds={showKeybinds}
+          onOpenKeybinds={handleOpenKeybinds}
+          onCloseKeybinds={handleCloseKeybinds}
+          onThemeChange={setReaderTheme}
         />
       )}
+
+      <KeybindsModal
+        isOpen={showKeybinds}
+        onClose={handleCloseKeybinds}
+        isLight={(activeBook ? readerTheme : shelfTheme) === "light"}
+      />
     </>
   );
 }

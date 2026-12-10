@@ -1,23 +1,6 @@
-export type TtsVoiceGender = "female" | "male";
-
-export interface PiperVoicePreset {
-  id: string;
-  label: string;
-}
-
-export const PIPER_VOICES: Record<TtsVoiceGender, PiperVoicePreset> = {
-  female: {
-    id: "en_GB-jenny_dioco-medium",
-    label: "Female",
-  },
-  male: {
-    id: "en_US-bryce-medium",
-    label: "Male",
-  },
-};
+export const PIPER_VOICE_ID = "en_GB-jenny_dioco-medium";
 
 export const TTS_SPEED_OPTIONS = [0.85, 1, 1.25, 1.5, 1.75, 2] as const;
-export const TTS_VOICE_STORAGE_KEY = "reader-tts-voice";
 export const TTS_SPEED_STORAGE_KEY = "reader-tts-speed";
 
 export interface ReadAloudSentence {
@@ -243,7 +226,13 @@ export const extractChapterSentences = (
       while (i < raw.length) {
         const ch = raw[i];
 
-        if (ch === "\u00AD" || ch === "\u200B" || ch === "\u200C" || ch === "\u200D" || ch === "\uFEFF") {
+        if (
+          ch === "\u00AD" ||
+          ch === "\u200B" ||
+          ch === "\u200C" ||
+          ch === "\u200D" ||
+          ch === "\uFEFF"
+        ) {
           i++;
           continue;
         }
@@ -398,6 +387,124 @@ export const findStartingSentenceIndex = (
   }
 
   return 0;
+};
+
+export const findSentenceIndexAtPoint = (
+  sentences: ReadAloudSentence[],
+  doc: Document | null | undefined,
+  clientX: number,
+  clientY: number,
+): number => {
+  if (!doc?.body || sentences.length === 0) return -1;
+  if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return -1;
+
+  const bodyRect = doc.body.getBoundingClientRect();
+  if (
+    clientX < bodyRect.left ||
+    clientX > bodyRect.right ||
+    clientY < bodyRect.top - 8 ||
+    clientY > bodyRect.bottom + 8
+  ) {
+    return -1;
+  }
+
+  const isPointNearSentence = (
+    sentence: ReadAloudSentence,
+    padX: number,
+    padY: number,
+  ): boolean => {
+    const rects = sentence.range.getClientRects();
+    for (let i = 0; i < rects.length; i++) {
+      const r = rects[i];
+      if (r.width <= 0 && r.height <= 0) continue;
+      if (
+        clientX >= r.left - padX &&
+        clientX <= r.right + padX &&
+        clientY >= r.top - padY &&
+        clientY <= r.bottom + padY
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  let caretRange: Range | null = null;
+  const anyDoc = doc as Document & {
+    caretPositionFromPoint?: (
+      x: number,
+      y: number,
+    ) => { offsetNode: Node; offset: number } | null;
+    caretRangeFromPoint?: (x: number, y: number) => Range | null;
+  };
+
+  if (typeof anyDoc.caretRangeFromPoint === "function") {
+    caretRange = anyDoc.caretRangeFromPoint(clientX, clientY);
+  } else if (typeof anyDoc.caretPositionFromPoint === "function") {
+    const pos = anyDoc.caretPositionFromPoint(clientX, clientY);
+    if (pos) {
+      try {
+        const r = doc.createRange();
+        r.setStart(pos.offsetNode, pos.offset);
+        r.collapse(true);
+        caretRange = r;
+      } catch {
+        caretRange = null;
+      }
+    }
+  }
+
+  if (caretRange) {
+    for (let i = 0; i < sentences.length; i++) {
+      const s = sentences[i];
+      try {
+        if (
+          s.range.compareBoundaryPoints(Range.START_TO_START, caretRange) <=
+            0 &&
+          s.range.compareBoundaryPoints(Range.END_TO_END, caretRange) >= 0 &&
+          isPointNearSentence(s, 18, 8)
+        ) {
+          return i;
+        }
+      } catch {
+        // Ignore cross-root comparison errors
+      }
+    }
+  }
+
+  let bestIdx = -1;
+  let bestScore = Infinity;
+
+  for (let i = 0; i < sentences.length; i++) {
+    const rects = sentences[i].range.getClientRects();
+    for (let j = 0; j < rects.length; j++) {
+      const r = rects[j];
+      if (r.width <= 0 || r.height <= 0) continue;
+
+      const dx =
+        clientX < r.left
+          ? r.left - clientX
+          : clientX > r.right
+            ? clientX - r.right
+            : 0;
+      const dy =
+        clientY < r.top
+          ? r.top - clientY
+          : clientY > r.bottom
+            ? clientY - r.bottom
+            : 0;
+
+      if (dx <= 20 && dy <= 8) {
+        const score = dy * 4 + dx;
+        if (score < bestScore) {
+          bestScore = score;
+          bestIdx = i;
+        }
+      }
+    }
+  }
+
+  return bestIdx;
 };
 
 interface SimpleRect {

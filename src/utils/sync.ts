@@ -1,7 +1,7 @@
 import localforage from "localforage";
-import ePub from "epubjs";
 import type { Dropbox, files } from "dropbox";
 import type { Book } from "../App";
+import { extractEpubDetails } from "./cover";
 import {
   getDropboxClient,
   clearDropboxAuth,
@@ -15,7 +15,7 @@ const SYNC_META_KEY = "lytreader-sync-meta";
 const CHUNK_SIZE = 8 * 1024 * 1024; // 8 MB chunks for >140 MB EPUBs
 const SINGLE_UPLOAD_LIMIT = 140 * 1024 * 1024;
 
-export type HighlightColor = "blue" | "orange" | "pink";
+export type HighlightColor = "blue" | "yellow" | "orange" | "pink";
 
 export interface BookDailyStat {
   date: string; // YYYY-MM-DD (local date)
@@ -59,10 +59,6 @@ export interface SyncBookState {
 }
 
 export interface SyncSettings {
-  fontSize?: {
-    value: number;
-    updatedAt: number;
-  };
   theme?: {
     value: "dark" | "light";
     updatedAt: number;
@@ -83,7 +79,6 @@ interface LocalSyncMeta {
   deletedBooks: Record<string, number>;
   progressUpdatedAt: Record<string, number>;
   deletedHighlights: Record<string, Record<string, number>>;
-  fontSizeUpdatedAt: number;
   themeUpdatedAt: number;
 }
 
@@ -106,7 +101,6 @@ export interface SyncBookUpdates {
 }
 
 export interface SyncAppliedChanges {
-  fontSize?: number;
   theme?: "dark" | "light";
   bookUpdates: Record<string, SyncBookUpdates>;
 }
@@ -121,7 +115,10 @@ export interface SyncResult {
 }
 
 const normalizeHighlightColor = (color: unknown): HighlightColor | undefined =>
-  color === "blue" || color === "orange" || color === "pink"
+  color === "blue" ||
+  color === "yellow" ||
+  color === "orange" ||
+  color === "pink"
     ? color
     : undefined;
 
@@ -156,7 +153,6 @@ const getSyncMeta = async (): Promise<LocalSyncMeta> => {
     deletedBooks: { ...(saved?.deletedBooks ?? {}) },
     progressUpdatedAt: { ...(saved?.progressUpdatedAt ?? {}) },
     deletedHighlights: { ...(saved?.deletedHighlights ?? {}) },
-    fontSizeUpdatedAt: saved?.fontSizeUpdatedAt ?? 0,
     themeUpdatedAt: saved?.themeUpdatedAt ?? 0,
   };
 };
@@ -423,14 +419,10 @@ export const clearHighlightTombstone = (
   });
 };
 
-export const touchSettingsMeta = (
-  setting: "fontSize" | "theme",
-): Promise<void> => {
+export const touchSettingsMeta = (setting: "theme"): Promise<void> => {
   const now = Date.now();
   return updateSyncMeta((meta) => {
-    if (setting === "fontSize") {
-      meta.fontSizeUpdatedAt = now;
-    } else {
+    if (setting === "theme") {
       meta.themeUpdatedAt = now;
     }
   });
@@ -546,7 +538,6 @@ const buildLocalCloudData = async (): Promise<{
   localProgress: Record<string, string>;
   localHighlights: Record<string, StoredHighlightItem[]>;
   localStats: Record<string, BookDailyStat[]>;
-  localFontSize: number | null;
   localTheme: "dark" | "light" | null;
   meta: LocalSyncMeta;
 }> => {
@@ -559,7 +550,6 @@ const buildLocalCloudData = async (): Promise<{
   const localProgress: Record<string, string> = {};
   const localHighlights: Record<string, StoredHighlightItem[]> = {};
   const localStats: Record<string, BookDailyStat[]> = {};
-  let localFontSize: number | null = null;
   let localTheme: "dark" | "light" | null = null;
 
   await Promise.all(
@@ -580,9 +570,6 @@ const buildLocalCloudData = async (): Promise<{
         if (Array.isArray(stats)) {
           localStats[key.slice("stats-".length)] = normalizeStatsList(stats);
         }
-      } else if (key === "reader-font-size") {
-        const fs = await localforage.getItem<number>(key);
-        if (typeof fs === "number") localFontSize = fs;
       } else if (key === "reader-theme") {
         const th = await localforage.getItem<"dark" | "light">(key);
         if (th === "dark" || th === "light") localTheme = th;
@@ -688,12 +675,6 @@ const buildLocalCloudData = async (): Promise<{
   }
 
   const settings: SyncSettings = {};
-  if (localFontSize !== null) {
-    settings.fontSize = {
-      value: localFontSize,
-      updatedAt: meta.fontSizeUpdatedAt ?? 0,
-    };
-  }
   if (localTheme !== null) {
     settings.theme = {
       value: localTheme,
@@ -712,7 +693,6 @@ const buildLocalCloudData = async (): Promise<{
     localProgress,
     localHighlights,
     localStats,
-    localFontSize,
     localTheme,
     meta,
   };
@@ -788,18 +768,6 @@ const mergeCloudData = (
   if (!remote) return local;
 
   const settings: SyncSettings = {};
-
-  if (local.settings.fontSize || remote.settings?.fontSize) {
-    const l = local.settings.fontSize;
-    const r = remote.settings?.fontSize;
-    if (!l) {
-      settings.fontSize = r;
-    } else if (!r) {
-      settings.fontSize = l;
-    } else {
-      settings.fontSize = l.updatedAt > r.updatedAt ? l : r;
-    }
-  }
 
   if (local.settings.theme || remote.settings?.theme) {
     const l = local.settings.theme;
@@ -1015,10 +983,9 @@ const applyMergedStateLocally = (
 }> =>
   runSerializedForSyncApply(async () => {
     const freshMeta = await getSyncMeta();
-    const [freshFontSize, freshTheme] = await Promise.all([
-      localforage.getItem<number>("reader-font-size"),
-      localforage.getItem<"dark" | "light">("reader-theme"),
-    ]);
+    const freshTheme = await localforage.getItem<"dark" | "light">(
+      "reader-theme",
+    );
 
     const newMeta: LocalSyncMeta = {
       bookAddedAt: {},
@@ -1027,29 +994,12 @@ const applyMergedStateLocally = (
       deletedBooks: {},
       progressUpdatedAt: {},
       deletedHighlights: {},
-      fontSizeUpdatedAt: freshMeta.fontSizeUpdatedAt,
       themeUpdatedAt: freshMeta.themeUpdatedAt,
     };
 
     const appliedChanges: SyncAppliedChanges = {
       bookUpdates: {},
     };
-
-    if (merged.settings.fontSize) {
-      const mergedFsTs = merged.settings.fontSize.updatedAt ?? 0;
-      if (freshMeta.fontSizeUpdatedAt > mergedFsTs) {
-        newMeta.fontSizeUpdatedAt = freshMeta.fontSizeUpdatedAt;
-      } else {
-        newMeta.fontSizeUpdatedAt = mergedFsTs;
-        if (merged.settings.fontSize.value !== freshFontSize) {
-          await localforage.setItem(
-            "reader-font-size",
-            merged.settings.fontSize.value,
-          );
-          appliedChanges.fontSize = merged.settings.fontSize.value;
-        }
-      }
-    }
 
     if (merged.settings.theme) {
       const mergedThemeTs = merged.settings.theme.updatedAt ?? 0;
@@ -1347,9 +1297,6 @@ const mergeAppliedChanges = (
   target: SyncAppliedChanges,
   next: SyncAppliedChanges,
 ): void => {
-  if (next.fontSize !== undefined) {
-    target.fontSize = next.fontSize;
-  }
   if (next.theme !== undefined) {
     target.theme = next.theme;
   }
@@ -1395,7 +1342,6 @@ const syncMetadataFile = async (dbx: Dropbox): Promise<{
       !remoteData || !canonicalEqual(mergedData, remoteData);
 
     const hasAppliedLocalChanges =
-      combinedAppliedChanges.fontSize !== undefined ||
       combinedAppliedChanges.theme !== undefined ||
       Object.keys(combinedAppliedChanges.bookUpdates).length > 0 ||
       combinedDeletedBookIds.size > 0;
@@ -1547,40 +1493,6 @@ const uploadBookBinary = async (
   }
 };
 
-const extractBookDetails = async (
-  arrayBuffer: ArrayBuffer,
-  fallbackName: string,
-): Promise<{ cover: string; title: string }> => {
-  const epubBook = ePub(arrayBuffer);
-  let cover = "";
-  let title = fallbackName;
-
-  try {
-    const coverUrl = await epubBook.coverUrl();
-    if (coverUrl) {
-      const response = await fetch(coverUrl);
-      const blob = await response.blob();
-      cover = await new Promise<string>((resolve) => {
-        const reader = new FileReader();
-        reader.onloadend = () => resolve((reader.result as string) || "");
-        reader.readAsDataURL(blob);
-      });
-      URL.revokeObjectURL(coverUrl);
-    }
-
-    const metadata = await epubBook.loaded.metadata.catch(() => null);
-    if (metadata?.title) {
-      title = metadata.title;
-    }
-  } catch (err) {
-    console.warn("Could not extract EPUB cover/metadata:", err);
-  } finally {
-    epubBook.destroy();
-  }
-
-  return { cover, title };
-};
-
 export const syncWithDropbox = async (): Promise<SyncResult> => {
   const dbx = await getDropboxClient();
 
@@ -1642,7 +1554,7 @@ export const syncWithDropbox = async (): Promise<SyncResult> => {
         const blob = readDownloadedBlob(res.result as any);
         const arrayBuffer = await blob.arrayBuffer();
         const cloudName = mergedData.books[bookId]?.name || entry.name;
-        const { cover, title } = await extractBookDetails(arrayBuffer, cloudName);
+        const { cover, title } = await extractEpubDetails(arrayBuffer, cloudName);
 
         const newBookObj: Book = {
           id: bookId,
