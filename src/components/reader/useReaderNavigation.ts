@@ -3,7 +3,6 @@ import {
   getActiveViewerIframe,
   isEpubContainerVerticallyScrollable,
   isIframeDocVerticallyScrollable,
-  type HeldImageState,
   type HighlightGestureState,
   type ScrollAnimTarget,
   type SurfaceClickParams,
@@ -14,8 +13,6 @@ interface UseReaderNavigationParams {
   viewerRef: { readonly current: HTMLDivElement | null };
   activeContentsRef: { readonly current: any };
   scrollAnimTargetRef: { current: ScrollAnimTarget | null };
-  suppressImageTapUntilRef: { readonly current: number };
-  heldImageRef: { readonly current: HeldImageState | null };
   highlightGestureRef: { readonly current: HighlightGestureState };
   hasUserInputRef: { current: boolean };
   showKeybindsRef: { readonly current: boolean };
@@ -44,8 +41,6 @@ export function useReaderNavigation({
   viewerRef,
   activeContentsRef,
   scrollAnimTargetRef,
-  suppressImageTapUntilRef,
-  heldImageRef,
   highlightGestureRef,
   hasUserInputRef,
   showKeybindsRef,
@@ -182,7 +177,7 @@ export function useReaderNavigation({
   const scrollReaderByPercentRef = useRef(scrollReaderByPercent);
   scrollReaderByPercentRef.current = scrollReaderByPercent;
 
-  // Navigation controls: keyboard, clicks, swipes
+  // Navigation controls: keyboard, clicks
   useEffect(() => {
     if (!rendition) return;
 
@@ -360,46 +355,14 @@ export function useReaderNavigation({
       });
     };
 
-    let touchStartX = 0;
-    let touchEndX = 0;
-
-    const handleTouchStart = (e: any) => {
-      touchStartX = e.changedTouches[0].screenX;
-    };
-
-    const handleTouchEnd = (e: any) => {
-      if (
-        heldImageRef.current?.ready ||
-        Date.now() < suppressImageTapUntilRef.current
-      ) {
-        return;
-      }
-      touchEndX = e.changedTouches[0].screenX;
-
-      const swipeDistance = touchStartX - touchEndX;
-      if (swipeDistance > 200) {
-        hasUserInputRef.current = true;
-        scrollAnimTargetRef.current = null;
-        rendition.next();
-      } else if (swipeDistance < -200) {
-        hasUserInputRef.current = true;
-        scrollAnimTargetRef.current = null;
-        rendition.prev();
-      }
-    };
-
     document.addEventListener("keydown", handleKeyDown);
     rendition.on("keydown", handleKeyDown);
     rendition.on("click", handleClick);
-    rendition.on("touchstart", handleTouchStart);
-    rendition.on("touchend", handleTouchEnd);
 
     return () => {
       document.removeEventListener("keydown", handleKeyDown);
       rendition.off("keydown", handleKeyDown);
       rendition.off("click", handleClick);
-      rendition.off("touchstart", handleTouchStart);
-      rendition.off("touchend", handleTouchEnd);
     };
   }, [rendition]);
 }

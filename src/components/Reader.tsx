@@ -421,14 +421,12 @@ export default function Reader({
   );
   closeSidebarOverlayRef.current = () => closeOverlayAndRestore(setShowSidebar);
 
-  // Keyboard shortcuts, A/S smooth scroll, rendition click & horizontal swipe
+  // Keyboard shortcuts, A/S smooth scroll & rendition click
   useReaderNavigation({
     rendition,
     viewerRef,
     activeContentsRef,
     scrollAnimTargetRef,
-    suppressImageTapUntilRef,
-    heldImageRef,
     highlightGestureRef,
     hasUserInputRef,
     showKeybindsRef,
