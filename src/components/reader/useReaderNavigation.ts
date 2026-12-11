@@ -7,9 +7,11 @@ import {
   type ScrollAnimTarget,
   type SurfaceClickParams,
 } from "./readerDomUtils";
+import type { ReadingMode } from "./readerUtils";
 
 interface UseReaderNavigationParams {
   rendition: any;
+  readingModeRef: { readonly current: ReadingMode };
   viewerRef: { readonly current: HTMLDivElement | null };
   activeContentsRef: { readonly current: any };
   scrollAnimTargetRef: { current: ScrollAnimTarget | null };
@@ -24,6 +26,8 @@ interface UseReaderNavigationParams {
   closeSearchOverlayRef: { readonly current: () => void };
   showSidebarRef: { readonly current: boolean };
   closeSidebarOverlayRef: { readonly current: () => void };
+  extendSelectionPickingRef: { readonly current: boolean };
+  cancelExtendSelectionRef: { readonly current: () => void };
   handleCloseRef: { readonly current: () => Promise<void> | void };
   toggleThemeRef: { readonly current: () => void };
   ttsBarOpenRef: { readonly current: boolean };
@@ -38,6 +42,7 @@ interface UseReaderNavigationParams {
 
 export function useReaderNavigation({
   rendition,
+  readingModeRef,
   viewerRef,
   activeContentsRef,
   scrollAnimTargetRef,
@@ -52,6 +57,8 @@ export function useReaderNavigation({
   closeSearchOverlayRef,
   showSidebarRef,
   closeSidebarOverlayRef,
+  extendSelectionPickingRef,
+  cancelExtendSelectionRef,
   handleCloseRef,
   toggleThemeRef,
   ttsBarOpenRef,
@@ -62,6 +69,7 @@ export function useReaderNavigation({
   handleSurfaceClickRef,
 }: UseReaderNavigationParams) {
   const lastTtsKeyStepAtRef = useRef<number>(0);
+  const lastPaginatedKeyTurnAtRef = useRef<number>(0);
 
   const scrollReaderByPercent = (fraction: number, isRepeat = false) => {
     if (!rendition) return;
@@ -177,6 +185,25 @@ export function useReaderNavigation({
   const scrollReaderByPercentRef = useRef(scrollReaderByPercent);
   scrollReaderByPercentRef.current = scrollReaderByPercent;
 
+  const turnPaginatedPageByKey = (dir: "prev" | "next", isRepeat: boolean) => {
+    if (!rendition) return;
+    const now = Date.now();
+    if (isRepeat && now - lastPaginatedKeyTurnAtRef.current < 220) {
+      return;
+    }
+    lastPaginatedKeyTurnAtRef.current = now;
+    if (ttsBarOpenRef.current) {
+      pauseReadAloudRef.current(true);
+    }
+    hasUserInputRef.current = true;
+    scrollAnimTargetRef.current = null;
+    if (dir === "next") {
+      rendition.next();
+    } else {
+      rendition.prev();
+    }
+  };
+
   // Navigation controls: keyboard, clicks
   useEffect(() => {
     if (!rendition) return;
@@ -200,6 +227,10 @@ export function useReaderNavigation({
         }
         if (showSidebarRef.current) {
           closeSidebarOverlayRef.current();
+          return;
+        }
+        if (extendSelectionPickingRef.current) {
+          cancelExtendSelectionRef.current();
           return;
         }
         void handleCloseRef.current();
@@ -240,6 +271,12 @@ export function useReaderNavigation({
         return;
       }
 
+      const isAnyModalOpen =
+        showSearchRef.current ||
+        showSidebarRef.current ||
+        Boolean(noteModalRef.current) ||
+        showKeybindsRef.current;
+
       const lowerKey = e.key.toLowerCase();
       if (
         !e.ctrlKey &&
@@ -247,15 +284,14 @@ export function useReaderNavigation({
         !e.altKey &&
         (lowerKey === "a" || lowerKey === "s")
       ) {
-        if (
-          showSearchRef.current ||
-          showSidebarRef.current ||
-          noteModalRef.current ||
-          showKeybindsRef.current
-        ) {
+        if (isAnyModalOpen) {
           return;
         }
         e.preventDefault();
+        if (readingModeRef.current === "paginated") {
+          turnPaginatedPageByKey(lowerKey === "a" ? "prev" : "next", e.repeat);
+          return;
+        }
         scrollReaderByPercentRef.current(
           lowerKey === "a" ? -0.3 : 0.3,
           e.repeat,
@@ -265,10 +301,8 @@ export function useReaderNavigation({
 
       const isTtsKeyboardActive =
         ttsBarOpenRef.current &&
-        !showSearchRef.current &&
-        !showSidebarRef.current &&
-        !noteModalRef.current &&
-        !showKeybindsRef.current;
+        !isAnyModalOpen &&
+        !extendSelectionPickingRef.current;
 
       if (e.code === "Space") {
         if (
@@ -288,7 +322,11 @@ export function useReaderNavigation({
           e.preventDefault();
           return;
         }
-        if (ttsBarOpenRef.current && e.shiftKey) {
+        if (isAnyModalOpen) {
+          return;
+        }
+        e.preventDefault();
+        if (ttsBarOpenRef.current) {
           pauseReadAloudRef.current(true);
         }
         hasUserInputRef.current = true;
@@ -313,6 +351,22 @@ export function useReaderNavigation({
         }
         lastTtsKeyStepAtRef.current = now;
         ttsStepRef.current(e.code === "ArrowLeft" ? -1 : 1);
+      } else if (
+        readingModeRef.current === "paginated" &&
+        !isAnyModalOpen &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        (e.code === "ArrowLeft" ||
+          e.code === "ArrowRight" ||
+          e.code === "PageUp" ||
+          e.code === "PageDown")
+      ) {
+        e.preventDefault();
+        turnPaginatedPageByKey(
+          e.code === "ArrowLeft" || e.code === "PageUp" ? "prev" : "next",
+          e.repeat,
+        );
       } else if (
         e.code === "ArrowUp" ||
         e.code === "ArrowDown" ||

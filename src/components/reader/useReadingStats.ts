@@ -166,13 +166,15 @@ export function useReadingStats({
     };
   }, [book, rendition, bookId]);
 
-  const resetReadingStats = () => {
+  const resetReadingStats = (preserveUserMoved = false) => {
     readingAnchorRef.current = null;
     accumulatedActiveMsRef.current = 0;
     visibleSinceRef.current =
       document.visibilityState === "visible" ? Date.now() : null;
     skipNextReadingTrackRef.current = false;
-    hasUserMovedRef.current = false;
+    if (!preserveUserMoved) {
+      hasUserMovedRef.current = false;
+    }
     restoreIgnoreCfiRef.current = null;
     latestRelocationIdRef.current = 0;
   };

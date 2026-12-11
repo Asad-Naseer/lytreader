@@ -1,3 +1,5 @@
+import type { ReadingMode } from "./readerUtils";
+
 interface ReaderFooterProps {
   isLight: boolean;
   showHeaderFooter: boolean;
@@ -7,12 +9,14 @@ interface ReaderFooterProps {
   currentPercentage: number;
   fontSize: number;
   theme: "dark" | "light";
+  readingMode: ReadingMode;
   showFontMenu: boolean;
   ttsBarOpen: boolean;
   onExpandFooter: () => void;
   onToggleFontMenu: () => void;
   onChangeFontSize: (delta: number) => void;
   onToggleTheme: () => void;
+  onChangeReadingMode: (mode: ReadingMode) => void;
   onOpenReadAloud: () => void;
   onPrevPage: () => void;
   onNextPage: () => void;
@@ -28,24 +32,31 @@ export default function ReaderFooter({
   currentPercentage,
   fontSize,
   theme,
+  readingMode,
   showFontMenu,
   ttsBarOpen,
   onExpandFooter,
   onToggleFontMenu,
   onChangeFontSize,
   onToggleTheme,
+  onChangeReadingMode,
   onOpenReadAloud,
   onPrevPage,
   onNextPage,
   onOpenSearch,
 }: ReaderFooterProps) {
+  const isPaginated = readingMode === "paginated";
+  const showPersistentBar = (!showHeaderFooter && !showSidebar) || isPaginated;
+
   return (
     <>
-      {/* PERSISTENT FOOTER */}
-      {!showHeaderFooter && !showSidebar && (
+      {/* PERSISTENT FOOTER (also keeps viewport height constant in paginated mode) */}
+      {showPersistentBar && (
         <div
-          onClick={onExpandFooter}
-          className={`h-6 w-full shrink-0 flex items-center justify-between px-4 text-[10px] uppercase tracking-widest font-semibold relative z-10 cursor-pointer select-none ${
+          onClick={!showHeaderFooter && !showSidebar ? onExpandFooter : undefined}
+          className={`h-6 w-full shrink-0 flex items-center justify-between px-4 text-[10px] uppercase tracking-widest font-semibold relative z-10 select-none ${
+            !showHeaderFooter && !showSidebar ? "cursor-pointer" : "pointer-events-none opacity-0"
+          } ${
             isLight
               ? "bg-[#fbf5e6] text-stone-500"
               : "bg-[#1c1c1c] text-zinc-500"
@@ -62,13 +73,17 @@ export default function ReaderFooter({
       {/* FOOTER CONTROLS */}
       {showHeaderFooter && (
         <div
-          className={`w-full shrink-0 px-3 py-2 flex items-center justify-between border-t backdrop-blur-md relative z-10 ${
+          className={`${
+            isPaginated
+              ? "absolute bottom-0 left-0 right-0 z-20"
+              : "relative z-10 shrink-0"
+          } w-full px-3 py-2 flex items-center justify-between border-t backdrop-blur-md ${
             isLight
               ? "bg-[#f4ecd8]/92 text-stone-800 border-stone-900/10"
               : "bg-[#18181c]/92 text-zinc-100 border-white/[0.08]"
           }`}
         >
-          {/* Left Side: Typography, Reader Theme & Read Aloud */}
+          {/* Left Side: Typography, Reading Mode, Reader Theme & Read Aloud */}
           <div className="relative w-1/3">
             <button
               onClick={onToggleFontMenu}
@@ -83,7 +98,7 @@ export default function ReaderFooter({
 
             {showFontMenu && (
               <div
-                className={`absolute bottom-full left-0 mb-3 p-3 rounded-2xl shadow-2xl border backdrop-blur-xl flex flex-col gap-2.5 min-w-[160px] ${
+                className={`absolute bottom-full left-0 mb-3 p-3 rounded-2xl shadow-2xl border backdrop-blur-xl flex flex-col gap-2.5 min-w-[180px] ${
                   isLight
                     ? "bg-[#fdfaf3]/95 text-stone-800 border-stone-900/10"
                     : "bg-[#18181c]/95 text-zinc-100 border-white/10"
@@ -112,6 +127,49 @@ export default function ReaderFooter({
                     }`}
                   >
                     +
+                  </button>
+                </div>
+
+                <div
+                  className={`border-t ${
+                    isLight ? "border-stone-900/10" : "border-white/10"
+                  }`}
+                />
+
+                <div
+                  className={`p-1 rounded-xl grid grid-cols-2 gap-1 ${
+                    isLight ? "bg-stone-900/[0.05]" : "bg-white/[0.06]"
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onChangeReadingMode("scrolled")}
+                    className={`py-1.5 px-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                      readingMode === "scrolled"
+                        ? isLight
+                          ? "bg-white text-stone-900 shadow-sm"
+                          : "bg-white/15 text-white shadow-sm"
+                        : isLight
+                          ? "text-stone-500 hover:text-stone-800"
+                          : "text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    Scrolled
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeReadingMode("paginated")}
+                    className={`py-1.5 px-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                      readingMode === "paginated"
+                        ? isLight
+                          ? "bg-white text-stone-900 shadow-sm"
+                          : "bg-white/15 text-white shadow-sm"
+                        : isLight
+                          ? "text-stone-500 hover:text-stone-800"
+                          : "text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    Paged
                   </button>
                 </div>
 

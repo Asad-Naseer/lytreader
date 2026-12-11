@@ -85,16 +85,18 @@ export function KeybindsModal({ isOpen, onClose, isLight }: KeybindsModalProps) 
   ];
 
   const readerKeybinds: KeybindEntry[] = [
-    { keys: ["A"], description: "Scroll 30% up" },
-    { keys: ["S"], description: "Scroll 30% down" },
-    { keys: ["Space"], description: "Next page" },
-    { keys: ["Shift", "Space"], description: "Previous page" },
+    { keys: ["A"], description: "Scroll 30% up (Previous page in Paged)" },
+    { keys: ["S"], description: "Scroll 30% down (Next page in Paged)" },
+    { keys: ["←"], description: "Previous page (Paged mode)" },
+    { keys: ["→"], description: "Next page (Paged mode)" },
+    { keys: ["Space"], description: "Next page / chapter" },
+    { keys: ["Shift", "Space"], description: "Previous page / chapter" },
     {
       keys: ["Shift", "T"],
       altKeys: ["Caps Lock", "T"],
       description: "Toggle reader theme",
     },
-    { keys: ["Esc"], description: "Close menu or return to shelf" },
+    { keys: ["Esc"], description: "Cancel / close menu or return to shelf" },
   ];
 
   const readAloudKeybinds: KeybindEntry[] = [

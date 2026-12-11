@@ -1,5 +1,7 @@
 import type { HighlightColor } from "../../utils/sync";
 
+export type ReadingMode = "scrolled" | "paginated";
+
 export interface TocItem {
   id: string;
   href: string;
@@ -17,6 +19,14 @@ export interface HighlightItem {
   note?: string;
   noteUpdatedAt?: number;
   createdAt?: number;
+}
+
+export interface ExtendSelectionState {
+  anchorCfi: string;
+  spineIndex: number | null;
+  isPicking: boolean;
+  existingHighlight: HighlightItem | null;
+  chapterMismatchNotice?: boolean;
 }
 
 export interface SearchResult {

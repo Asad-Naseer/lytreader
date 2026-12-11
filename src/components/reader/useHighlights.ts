@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { EpubCFI } from "epubjs";
 import localforage from "localforage";
 import {
   clearHighlightTombstone,
@@ -11,15 +12,19 @@ import {
   sortHighlightsDescending,
   type ContextCardAnchor,
   type DeleteMenuState,
+  type ExtendSelectionState,
   type HighlightItem,
   type NoteModalState,
   type TocItem,
 } from "./readerUtils";
 import {
+  adjustDomRangeWithTarget,
   createInitialHighlightGestureState,
   getCardAnchorFromPoint,
   getCardAnchorFromRect,
   getScrollOffsets,
+  getVisibleRectForRange,
+  getWordRangeAtPoint,
   type HighlightGestureState,
 } from "./readerDomUtils";
 
@@ -35,6 +40,7 @@ interface UseHighlightsParams {
   showSidebar: boolean;
   sidebarTab: "toc" | "highlights" | "photos";
   clearPendingBarToggleTimer: () => void;
+  onEnterExtendMode?: () => void;
   onPrepareNoteOverlay: () => void;
   onCloseNoteOverlay: (closeFn: () => void) => void;
 }
@@ -51,6 +57,7 @@ export function useHighlights({
   showSidebar,
   sidebarTab,
   clearPendingBarToggleTimer,
+  onEnterExtendMode,
   onPrepareNoteOverlay,
   onCloseNoteOverlay,
 }: UseHighlightsParams) {
@@ -69,6 +76,19 @@ export function useHighlights({
 
   const [contextCardAnchor, setContextCardAnchor] =
     useState<ContextCardAnchor | null>(null);
+
+  const [extendSelection, setExtendSelection] =
+    useState<ExtendSelectionState | null>(null);
+  const extendSelectionRef = useRef<ExtendSelectionState | null>(null);
+  extendSelectionRef.current = extendSelection;
+  const extendSelectionPickingRef = useRef<boolean>(false);
+  extendSelectionPickingRef.current = Boolean(extendSelection?.isPicking);
+
+  const [isExtendingExisting, setIsExtendingExisting] =
+    useState<boolean>(false);
+  const extendedExistingHighlightRef = useRef<HighlightItem | null>(null);
+  const hiddenExistingForPreviewRef = useRef<HighlightItem | null>(null);
+  const previewHighlightCfiRef = useRef<string | null>(null);
 
   const pendingHighlight = useRef<{ cfi: string; contents: any } | null>(null);
   const pendingHighlightSaveRef = useRef<Map<string, Promise<void>>>(new Map());
@@ -131,10 +151,400 @@ export function useHighlights({
     };
   }, []);
 
+  const getContentsForDoc = (targetDoc: Document | null) => {
+    if (!targetDoc) return activeContentsRef.current;
+    if (activeContentsRef.current?.document === targetDoc) {
+      return activeContentsRef.current;
+    }
+    try {
+      const raw = rendition?.getContents?.();
+      const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
+      return (
+        list.find((c: any) => c?.document === targetDoc) ??
+        activeContentsRef.current
+      );
+    } catch {
+      return activeContentsRef.current;
+    }
+  };
+
+  const getSpineIndexForCfi = (cfi: string | null | undefined): number | null => {
+    if (!cfi || !book?.spine) return null;
+    try {
+      const item = book.spine.get(cfi);
+      return typeof item?.index === "number" ? item.index : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const attachPreviewAnnotation = (targetRendition: any, cfi: string) => {
+    if (!targetRendition || !cfi) return;
+    if (renderedHighlightColorsRef.current.has(cfi)) return;
+    const previewColor = normalizeHighlightColor(
+      extendedExistingHighlightRef.current?.color,
+    );
+    try {
+      targetRendition.annotations.remove(cfi, "highlight");
+    } catch {
+      // Ignore
+    }
+    try {
+      targetRendition.annotations.add(
+        "highlight",
+        cfi,
+        {},
+        undefined,
+        "epubjs-hl-preview",
+        {
+          fill: HIGHLIGHT_COLOR_CONFIG[previewColor].fill,
+          "fill-opacity": "1",
+          opacity: "0.3",
+          "mix-blend-mode": "normal",
+        },
+      );
+    } catch {
+      // Will also re-attach on next rendered event if section isn't mounted yet
+    }
+  };
+
+  const clearPreviewHighlight = () => {
+    const previewCfi = previewHighlightCfiRef.current;
+    if (!previewCfi) return;
+    previewHighlightCfiRef.current = null;
+    if (renderedHighlightColorsRef.current.has(previewCfi)) return;
+    try {
+      rendition?.annotations?.remove(previewCfi, "highlight");
+    } catch {
+      // Ignore if view isn't rendered
+    }
+  };
+
+  const restoreHiddenExistingAnnotation = () => {
+    const hidden = hiddenExistingForPreviewRef.current;
+    if (!hidden || !rendition) return;
+    hiddenExistingForPreviewRef.current = null;
+    try {
+      attachHighlightAnnotation(
+        rendition,
+        hidden.cfi,
+        normalizeHighlightColor(hidden.color),
+      );
+    } catch {
+      // Will also be applied on next `rendered` event
+    }
+  };
+
+  const hideExistingAnnotationForPreview = (hl: HighlightItem) => {
+    if (hiddenExistingForPreviewRef.current?.cfi === hl.cfi) return;
+    restoreHiddenExistingAnnotation();
+    hiddenExistingForPreviewRef.current = hl;
+    renderedHighlightColorsRef.current.delete(hl.cfi);
+    try {
+      rendition?.annotations?.remove(hl.cfi, "highlight");
+    } catch {
+      // Ignore
+    }
+  };
+
+  const setPreviewHighlight = (cfi: string | null) => {
+    clearPreviewHighlight();
+
+    const oldHl = extendedExistingHighlightRef.current;
+    if (oldHl && cfi && cfi !== oldHl.cfi) {
+      hideExistingAnnotationForPreview(oldHl);
+    } else if (oldHl && (!cfi || cfi === oldHl.cfi)) {
+      restoreHiddenExistingAnnotation();
+    }
+
+    if (!cfi || !rendition) return;
+    if (renderedHighlightColorsRef.current.has(cfi)) {
+      return;
+    }
+    previewHighlightCfiRef.current = cfi;
+    attachPreviewAnnotation(rendition, cfi);
+  };
+
+  const resolveRangeInDoc = (
+    cfi: string,
+    doc: Document,
+    contents: any,
+  ): Range | null => {
+    try {
+      const r = contents?.range?.(cfi);
+      if (r && r.startContainer?.ownerDocument === doc) {
+        return r;
+      }
+    } catch {
+      // Fallback below
+    }
+    try {
+      const parsed = new EpubCFI(cfi);
+      const r = parsed.toRange(doc);
+      if (r && r.startContainer?.ownerDocument === doc) {
+        return r;
+      }
+    } catch {
+      // Ignore
+    }
+    return null;
+  };
+
+  const completeExtendWithRange = (
+    targetRange: Range,
+    contents: any,
+    preferredPoint?: { x: number; y: number } | null,
+    isPointTap = false,
+  ): boolean => {
+    const extendState = extendSelectionRef.current;
+    const doc =
+      targetRange.startContainer?.ownerDocument ||
+      contents?.document ||
+      lastTapDocRef.current;
+    if (!extendState || !doc) return false;
+
+    const targetContents = contents || getContentsForDoc(doc);
+    let targetSpineIndex =
+      typeof targetContents?.sectionIndex === "number"
+        ? targetContents.sectionIndex
+        : null;
+
+    if (targetSpineIndex === null && targetContents?.cfiFromRange) {
+      try {
+        const rawTargetCfi = targetContents.cfiFromRange(targetRange);
+        const targetCfi =
+          typeof rawTargetCfi === "string"
+            ? rawTargetCfi
+            : rawTargetCfi?.toString?.() ?? "";
+        targetSpineIndex = getSpineIndexForCfi(targetCfi);
+      } catch {
+        targetSpineIndex = null;
+      }
+    }
+
+    if (
+      extendState.spineIndex !== null &&
+      targetSpineIndex !== null &&
+      extendState.spineIndex !== targetSpineIndex
+    ) {
+      doc.defaultView?.getSelection()?.removeAllRanges();
+      setExtendSelection((prev) =>
+        prev ? { ...prev, chapterMismatchNotice: true } : prev,
+      );
+      return false;
+    }
+
+    const anchorRange = resolveRangeInDoc(
+      extendState.anchorCfi,
+      doc,
+      targetContents,
+    );
+    if (!anchorRange) {
+      doc.defaultView?.getSelection()?.removeAllRanges();
+      setExtendSelection((prev) =>
+        prev ? { ...prev, chapterMismatchNotice: true } : prev,
+      );
+      return false;
+    }
+
+    const adjustedRange = adjustDomRangeWithTarget(
+      doc,
+      anchorRange,
+      targetRange,
+      isPointTap,
+    );
+    if (!adjustedRange) return false;
+
+    const adjustedText = adjustedRange.toString().replace(/\s+/g, " ").trim();
+    if (!adjustedText) return false;
+
+    let adjustedCfi = "";
+    try {
+      const rawAdjusted = targetContents?.cfiFromRange?.(adjustedRange);
+      adjustedCfi =
+        typeof rawAdjusted === "string"
+          ? rawAdjusted
+          : rawAdjusted?.toString?.() ?? "";
+    } catch {
+      adjustedCfi = "";
+    }
+    if (!adjustedCfi) return false;
+
+    clearPendingBarToggleTimer();
+    clearSelectionCommitTimer();
+    clearSelectionEmptyTimer();
+    clearPointerSelectionDismissTimer();
+    dismissedSelectionOnPointerRef.current = false;
+    lastSelectedAtRef.current = Date.now();
+    committedSelectionCfiRef.current = adjustedCfi;
+    pendingSelectionRef.current = null;
+
+    doc.defaultView?.getSelection()?.removeAllRanges();
+
+    setExtendSelection(null);
+    setDeleteMenu(null);
+    setPreviewHighlight(adjustedCfi);
+    pendingHighlight.current = { cfi: adjustedCfi, contents: targetContents };
+    setSelectionText(adjustedText);
+
+    const iframeEl =
+      targetContents?.window?.frameElement ||
+      (doc.defaultView?.frameElement as Element | null) ||
+      viewerRef.current?.querySelector("iframe");
+    const anchorRect =
+      getVisibleRectForRange(
+        targetRange,
+        readerViewportRef.current,
+        iframeEl,
+        preferredPoint,
+      ) || targetRange.getBoundingClientRect?.();
+
+    if (anchorRect) {
+      setContextCardAnchor(
+        getCardAnchorFromRect(readerViewportRef.current, anchorRect, iframeEl),
+      );
+    } else if (preferredPoint) {
+      setContextCardAnchor(
+        getCardAnchorFromPoint(
+          readerViewportRef.current,
+          preferredPoint.x,
+          preferredPoint.y,
+          iframeEl,
+        ),
+      );
+    }
+
+    return true;
+  };
+
+  const handlePickExtendPoint = (
+    clickDoc: Document,
+    clientX: number,
+    clientY: number,
+  ): boolean => {
+    if (!extendSelectionRef.current?.isPicking) return false;
+    const wordRange = getWordRangeAtPoint(clickDoc, clientX, clientY);
+    if (!wordRange) return false;
+    const contents = getContentsForDoc(clickDoc);
+    return completeExtendWithRange(
+      wordRange,
+      contents,
+      { x: clientX, y: clientY },
+      true,
+    );
+  };
+
+  const handleStartExtendSelection = () => {
+    const pending = pendingHighlight.current;
+    if (!pending) return;
+
+    const { cfi, contents } = pending;
+    const spineIndex =
+      getSpineIndexForCfi(cfi) ??
+      (typeof contents?.sectionIndex === "number"
+        ? contents.sectionIndex
+        : null);
+
+    clearSelectionCommitTimer();
+    clearSelectionEmptyTimer();
+    clearPointerSelectionDismissTimer();
+    dismissedSelectionOnPointerRef.current = false;
+    pendingSelectionRef.current = null;
+    committedSelectionCfiRef.current = null;
+
+    contents?.window?.getSelection()?.removeAllRanges();
+    pendingHighlight.current = null;
+    setSelectionText("");
+    setDeleteMenu(null);
+    setContextCardAnchor(null);
+
+    setPreviewHighlight(cfi);
+    onEnterExtendMode?.();
+    setExtendSelection({
+      anchorCfi: cfi,
+      spineIndex,
+      isPicking: true,
+      existingHighlight: extendedExistingHighlightRef.current,
+      chapterMismatchNotice: false,
+    });
+  };
+
+  const handleStartExtendHighlight = async (cfi: string) => {
+    const pendingSave = pendingHighlightSaveRef.current.get(cfi);
+    if (pendingSave) {
+      await pendingSave;
+    }
+
+    let existing = highlightsByCfiRef.current.get(cfi);
+    if (!existing) {
+      const saved =
+        (await localforage.getItem<HighlightItem[]>(bookHighlightsKey)) || [];
+      const map = new Map<string, HighlightItem>();
+      for (const h of saved) {
+        map.set(h.cfi, h);
+      }
+      highlightsByCfiRef.current = map;
+      existing = map.get(cfi);
+    }
+
+    const fallbackExisting: HighlightItem = existing ?? {
+      cfi,
+      text: "",
+      color: "blue",
+    };
+
+    const spineIndex =
+      getSpineIndexForCfi(cfi) ??
+      (typeof activeContentsRef.current?.sectionIndex === "number"
+        ? activeContentsRef.current.sectionIndex
+        : null);
+
+    clearSelectionCommitTimer();
+    clearSelectionEmptyTimer();
+    clearPointerSelectionDismissTimer();
+    dismissedSelectionOnPointerRef.current = false;
+    clearPendingBarToggleTimer();
+    pendingHighlight.current = null;
+    setSelectionText("");
+    setDeleteMenu(null);
+    setContextCardAnchor(null);
+
+    extendedExistingHighlightRef.current = fallbackExisting;
+    setIsExtendingExisting(true);
+    clearPreviewHighlight();
+    onEnterExtendMode?.();
+    setExtendSelection({
+      anchorCfi: cfi,
+      spineIndex,
+      isPicking: true,
+      existingHighlight: fallbackExisting,
+      chapterMismatchNotice: false,
+    });
+  };
+
+  const cancelExtendSelection = () => {
+    clearPreviewHighlight();
+    restoreHiddenExistingAnnotation();
+    extendedExistingHighlightRef.current = null;
+    setIsExtendingExisting(false);
+    setExtendSelection(null);
+    pendingHighlight.current?.contents?.window
+      ?.getSelection()
+      ?.removeAllRanges();
+    pendingHighlight.current = null;
+    setSelectionText("");
+    setContextCardAnchor(null);
+  };
+  const cancelExtendSelectionRef = useRef(cancelExtendSelection);
+  cancelExtendSelectionRef.current = cancelExtendSelection;
+
   const scheduleSelectionEmptyCleanup = (targetDoc: Document | null) => {
     if (pendingHighlight.current && !selectionEmptyTimerRef.current) {
       selectionEmptyTimerRef.current = setTimeout(() => {
         selectionEmptyTimerRef.current = null;
+        if (previewHighlightCfiRef.current || extendedExistingHighlightRef.current) {
+          return;
+        }
         const currentSel = targetDoc?.defaultView?.getSelection();
         const currentText =
           currentSel && !currentSel.isCollapsed
@@ -168,11 +578,13 @@ export function useHighlights({
     clearPendingBarToggleTimer();
     lastSelectedAtRef.current = Date.now();
     committedSelectionCfiRef.current = cfiRange;
-    const rect =
-      range?.getBoundingClientRect?.() || range?.getClientRects?.()?.[0];
     const iframeEl =
       contents?.window?.frameElement ||
       viewerRef.current?.querySelector("iframe");
+    const rect =
+      getVisibleRectForRange(range, readerViewportRef.current, iframeEl) ||
+      range?.getBoundingClientRect?.() ||
+      range?.getClientRects?.()?.[0];
 
     setDeleteMenu(null);
     pendingHighlight.current = { cfi: cfiRange, contents };
@@ -225,6 +637,12 @@ export function useHighlights({
         return;
       }
 
+      if (extendSelectionRef.current?.isPicking) {
+        pendingSelectionRef.current = null;
+        completeExtendWithRange(range, contents, null, false);
+        return;
+      }
+
       let cfiRange: string | null = null;
       try {
         const rawCfi = contents.cfiFromRange?.(range);
@@ -267,6 +685,9 @@ export function useHighlights({
       {},
       (e: MouseEvent | TouchEvent) => {
         if (e.type !== "click") {
+          return;
+        }
+        if (extendSelectionRef.current?.isPicking) {
           return;
         }
 
@@ -359,6 +780,10 @@ export function useHighlights({
           ?.getSelection()
           ?.removeAllRanges();
         pendingHighlight.current = null;
+        clearPreviewHighlight();
+        restoreHiddenExistingAnnotation();
+        extendedExistingHighlightRef.current = null;
+        setIsExtendingExisting(false);
         activeDoc?.defaultView?.getSelection()?.removeAllRanges();
         (activeDoc?.activeElement as HTMLElement | null)?.blur?.();
         setSelectionText("");
@@ -406,6 +831,7 @@ export function useHighlights({
     }
 
     savedHighlights.forEach((hl) => {
+      if (hiddenExistingForPreviewRef.current?.cfi === hl.cfi) return;
       const nextColor = normalizeHighlightColor(hl.color);
       if (renderedHighlightColorsRef.current.get(hl.cfi) !== nextColor) {
         try {
@@ -415,6 +841,10 @@ export function useHighlights({
         }
       }
     });
+
+    if (previewHighlightCfiRef.current) {
+      attachPreviewAnnotation(targetRendition, previewHighlightCfiRef.current);
+    }
 
     setDeleteMenu((prev) => {
       if (!prev) return prev;
@@ -434,9 +864,7 @@ export function useHighlights({
     setHighlightsList(sortedData);
   };
 
-  const finalizeHighlight = async (cfiRange: string) => {
-    if (!rendition || !book) return;
-
+  const resolveHighlightMetadata = async (cfiRange: string) => {
     const range = await book.getRange(cfiRange);
     const text = range.toString();
 
@@ -479,6 +907,15 @@ export function useHighlights({
       console.error("Error fetching chapter title for highlight:", error);
     }
 
+    return { text, chapter, percentage };
+  };
+
+  const finalizeHighlight = async (cfiRange: string) => {
+    if (!rendition || !book) return;
+
+    const { text, chapter, percentage } =
+      await resolveHighlightMetadata(cfiRange);
+
     const existingHighlights: HighlightItem[] =
       (await localforage.getItem(bookHighlightsKey)) || [];
 
@@ -496,6 +933,54 @@ export function useHighlights({
       await clearHighlightTombstone(bookId, cfiRange);
       highlightsByCfiRef.current.set(cfiRange, newHighlight);
     }
+  };
+
+  const updateExtendedHighlight = async (
+    oldHighlight: HighlightItem,
+    newCfi: string,
+  ) => {
+    if (!rendition || !book) return;
+
+    const pendingOldSave = pendingHighlightSaveRef.current.get(oldHighlight.cfi);
+    if (pendingOldSave) {
+      await pendingOldSave;
+    }
+
+    const { text, chapter, percentage } =
+      await resolveHighlightMetadata(newCfi);
+
+    const existingHighlights: HighlightItem[] =
+      (await localforage.getItem(bookHighlightsKey)) || [];
+    const latestOld =
+      existingHighlights.find((h) => h.cfi === oldHighlight.cfi) ??
+      oldHighlight;
+
+    const filtered = existingHighlights.filter(
+      (h) => h.cfi !== oldHighlight.cfi && h.cfi !== newCfi,
+    );
+    const updatedHighlight: HighlightItem = {
+      ...latestOld,
+      cfi: newCfi,
+      text,
+      chapter,
+      percentage,
+      color: normalizeHighlightColor(latestOld.color),
+      createdAt: Date.now(),
+    };
+    filtered.push(updatedHighlight);
+
+    await localforage.setItem(bookHighlightsKey, filtered);
+    if (oldHighlight.cfi !== newCfi) {
+      await recordHighlightTombstone(bookId, oldHighlight.cfi);
+    }
+    await clearHighlightTombstone(bookId, newCfi);
+
+    const map = new Map<string, HighlightItem>();
+    for (const h of filtered) {
+      map.set(h.cfi, h);
+    }
+    highlightsByCfiRef.current = map;
+    setHighlightsList(sortHighlightsDescending(filtered));
   };
 
   useEffect(() => {
@@ -559,12 +1044,17 @@ export function useHighlights({
       }
 
       savedHighlights.forEach((hl) => {
+        if (hiddenExistingForPreviewRef.current?.cfi === hl.cfi) return;
         attachHighlightAnnotation(
           rendition,
           hl.cfi,
           normalizeHighlightColor(hl.color),
         );
       });
+
+      if (previewHighlightCfiRef.current) {
+        attachPreviewAnnotation(rendition, previewHighlightCfiRef.current);
+      }
 
       console.log(`Applied ${savedHighlights.length} highlights`);
     };
@@ -740,6 +1230,12 @@ export function useHighlights({
     pendingSelectionRef.current = null;
     committedSelectionCfiRef.current = null;
 
+    clearPreviewHighlight();
+    restoreHiddenExistingAnnotation();
+    extendedExistingHighlightRef.current = null;
+    setIsExtendingExisting(false);
+    setExtendSelection(null);
+
     pendingHighlight.current?.contents?.window
       ?.getSelection()
       ?.removeAllRanges();
@@ -765,6 +1261,49 @@ export function useHighlights({
     pendingHighlight.current = null;
     setSelectionText("");
 
+    clearPreviewHighlight();
+
+    const hiddenOld = hiddenExistingForPreviewRef.current;
+    hiddenExistingForPreviewRef.current = null;
+    const oldHighlight = extendedExistingHighlightRef.current || hiddenOld;
+    extendedExistingHighlightRef.current = null;
+    setIsExtendingExisting(false);
+    setExtendSelection(null);
+
+    if (oldHighlight) {
+      const existingColor = normalizeHighlightColor(oldHighlight.color);
+      if (oldHighlight.cfi !== cfi) {
+        try {
+          rendition.annotations.remove(oldHighlight.cfi, "highlight");
+        } catch {
+          // Ignore
+        }
+        renderedHighlightColorsRef.current.delete(oldHighlight.cfi);
+        highlightsByCfiRef.current.delete(oldHighlight.cfi);
+
+        attachHighlightAnnotation(rendition, cfi, existingColor);
+
+        const savePromise = updateExtendedHighlight(oldHighlight, cfi).finally(
+          () => {
+            if (pendingHighlightSaveRef.current.get(cfi) === savePromise) {
+              pendingHighlightSaveRef.current.delete(cfi);
+            }
+          },
+        );
+        pendingHighlightSaveRef.current.set(cfi, savePromise);
+      } else {
+        attachHighlightAnnotation(rendition, cfi, existingColor);
+      }
+
+      setDeleteMenu({
+        cfi,
+        hasNote: Boolean(oldHighlight.note?.trim()),
+        color: existingColor,
+        showColors: false,
+      });
+      return;
+    }
+
     attachHighlightAnnotation(rendition, cfi, "blue");
 
     const savePromise = finalizeHighlight(cfi).finally(() => {
@@ -784,6 +1323,11 @@ export function useHighlights({
   };
 
   const clearSelectionAndMenusForSync = () => {
+    clearPreviewHighlight();
+    hiddenExistingForPreviewRef.current = null;
+    extendedExistingHighlightRef.current = null;
+    setIsExtendingExisting(false);
+    setExtendSelection(null);
     pendingHighlight.current?.contents?.window
       ?.getSelection()
       ?.removeAllRanges();
@@ -794,6 +1338,11 @@ export function useHighlights({
   };
 
   const resetHighlightsForNewBook = (isCancelled: () => boolean) => {
+    previewHighlightCfiRef.current = null;
+    hiddenExistingForPreviewRef.current = null;
+    extendedExistingHighlightRef.current = null;
+    setIsExtendingExisting(false);
+    setExtendSelection(null);
     renderedHighlightColorsRef.current = new Map();
     highlightsByCfiRef.current = new Map();
     pendingHighlightSaveRef.current = new Map();
@@ -837,6 +1386,10 @@ export function useHighlights({
     noteModalRef,
     contextCardAnchor,
     setContextCardAnchor,
+    extendSelection,
+    extendSelectionRef,
+    extendSelectionPickingRef,
+    isExtendingExisting,
     pendingHighlight,
     lastTapViewportRef,
     highlightGestureRef,
@@ -864,6 +1417,11 @@ export function useHighlights({
     closeNoteModalRef,
     closeContextUI,
     closeContextUIRef,
+    handleStartExtendSelection,
+    handleStartExtendHighlight,
+    handlePickExtendPoint,
+    cancelExtendSelection,
+    cancelExtendSelectionRef,
     handleFinalizePendingHighlight,
     clearSelectionAndMenusForSync,
     resetHighlightsForNewBook,

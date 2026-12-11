@@ -1,17 +1,21 @@
 interface ReaderTopBarProps {
   isLight: boolean;
+  overlay?: boolean;
   onOpenMenu: () => void;
   onClose: () => void;
 }
 
 export default function ReaderTopBar({
   isLight,
+  overlay = false,
   onOpenMenu,
   onClose,
 }: ReaderTopBarProps) {
   return (
     <div
-      className={`relative z-10 w-full shrink-0 flex justify-between items-center px-3 py-2.5 border-b backdrop-blur-md shadow-sm ${
+      className={`${
+        overlay ? "absolute top-0 left-0 right-0 z-20" : "relative z-10 shrink-0"
+      } w-full flex justify-between items-center px-3 py-2.5 border-b backdrop-blur-md shadow-sm ${
         isLight
           ? "bg-[#f4ecd8]/92 text-stone-800 border-stone-900/10"
           : "bg-[#18181c]/92 text-zinc-100 border-white/[0.08]"

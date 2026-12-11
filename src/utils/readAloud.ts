@@ -1,3 +1,5 @@
+import type { ReadingMode } from "../components/reader/readerUtils";
+
 export const PIPER_VOICE_ID = "en_GB-jenny_dioco-medium";
 
 export const TTS_SPEED_OPTIONS = [0.85, 1, 1.25, 1.5, 1.75, 2] as const;
@@ -359,10 +361,47 @@ export const extractChapterSentences = (
   return sentences;
 };
 
+export const isRangeInPaginatedViewport = (
+  range: Range | null | undefined,
+  viewerEl: HTMLElement | null | undefined,
+  doc: Document | null | undefined,
+): boolean => {
+  if (!range || !viewerEl || !doc?.defaultView) return true;
+  const rects = Array.from(range.getClientRects()).filter(
+    (r) => r.width > 0 && r.height > 0,
+  );
+  if (rects.length === 0) return true;
+
+  const epubContainer = viewerEl.querySelector(
+    ".epub-container",
+  ) as HTMLElement | null;
+  const viewportEl = epubContainer || viewerEl;
+  const viewportRect = viewportEl.getBoundingClientRect();
+  const iframeEl = doc.defaultView.frameElement as HTMLElement | null;
+  const iframeRect = iframeEl?.getBoundingClientRect();
+  const offsetLeft = iframeRect ? iframeRect.left : 0;
+  const offsetTop = iframeRect ? iframeRect.top : 0;
+
+  // Check the start rect so multi-column wrapping sentences stay on their starting page until the next sentence starts
+  const firstRect = rects[0];
+  const leftInView = offsetLeft + firstRect.left - viewportRect.left;
+  const rightInView = offsetLeft + firstRect.right - viewportRect.left;
+  const topInView = offsetTop + firstRect.top - viewportRect.top;
+  const bottomInView = offsetTop + firstRect.bottom - viewportRect.top;
+
+  return (
+    rightInView > 4 &&
+    leftInView < viewportRect.width - 4 &&
+    bottomInView > 4 &&
+    topInView < viewportRect.height - 4
+  );
+};
+
 export const findStartingSentenceIndex = (
   sentences: ReadAloudSentence[],
   viewerEl: HTMLElement | null | undefined,
   doc: Document | null | undefined,
+  readingMode: ReadingMode = "scrolled",
 ): number => {
   if (sentences.length === 0) return 0;
   if (!viewerEl || !doc?.defaultView) return 0;
@@ -374,7 +413,31 @@ export const findStartingSentenceIndex = (
   const viewportRect = viewportEl.getBoundingClientRect();
   const iframeEl = doc.defaultView.frameElement as HTMLElement | null;
   const iframeRect = iframeEl?.getBoundingClientRect();
+  const offsetLeft = iframeRect ? iframeRect.left : 0;
   const offsetTop = iframeRect ? iframeRect.top : 0;
+
+  if (readingMode === "paginated") {
+    for (let i = 0; i < sentences.length; i++) {
+      const rects = sentences[i].range.getClientRects();
+      for (let j = 0; j < rects.length; j++) {
+        const r = rects[j];
+        if (r.width <= 0 || r.height <= 0) continue;
+        const leftInView = offsetLeft + r.left - viewportRect.left;
+        const rightInView = offsetLeft + r.right - viewportRect.left;
+        const topInView = offsetTop + r.top - viewportRect.top;
+        const bottomInView = offsetTop + r.bottom - viewportRect.top;
+        if (
+          rightInView > 12 &&
+          leftInView < viewportRect.width - 12 &&
+          bottomInView > 12 &&
+          topInView < viewportRect.height - 12
+        ) {
+          return i;
+        }
+      }
+    }
+    return 0;
+  }
 
   for (let i = 0; i < sentences.length; i++) {
     const rect = sentences[i].range.getBoundingClientRect();
@@ -398,13 +461,14 @@ export const findSentenceIndexAtPoint = (
   if (!doc?.body || sentences.length === 0) return -1;
   if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return -1;
 
+  const docElRect = doc.documentElement?.getBoundingClientRect();
   const bodyRect = doc.body.getBoundingClientRect();
-  if (
-    clientX < bodyRect.left ||
-    clientX > bodyRect.right ||
-    clientY < bodyRect.top - 8 ||
-    clientY > bodyRect.bottom + 8
-  ) {
+  const minTop = Math.min(bodyRect.top, docElRect?.top ?? bodyRect.top);
+  const maxBottom = Math.max(
+    bodyRect.bottom,
+    docElRect?.bottom ?? bodyRect.bottom,
+  );
+  if (clientY < minTop - 8 || clientY > maxBottom + 8) {
     return -1;
   }
 
@@ -618,7 +682,9 @@ export const scrollSentenceIntoView = (
   range: Range | null | undefined,
   viewerEl: HTMLElement | null | undefined,
   doc: Document | null | undefined,
+  readingMode: ReadingMode = "scrolled",
 ) => {
+  if (readingMode === "paginated") return;
   if (!range || !viewerEl || !doc?.defaultView) return;
 
   const rect = range.getBoundingClientRect();

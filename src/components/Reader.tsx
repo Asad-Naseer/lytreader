@@ -3,7 +3,7 @@ import { useRef, useState, useEffect } from "react";
 import ePub from "epubjs";
 import localforage from "localforage";
 import { touchProgressMeta, touchSettingsMeta } from "../utils/sync";
-import type { TocItem } from "./reader/readerUtils";
+import type { ReadingMode, TocItem } from "./reader/readerUtils";
 import { useReadAloud } from "./reader/useReadAloud";
 import { applyThemeToDocument } from "./reader/readerTheme";
 import {
@@ -39,6 +39,7 @@ import ChapterOverscrollIndicator from "./reader/ChapterOverscrollIndicator";
 import ReaderTopBar from "./reader/ReaderTopBar";
 import ReaderFooter from "./reader/ReaderFooter";
 import ReadAloudPlayer from "./reader/ReadAloudPlayer";
+import ExtendSelectionBar from "./reader/ExtendSelectionBar";
 import ReaderSyncToast from "./reader/ReaderSyncToast";
 import HighlightNoteModal from "./reader/HighlightNoteModal";
 import BookSearchModal from "./reader/BookSearchModal";
@@ -57,6 +58,7 @@ interface readerProps {
 }
 
 const MOUSE_DBLCLICK_GUARD_MS = 150;
+const DOUBLE_PAGE_MIN_WIDTH = 1001;
 
 export default function Reader({
   bookData,
@@ -70,7 +72,9 @@ export default function Reader({
 }: readerProps) {
   // Global book search states
   const lookupCfiRef = useRef<string | null>(null);
+  const lookupScrollLeftRef = useRef<number | null>(null);
   const overlayCfiRef = useRef<string | null>(null);
+  const overlayScrollLeftRef = useRef<number | null>(null);
   const restoreTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const overlayInputFocusedRef = useRef<boolean>(false);
   const [showSearch, setShowSearch] = useState<boolean>(false);
@@ -92,6 +96,8 @@ export default function Reader({
     null,
   );
   const scrollAnimTargetRef = useRef<ScrollAnimTarget | null>(null);
+  const reopenCfiRef = useRef<string | null>(null);
+  const prevBookIdRef = useRef<string | null>(null);
 
   // Shared book-session progress/sync refs
   const hasCompletedInitialDisplayRef = useRef<boolean>(false);
@@ -129,13 +135,25 @@ export default function Reader({
   );
   const [toc, setToc] = useState<TocItem[]>([]);
 
-  // Appearance states
+  // Appearance & reading mode states
   const [fontSize, setFontSize] = useState<number>(100);
+  const fontSizeRef = useRef<number>(fontSize);
+  fontSizeRef.current = fontSize;
+  const appliedRenditionFontSizeRef = useRef<number | null>(null);
   const [showFontMenu, setShowFontMenu] = useState<boolean>(false);
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const themeRef = useRef<"dark" | "light">(theme);
   themeRef.current = theme;
   const isLight = theme === "light";
+
+  const [readingMode, setReadingMode] = useState<ReadingMode>("scrolled");
+  const [readingModeLoaded, setReadingModeLoaded] = useState<boolean>(false);
+  const readingModeRef = useRef<ReadingMode>(readingMode);
+  readingModeRef.current = readingMode;
+  const readingModeUserChangedRef = useRef<boolean>(false);
+  const [isDoublePage, setIsDoublePage] = useState<boolean>(
+    () => typeof window !== "undefined" && window.innerWidth > 1000,
+  );
 
   // Refs synced each render for event listeners
   const showSearchRef = useRef<boolean>(showSearch);
@@ -171,6 +189,28 @@ export default function Reader({
     rendition?.location?.start?.cfi ||
     null;
 
+  const getEpubContainerScrollLeft = (): number | null => {
+    const epubContainer = viewerRef.current?.querySelector(
+      ".epub-container",
+    ) as HTMLElement | null;
+    return epubContainer ? epubContainer.scrollLeft : null;
+  };
+
+  const formatPageInfo = (location: any, mode: ReadingMode): string | null => {
+    const displayed = location?.start?.displayed;
+    if (!displayed?.total) return null;
+    const startPage = displayed.page;
+    const endPage = location?.end?.displayed?.page;
+    if (
+      mode === "paginated" &&
+      typeof endPage === "number" &&
+      endPage > startPage
+    ) {
+      return `${startPage}–${endPage} / ${displayed.total}`;
+    }
+    return `${startPage} / ${displayed.total}`;
+  };
+
   // Read Aloud (Piper TTS)
   const {
     ttsBarOpen,
@@ -192,6 +232,7 @@ export default function Reader({
     pauseReadAloud,
     closeReadAloud,
     resetReadAloud,
+    refreshTtsHighlight,
     handleOpenReadAloud,
     handleToggleTtsPlayPause,
     handleStepTtsSentence,
@@ -203,6 +244,7 @@ export default function Reader({
     activeContentsRef,
     theme,
     fontSize,
+    readingMode,
     currentChapter,
     isClosingRef,
     hasUserInputRef,
@@ -219,6 +261,8 @@ export default function Reader({
   unlockTtsAudioRef.current = unlockTtsAudio;
   const getActiveReaderDocRef = useRef(getActiveReaderDoc);
   getActiveReaderDocRef.current = getActiveReaderDoc;
+  const refreshTtsHighlightRef = useRef(refreshTtsHighlight);
+  refreshTtsHighlightRef.current = refreshTtsHighlight;
 
   // Active reading WPM, time & daily progress tracking
   const {
@@ -267,17 +311,38 @@ export default function Reader({
 
   const closeOverlayAndRestore = (setOverlayOpen: (open: boolean) => void) => {
     const cfi = overlayCfiRef.current;
+    const savedScrollLeft = overlayScrollLeftRef.current;
     overlayCfiRef.current = null;
+    overlayScrollLeftRef.current = null;
     overlayInputFocusedRef.current = false;
     if (!hasUserMovedRef.current && cfi) {
       restoreIgnoreCfiRef.current = cfi;
     }
     setOverlayOpen(false);
     resumeActiveReadingTimer();
+
+    if (readingModeRef.current === "paginated") {
+      if (savedScrollLeft !== null) {
+        const currentScrollLeft = getEpubContainerScrollLeft();
+        if (
+          currentScrollLeft !== null &&
+          Math.abs(currentScrollLeft - savedScrollLeft) > 2
+        ) {
+          const epubContainer = viewerRef.current?.querySelector(
+            ".epub-container",
+          ) as HTMLElement | null;
+          if (epubContainer) {
+            epubContainer.scrollLeft = savedScrollLeft;
+          }
+        }
+      }
+      return;
+    }
+
     scheduleCfiRestore(cfi);
   };
 
-  // Selection, highlights, colors & notes modal
+  // Selection, highlights, colors, extend & notes modal
   const {
     selectionText,
     setSelectionText,
@@ -291,6 +356,9 @@ export default function Reader({
     noteModalRef,
     contextCardAnchor,
     setContextCardAnchor,
+    extendSelection,
+    extendSelectionPickingRef,
+    isExtendingExisting,
     pendingHighlight,
     lastTapViewportRef,
     highlightGestureRef,
@@ -318,6 +386,11 @@ export default function Reader({
     closeNoteModalRef,
     closeContextUI,
     closeContextUIRef,
+    handleStartExtendSelection,
+    handleStartExtendHighlight,
+    handlePickExtendPoint,
+    cancelExtendSelection,
+    cancelExtendSelectionRef,
     handleFinalizePendingHighlight,
     clearSelectionAndMenusForSync,
     resetHighlightsForNewBook,
@@ -333,6 +406,10 @@ export default function Reader({
     showSidebar,
     sidebarTab,
     clearPendingBarToggleTimer,
+    onEnterExtendMode: () => {
+      setShowFontMenu(false);
+      setShowHeaderFooter(false);
+    },
     onPrepareNoteOverlay: () => {
       if (restoreTimerRef.current) {
         clearTimeout(restoreTimerRef.current);
@@ -340,6 +417,10 @@ export default function Reader({
       }
       flushTrailingReadingTimeBeforeOverlay();
       overlayCfiRef.current = getCurrentCfi();
+      overlayScrollLeftRef.current =
+        readingModeRef.current === "paginated"
+          ? getEpubContainerScrollLeft()
+          : null;
       overlayInputFocusedRef.current = false;
       setShowHeaderFooter(false);
     },
@@ -347,6 +428,9 @@ export default function Reader({
       closeOverlayAndRestore(closeFn);
     },
   });
+
+  const handlePickExtendPointRef = useRef(handlePickExtendPoint);
+  handlePickExtendPointRef.current = handlePickExtendPoint;
 
   // Live Dropbox sync updates & toast notice
   const {
@@ -383,7 +467,7 @@ export default function Reader({
     initReadingAnchor,
   });
 
-  // Chapter boundary overscroll pull indicator & triggering
+  // Chapter boundary overscroll pull indicator & triggering (scrolled mode)
   const {
     chapterOverscroll,
     chapterOverscrollRef,
@@ -395,6 +479,7 @@ export default function Reader({
     handleBoundaryTouchEndRef,
   } = useChapterOverscroll({
     book,
+    readingModeRef,
     viewerRef,
     activeContentsRef,
     activeRenditionRef,
@@ -412,6 +497,21 @@ export default function Reader({
     clearPendingBarToggleTimer,
   });
 
+  const turnPaginatedPage = (dir: "prev" | "next") => {
+    if (ttsBarOpenRef.current) {
+      pauseReadAloudRef.current(true);
+    }
+    hasUserInputRef.current = true;
+    scrollAnimTargetRef.current = null;
+    if (dir === "next") {
+      activeRenditionRef.current?.next?.();
+    } else {
+      activeRenditionRef.current?.prev?.();
+    }
+  };
+  const onPaginatedTurnRef = useRef(turnPaginatedPage);
+  onPaginatedTurnRef.current = turnPaginatedPage;
+
   const closeSearchOverlayRef = useRef(() =>
     closeOverlayAndRestore(setShowSearch),
   );
@@ -424,6 +524,7 @@ export default function Reader({
   // Keyboard shortcuts, A/S smooth scroll & rendition click
   useReaderNavigation({
     rendition,
+    readingModeRef,
     viewerRef,
     activeContentsRef,
     scrollAnimTargetRef,
@@ -438,6 +539,8 @@ export default function Reader({
     closeSearchOverlayRef,
     showSidebarRef,
     closeSidebarOverlayRef,
+    extendSelectionPickingRef,
+    cancelExtendSelectionRef,
     handleCloseRef,
     toggleThemeRef,
     ttsBarOpenRef,
@@ -483,28 +586,39 @@ export default function Reader({
     };
   }, []);
 
-  // Load saved local font size, reader theme, and search settings on initial mount
+  // Load saved local font size, reader theme, reading mode, and search settings on initial mount
   useEffect(() => {
     let cancelled = false;
     const loadSavedSettings = async () => {
-      const savedFontSize =
-        await localforage.getItem<number>("reader-font-size");
+      const [savedFontSize, savedTheme, savedReadingMode, savedBackwardsOnly] =
+        await Promise.all([
+          localforage.getItem<number>("reader-font-size"),
+          localforage.getItem<"dark" | "light">("reader-theme"),
+          localforage.getItem<ReadingMode>("reader-reading-mode"),
+          localforage.getItem<boolean>("reader-search-backwards-only"),
+        ]);
+
       if (!cancelled && savedFontSize) {
+        fontSizeRef.current = savedFontSize;
         setFontSize(savedFontSize);
         console.log("saved font size applied", savedFontSize);
       }
-      const savedTheme =
-        await localforage.getItem<"dark" | "light">("reader-theme");
       if (
         !cancelled &&
         !syncAppliedThemeRef.current &&
         (savedTheme === "dark" || savedTheme === "light")
       ) {
+        themeRef.current = savedTheme;
         setTheme(savedTheme);
       }
-      const savedBackwardsOnly = await localforage.getItem<boolean>(
-        "reader-search-backwards-only",
-      );
+      if (
+        !cancelled &&
+        !readingModeUserChangedRef.current &&
+        (savedReadingMode === "paginated" || savedReadingMode === "scrolled")
+      ) {
+        readingModeRef.current = savedReadingMode;
+        setReadingMode(savedReadingMode);
+      }
       if (
         !cancelled &&
         !backwardsOnlyUserChangedRef.current &&
@@ -512,6 +626,9 @@ export default function Reader({
       ) {
         backwardsOnlyRef.current = savedBackwardsOnly;
         setBackwardsOnly(savedBackwardsOnly);
+      }
+      if (!cancelled) {
+        setReadingModeLoaded(true);
       }
     };
     void loadSavedSettings();
@@ -522,6 +639,10 @@ export default function Reader({
 
   const handleOpenPhoto = (url: string) => {
     lookupCfiRef.current = getCurrentCfi();
+    lookupScrollLeftRef.current =
+      readingModeRef.current === "paginated"
+        ? getEpubContainerScrollLeft()
+        : null;
     window.open(url, "_blank", "noopener,noreferrer");
   };
 
@@ -595,7 +716,8 @@ export default function Reader({
       ttsBarOpenRef.current &&
       !ttsIsPlayingRef.current &&
       !ttsAudioUnlockedRef.current &&
-      !pendingHighlight.current
+      !pendingHighlight.current &&
+      !extendSelectionPickingRef.current
     ) {
       unlockTtsAudioRef.current();
     }
@@ -606,6 +728,47 @@ export default function Reader({
         highlightClickClaimedRef.current ||
         Date.now() < suppressImageTapUntilRef.current
       ) {
+        return;
+      }
+
+      if (extendSelectionPickingRef.current) {
+        clearPendingBarToggleTimer();
+        if (params.clickDoc) {
+          const iframeWindow = params.clickDoc.defaultView;
+          if (iframeWindow?.getSelection()?.toString().trim()) {
+            return;
+          }
+          const g = highlightGestureRef.current;
+          const touchJustEnded =
+            g.activeTouch || Date.now() - g.lastTouchEndAt < 1000;
+          const scrollNow = getScrollOffsets(viewerRef.current, params.clickDoc);
+          const scrollChangedSinceTouch =
+            touchJustEnded &&
+            (Math.abs(scrollNow.top - g.startScrollTop) > 2 ||
+              Math.abs(scrollNow.left - g.startScrollLeft) > 2);
+          const isHoldOrScroll = touchJustEnded
+            ? g.movedOrScrolled ||
+              scrollChangedSinceTouch ||
+              g.lastTouchHoldMs > 320
+            : g.pointerMoved || g.lastMouseHoldMs > 320;
+          const isPrimaryButton =
+            typeof params.button !== "number" || params.button === 0;
+          const recentlySelected = Date.now() - lastSelectedAtRef.current < 400;
+
+          if (
+            isPrimaryButton &&
+            !isHoldOrScroll &&
+            !recentlySelected &&
+            typeof params.clientX === "number" &&
+            typeof params.clientY === "number"
+          ) {
+            handlePickExtendPointRef.current(
+              params.clickDoc,
+              params.clientX,
+              params.clientY,
+            );
+          }
+        }
         return;
       }
 
@@ -654,33 +817,6 @@ export default function Reader({
         return;
       }
 
-      const viewerWidth = viewerRef.current
-        ? viewerRef.current.clientWidth
-        : window.innerWidth;
-      const clickX = Math.max(0, Math.min(viewerWidth, params.viewerRelativeX));
-
-      if (clickX < viewerWidth * 0.01) {
-        clearPendingBarToggleTimer();
-        if (ttsBarOpenRef.current) {
-          pauseReadAloudRef.current(true);
-        }
-        hasUserInputRef.current = true;
-        scrollAnimTargetRef.current = null;
-        activeRenditionRef.current?.prev?.();
-        return;
-      }
-
-      if (clickX > viewerWidth * 0.99) {
-        clearPendingBarToggleTimer();
-        if (ttsBarOpenRef.current) {
-          pauseReadAloudRef.current(true);
-        }
-        hasUserInputRef.current = true;
-        scrollAnimTargetRef.current = null;
-        activeRenditionRef.current?.next?.();
-        return;
-      }
-
       if (ttsBarOpenRef.current && !hadFontMenu && params.clickDoc) {
         const g = highlightGestureRef.current;
         const touchJustEnded =
@@ -719,6 +855,30 @@ export default function Reader({
         }
       }
 
+      const viewerWidth = viewerRef.current
+        ? viewerRef.current.clientWidth
+        : window.innerWidth;
+      const clickX = Math.max(0, Math.min(viewerWidth, params.viewerRelativeX));
+      const isPaginated = readingModeRef.current === "paginated";
+      const edgeThreshold = isPaginated ? 0.18 : 0.01;
+      const isLeftEdge = clickX < viewerWidth * edgeThreshold;
+      const isRightEdge = clickX > viewerWidth * (1 - edgeThreshold);
+
+      if (!isPaginated && (isLeftEdge || isRightEdge)) {
+        clearPendingBarToggleTimer();
+        if (ttsBarOpenRef.current) {
+          pauseReadAloudRef.current(true);
+        }
+        hasUserInputRef.current = true;
+        scrollAnimTargetRef.current = null;
+        if (isLeftEdge) {
+          activeRenditionRef.current?.prev?.();
+        } else {
+          activeRenditionRef.current?.next?.();
+        }
+        return;
+      }
+
       if (!params.isTouch && params.detail >= 2) {
         clearPendingBarToggleTimer();
         return;
@@ -726,11 +886,15 @@ export default function Reader({
 
       if (params.isTouch) {
         clearPendingBarToggleTimer();
-        setShowHeaderFooter((prev) => !prev);
+        if (isPaginated && (isLeftEdge || isRightEdge)) {
+          onPaginatedTurnRef.current(isLeftEdge ? "prev" : "next");
+        } else {
+          setShowHeaderFooter((prev) => !prev);
+        }
         return;
       }
 
-      // Mouse on PC: wait briefly so double-clicking a word or image does not toggle bars on click 1
+      // Mouse on PC: wait briefly so double-clicking a word or image does not toggle bars or turn pages on click 1
       clearPendingBarToggleTimer();
       pendingBarToggleTimerRef.current = setTimeout(() => {
         pendingBarToggleTimerRef.current = null;
@@ -742,7 +906,8 @@ export default function Reader({
           Date.now() - lastSelectedAtRef.current < 400 ||
           pendingHighlight.current ||
           deleteMenuRef.current ||
-          isMouseDownRef.current
+          isMouseDownRef.current ||
+          extendSelectionPickingRef.current
         ) {
           return;
         }
@@ -752,7 +917,11 @@ export default function Reader({
         if (selText) {
           return;
         }
-        setShowHeaderFooter((prev) => !prev);
+        if (isPaginated && (isLeftEdge || isRightEdge)) {
+          onPaginatedTurnRef.current(isLeftEdge ? "prev" : "next");
+        } else {
+          setShowHeaderFooter((prev) => !prev);
+        }
       }, MOUSE_DBLCLICK_GUARD_MS);
     }, 0);
   };
@@ -760,11 +929,13 @@ export default function Reader({
 
   // Initialize book & rendition
   useEffect(() => {
-    if (!viewerRef.current || !bookData.data) return;
+    if (!viewerRef.current || !bookData.data || !readingModeLoaded) return;
 
     let isDestroyed = false;
+    const isSameBookModeSwitch = prevBookIdRef.current === bookData.id;
+    prevBookIdRef.current = bookData.id;
 
-    resetReadingStats();
+    resetReadingStats(isSameBookModeSwitch);
     resetSyncForNewBook();
     resetHighlightsForNewBook(() => isDestroyed);
     isClosingRef.current = false;
@@ -781,6 +952,7 @@ export default function Reader({
     resetChapterOverscrollRef.current();
 
     const viewerEl = viewerRef.current;
+    const isPaginated = readingMode === "paginated";
     const getViewerViewportHeight = () => {
       const h = viewerEl.clientHeight;
       return h > 0 ? h : window.innerHeight || 800;
@@ -792,6 +964,7 @@ export default function Reader({
       isDestroyed: () => isDestroyed,
       isClosingRef,
       themeRef,
+      readingModeRef,
       activeContentsRef,
       lastTapDocRef,
       lastTapViewportRef,
@@ -811,6 +984,8 @@ export default function Reader({
       pendingSelectionRef,
       committedSelectionCfiRef,
       dismissedSelectionOnPointerRef,
+      deleteMenuRef,
+      extendSelectionPickingRef,
       setSelectionText,
       setDeleteMenu,
       setContextCardAnchor,
@@ -833,17 +1008,32 @@ export default function Reader({
       handleBoundaryTouchEndRef,
       handleSurfaceClickRef,
       openImageElementRef,
+      onPaginatedTurnRef,
     };
 
     const cleanupViewerListeners = attachViewerInputListeners(gesturesCtx);
 
     const newBook = ePub(bookData.data);
     setBook(newBook);
-    const newRendition = newBook.renderTo(viewerEl, {
-      width: "100%",
-      height: "100%",
-      flow: "scrolled",
-    } as any);
+
+    const initialDoublePage = window.innerWidth > 1000;
+    setIsDoublePage(initialDoublePage);
+
+    const renderOptions = isPaginated
+      ? {
+          width: "100%",
+          height: "100%",
+          flow: "paginated",
+          spread: initialDoublePage ? "auto" : "none",
+          minSpreadWidth: DOUBLE_PAGE_MIN_WIDTH,
+        }
+      : {
+          width: "100%",
+          height: "100%",
+          flow: "scrolled",
+        };
+
+    const newRendition = newBook.renderTo(viewerEl, renderOptions as any);
     activeRenditionRef.current = newRendition;
 
     const syncMediaLayoutAcrossViews = () => {
@@ -859,15 +1049,17 @@ export default function Reader({
         allContents.forEach((contents: any) => {
           const doc = contents?.document;
           if (!doc) return;
-          applyMediaFixToDocument(doc, vh);
-          const currHeight = doc.documentElement?.scrollHeight ?? 0;
-          const frameEl = doc.defaultView?.frameElement as HTMLElement | null;
-          const frameHeight = frameEl?.clientHeight ?? 0;
-          if (currHeight > 0 && Math.abs(currHeight - frameHeight) > 2) {
-            try {
-              contents?.expand?.();
-            } catch {
-              // Ignore if view was destroyed
+          applyMediaFixToDocument(doc, vh, readingMode);
+          if (readingMode === "scrolled") {
+            const currHeight = doc.documentElement?.scrollHeight ?? 0;
+            const frameEl = doc.defaultView?.frameElement as HTMLElement | null;
+            const frameHeight = frameEl?.clientHeight ?? 0;
+            if (currHeight > 0 && Math.abs(currHeight - frameHeight) > 2) {
+              try {
+                contents?.expand?.();
+              } catch {
+                // Ignore if view was destroyed
+              }
             }
           }
         });
@@ -880,7 +1072,7 @@ export default function Reader({
       const doc =
         viewOrContents?.document ?? viewOrContents?.contents?.document;
       if (doc) {
-        applyMediaFixToDocument(doc, getViewerViewportHeight());
+        applyMediaFixToDocument(doc, getViewerViewportHeight(), readingMode);
       }
       syncMediaLayoutAcrossViews();
       requestAnimationFrame(() => {
@@ -892,18 +1084,76 @@ export default function Reader({
       syncMediaLayoutAcrossViews();
       requestAnimationFrame(() => {
         syncMediaLayoutAcrossViews();
+        if (ttsBarOpenRef.current) {
+          refreshTtsHighlightRef.current();
+        }
       });
     };
 
     newRendition.on("rendered", handleRenderedMedia);
     newRendition.on("resized", handleResizedMedia);
 
+    let lastObservedWidth = viewerEl.clientWidth;
+    let lastObservedHeight = viewerEl.clientHeight;
+    let lastObservedDouble = window.innerWidth > 1000;
+    let paginatedResizeTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const handlePaginatedResizeCheck = () => {
+      if (isDestroyed || !isPaginated) return;
+      const w = viewerEl.clientWidth;
+      const h = viewerEl.clientHeight;
+      const nextDouble = window.innerWidth > 1000;
+      setIsDoublePage(nextDouble);
+
+      if (w <= 0 || h <= 0) return;
+      const sizeChanged =
+        Math.abs(w - lastObservedWidth) > 2 ||
+        Math.abs(h - lastObservedHeight) > 2;
+      const spreadChanged = nextDouble !== lastObservedDouble;
+
+      if (!sizeChanged && !spreadChanged) return;
+
+      if (paginatedResizeTimer) {
+        clearTimeout(paginatedResizeTimer);
+      }
+      paginatedResizeTimer = setTimeout(() => {
+        paginatedResizeTimer = null;
+        if (isDestroyed || activeRenditionRef.current !== newRendition) return;
+        const currW = viewerEl.clientWidth;
+        const currH = viewerEl.clientHeight;
+        const currDouble = window.innerWidth > 1000;
+        if (currW <= 0 || currH <= 0) return;
+
+        lastObservedWidth = currW;
+        lastObservedHeight = currH;
+        lastObservedDouble = currDouble;
+        setIsDoublePage(currDouble);
+
+        skipNextReadingTrackRef.current = true;
+        try {
+          newRendition.spread(
+            currDouble ? "auto" : "none",
+            DOUBLE_PAGE_MIN_WIDTH,
+          );
+          newRendition.resize(currW, currH);
+        } catch {
+          // Ignore if rendition was destroyed
+        }
+      }, 150);
+    };
+
     let viewerResizeObserver: ResizeObserver | null = null;
     if (typeof ResizeObserver !== "undefined") {
       viewerResizeObserver = new ResizeObserver(() => {
         syncMediaLayoutAcrossViews();
+        if (isPaginated) {
+          handlePaginatedResizeCheck();
+        }
       });
       viewerResizeObserver.observe(viewerEl);
+    }
+    if (isPaginated) {
+      window.addEventListener("resize", handlePaginatedResizeCheck);
     }
 
     newBook.loaded.metadata
@@ -917,15 +1167,23 @@ export default function Reader({
     registerDocContentHooks(newRendition, gesturesCtx);
 
     newRendition.themes.default({
-      body: {
-        "-webkit-touch-callout": "none",
-        "caret-color": "transparent",
-        outline: "none",
-        color: "#c2c2c2",
-        "max-width": "1000px !important",
-        margin: "0 auto !important",
-        padding: "0 10px !important",
-      },
+      body: isPaginated
+        ? {
+            "-webkit-touch-callout": "none",
+            "caret-color": "transparent",
+            outline: "none",
+            color: "#c2c2c2",
+            "max-width": "none !important",
+          }
+        : {
+            "-webkit-touch-callout": "none",
+            "caret-color": "transparent",
+            outline: "none",
+            color: "#c2c2c2",
+            "max-width": "1000px !important",
+            margin: "0 auto !important",
+            padding: "0 10px !important",
+          },
       "img, picture, image": {
         "-webkit-touch-callout": "none",
         "-webkit-user-select": "none",
@@ -945,11 +1203,28 @@ export default function Reader({
       },
     });
 
+    const initialLightTheme = themeRef.current === "light";
+    newRendition.themes.override(
+      "background",
+      initialLightTheme ? "#fbf5e6" : "#1c1c1c",
+      true,
+    );
+    newRendition.themes.override(
+      "color",
+      initialLightTheme ? "#2b2b2b" : "#c2c2c2",
+      true,
+    );
+    newRendition.themes.fontSize(`${fontSizeRef.current}%`);
+    appliedRenditionFontSizeRef.current = fontSizeRef.current;
+
     newBook.loaded.navigation.then((nav: any) => {
       if (!isDestroyed) setToc(nav.toc);
     });
 
     const loadSavedPositions = async () => {
+      const modeSwitchCfi = reopenCfiRef.current;
+      reopenCfiRef.current = null;
+
       const savedCfi = await localforage.getItem<string>(
         `progress-${bookData.id}`,
       );
@@ -969,12 +1244,19 @@ export default function Reader({
         }
       }
 
-      const initialCfi = prePending?.progressCfi || savedCfi;
+      const initialCfi = modeSwitchCfi || prePending?.progressCfi || savedCfi;
       lastKnownCfiRef.current = initialCfi;
 
       if (initialCfi) {
         await newRendition.display(initialCfi);
-        await newRendition.display(initialCfi);
+        if (!isDestroyed) {
+          await new Promise<void>((resolve) =>
+            requestAnimationFrame(() => resolve()),
+          );
+          if (!isDestroyed) {
+            await newRendition.display(initialCfi);
+          }
+        }
         console.log("Saved cfi displayed,", initialCfi);
       } else {
         await newRendition.display();
@@ -1049,10 +1331,9 @@ export default function Reader({
       .then((locations: any) => {
         if (isDestroyed || !(newRendition as any)?.manager) return locations;
         const currentLocation = newRendition.currentLocation() as any;
-        if (currentLocation?.start?.displayed?.total) {
-          setPageInfo(
-            `${currentLocation.start.displayed.page} / ${currentLocation.start.displayed.total}`,
-          );
+        const formatted = formatPageInfo(currentLocation, readingMode);
+        if (formatted) {
+          setPageInfo(formatted);
         }
         return locations;
       })
@@ -1106,10 +1387,9 @@ export default function Reader({
         lastKnownCfiRef.current = newCfi;
       }
 
-      if (location.start.displayed.total) {
-        setPageInfo(
-          `${location.start.displayed.page} / ${location.start.displayed.total}`,
-        );
+      const formatted = formatPageInfo(location, readingMode);
+      if (formatted) {
+        setPageInfo(formatted);
       }
 
       // 1. Get Current Chapter
@@ -1177,9 +1457,17 @@ export default function Reader({
 
     return () => {
       isDestroyed = true;
+      appliedRenditionFontSizeRef.current = null;
       resetReadAloud();
       if (activeRenditionRef.current === newRendition) {
         activeRenditionRef.current = null;
+      }
+      if (paginatedResizeTimer) {
+        clearTimeout(paginatedResizeTimer);
+        paginatedResizeTimer = null;
+      }
+      if (isPaginated) {
+        window.removeEventListener("resize", handlePaginatedResizeCheck);
       }
       dismissedSelectionOnPointerRef.current = false;
       clearSelectionCommitTimer();
@@ -1195,13 +1483,26 @@ export default function Reader({
       cleanupViewerListeners();
       newBook.destroy();
     };
-  }, [bookData]);
+  }, [bookData, readingMode, readingModeLoaded]);
 
   // Apply font size whenever it changes
   useEffect(() => {
-    if (rendition) {
-      rendition.themes.fontSize(`${fontSize}%`);
-      console.log("Font size applied", fontSize);
+    if (!rendition) return;
+    if (appliedRenditionFontSizeRef.current === fontSize) return;
+    appliedRenditionFontSizeRef.current = fontSize;
+
+    const anchorCfi =
+      readingModeRef.current === "paginated" ? getCurrentCfi() : null;
+    rendition.themes.fontSize(`${fontSize}%`);
+    console.log("Font size applied", fontSize);
+
+    if (readingModeRef.current === "paginated" && anchorCfi) {
+      skipNextReadingTrackRef.current = true;
+      requestAnimationFrame(() => {
+        if (activeRenditionRef.current === rendition && !isClosingRef.current) {
+          void rendition.display(anchorCfi);
+        }
+      });
     }
   }, [fontSize, rendition]);
 
@@ -1281,7 +1582,26 @@ export default function Reader({
     const handleVisibilityChange = () => {
       if (document.visibilityState === "visible" && lookupCfiRef.current) {
         const cfi = lookupCfiRef.current;
+        const savedScrollLeft = lookupScrollLeftRef.current;
         lookupCfiRef.current = null;
+        lookupScrollLeftRef.current = null;
+
+        if (
+          readingModeRef.current === "paginated" &&
+          savedScrollLeft !== null
+        ) {
+          const epubContainer = viewerRef.current?.querySelector(
+            ".epub-container",
+          ) as HTMLElement | null;
+          if (
+            epubContainer &&
+            Math.abs(epubContainer.scrollLeft - savedScrollLeft) > 2
+          ) {
+            epubContainer.scrollLeft = savedScrollLeft;
+          }
+          return;
+        }
+
         scheduleCfiRestore(cfi);
       }
     };
@@ -1314,7 +1634,29 @@ export default function Reader({
   };
   toggleThemeRef.current = toggleTheme;
 
+  const handleChangeReadingMode = (nextMode: ReadingMode) => {
+    if (nextMode === readingMode) return;
+    readingModeUserChangedRef.current = true;
+    clearPendingBarToggleTimer();
+    cancelExtendSelection();
+    clearSelectionAndMenusForSync();
+    if (ttsBarOpenRef.current) {
+      resetReadAloud();
+    }
+    flushTrailingReadingTimeBeforeOverlay();
+    const cfi = getCurrentCfi() || lastKnownCfiRef.current;
+    if (cfi) {
+      reopenCfiRef.current = cfi;
+    }
+    setShowFontMenu(false);
+    setShowHeaderFooter(false);
+    readingModeRef.current = nextMode;
+    setReadingMode(nextMode);
+    void localforage.setItem("reader-reading-mode", nextMode);
+  };
+
   const openOverlayWithCfi = (setOverlayOpen: (open: boolean) => void) => {
+    cancelExtendSelection();
     clearSelectionCommitTimer();
     clearSelectionEmptyTimer();
     clearPointerSelectionDismissTimer();
@@ -1329,6 +1671,10 @@ export default function Reader({
     }
     flushTrailingReadingTimeBeforeOverlay();
     overlayCfiRef.current = getCurrentCfi();
+    overlayScrollLeftRef.current =
+      readingModeRef.current === "paginated"
+        ? getEpubContainerScrollLeft()
+        : null;
     overlayInputFocusedRef.current = false;
     setOverlayOpen(true);
     setShowHeaderFooter(false);
@@ -1338,6 +1684,7 @@ export default function Reader({
     if (isClosingRef.current) return;
     isClosingRef.current = true;
     clearPendingBarToggleTimer();
+    cancelExtendSelection();
     stopImageScrollMomentum(imageJsScrollRef.current);
     clearHeldImageState(heldImageRef);
     closeReadAloud();
@@ -1357,6 +1704,10 @@ export default function Reader({
 
     const searchUrl = `https://www.google.com/search?q=${encodeURIComponent("define " + query)}`;
     lookupCfiRef.current = getCurrentCfi();
+    lookupScrollLeftRef.current =
+      readingModeRef.current === "paginated"
+        ? getEpubContainerScrollLeft()
+        : null;
     window.open(searchUrl, "_blank", "noopener,noreferrer");
     closeContextUI();
   };
@@ -1389,6 +1740,7 @@ export default function Reader({
     }
     const hadInputFocus = overlayInputFocusedRef.current;
     overlayCfiRef.current = null;
+    overlayScrollLeftRef.current = null;
     overlayInputFocusedRef.current = false;
     hasUserInputRef.current = true;
     resumeActiveReadingTimer();
@@ -1404,6 +1756,7 @@ export default function Reader({
       pauseReadAloud(true);
     }
     overlayCfiRef.current = null;
+    overlayScrollLeftRef.current = null;
     overlayInputFocusedRef.current = false;
     hasUserInputRef.current = true;
     scrollAnimTargetRef.current = null;
@@ -1421,6 +1774,7 @@ export default function Reader({
     }
     const hadInputFocus = overlayInputFocusedRef.current;
     overlayCfiRef.current = null;
+    overlayScrollLeftRef.current = null;
     overlayInputFocusedRef.current = false;
     hasUserInputRef.current = true;
     resumeActiveReadingTimer();
@@ -1432,6 +1786,11 @@ export default function Reader({
   };
 
   const showTtsBar = ttsBarOpen && !showSidebar && !showSearch && !noteModal;
+  const showExtendBar =
+    Boolean(extendSelection?.isPicking) &&
+    !showSidebar &&
+    !showSearch &&
+    !noteModal;
 
   return (
     <div
@@ -1442,6 +1801,7 @@ export default function Reader({
       {showHeaderFooter && (
         <ReaderTopBar
           isLight={isLight}
+          overlay={readingMode === "paginated"}
           onOpenMenu={() => openOverlayWithCfi(setShowSidebar)}
           onClose={() => void handleClose()}
         />
@@ -1512,10 +1872,22 @@ export default function Reader({
         {/* THE VIEWER */}
         <div
           ref={viewerRef}
-          className={`flex-1 min-h-0 overflow-hidden relative z-0 [&_.epub-container]:overflow-x-hidden [&_.epub-container]:[scrollbar-width:none] [&_.epub-container::-webkit-scrollbar]:hidden [&_g.epubjs-hl]:opacity-30 [&_g.epubjs-hl]:[fill-opacity:1] [&_g.epubjs-hl_rect]:[fill-opacity:1] ${
+          className={`flex-1 min-h-0 overflow-hidden relative z-0 ${
+            readingMode === "paginated" ? "w-full max-w-[1440px] mx-auto" : ""
+          } [&_.epub-container]:overflow-x-hidden [&_.epub-container]:[scrollbar-width:none] [&_.epub-container::-webkit-scrollbar]:hidden [&_g.epubjs-hl]:opacity-30 [&_g.epubjs-hl]:[fill-opacity:1] [&_g.epubjs-hl_rect]:[fill-opacity:1] [&_g.epubjs-hl-preview]:opacity-30 [&_g.epubjs-hl-preview]:[fill-opacity:1] [&_g.epubjs-hl-preview_rect]:[fill-opacity:1] ${
             isLight ? "bg-[#fbf5e6]" : "bg-[#1c1c1c]"
           }`}
         ></div>
+
+        {/* CENTER BOOK SPINE DIVIDER IN DOUBLE-PAGE PAGED MODE */}
+        {readingMode === "paginated" && isDoublePage && (
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none absolute top-4 bottom-4 left-1/2 -translate-x-1/2 w-px z-[1] ${
+              isLight ? "bg-stone-900/10" : "bg-white/[0.08]"
+            }`}
+          />
+        )}
 
         {/* CHAPTER BOUNDARY COMPLETING LINE-CIRCLE INDICATOR */}
         <ChapterOverscrollIndicator
@@ -1524,10 +1896,23 @@ export default function Reader({
           showTtsBar={showTtsBar}
         />
 
+        {/* CROSS-PAGE EXTEND HIGHLIGHT BAR */}
+        {showExtendBar && (
+          <ExtendSelectionBar
+            isLight={isLight}
+            readingMode={readingMode}
+            chapterMismatchNotice={extendSelection?.chapterMismatchNotice}
+            onPrevPage={() => turnPaginatedPage("prev")}
+            onNextPage={() => turnPaginatedPage("next")}
+            onCancel={cancelExtendSelection}
+          />
+        )}
+
         {/* FLOATING CONTEXT CARD FOR SELECTED TEXT / CLICKED HIGHLIGHT */}
         {!showSidebar &&
           !showSearch &&
           !noteModal &&
+          !showExtendBar &&
           contextCardAnchor &&
           (selectionText || deleteMenu) && (
             <ReaderContextCard
@@ -1537,6 +1922,8 @@ export default function Reader({
               selectionText={selectionText}
               deleteMenu={deleteMenu}
               isLight={isLight}
+              readingMode={readingMode}
+              isExtendingExisting={isExtendingExisting}
               onOpenNote={(cfi) => void handleOpenNoteModal(cfi)}
               onToggleColors={() =>
                 setDeleteMenu((prev) =>
@@ -1547,6 +1934,9 @@ export default function Reader({
                 void handleChangeHighlightColor(cfi, color)
               }
               onDeleteHighlight={(cfi) => void handleRemoveHighlight(cfi)}
+              onExtendExistingHighlight={(cfi) =>
+                void handleStartExtendHighlight(cfi)
+              }
               onCloseDeleteMenu={() => {
                 setDeleteMenu(null);
                 setContextCardAnchor(null);
@@ -1555,6 +1945,7 @@ export default function Reader({
               onCopySelection={handleCopySelection}
               onSearchSelection={handleSearchSelection}
               onHighlightSelection={handleFinalizePendingHighlight}
+              onExtendSelection={handleStartExtendSelection}
               onCloseSelection={closeContextUI}
             />
           )}
@@ -1597,12 +1988,14 @@ export default function Reader({
         currentPercentage={currentPercentage}
         fontSize={fontSize}
         theme={theme}
+        readingMode={readingMode}
         showFontMenu={showFontMenu}
         ttsBarOpen={ttsBarOpen}
         onExpandFooter={() => setShowHeaderFooter(true)}
         onToggleFontMenu={() => setShowFontMenu((prev) => !prev)}
         onChangeFontSize={changeFontSize}
         onToggleTheme={toggleTheme}
+        onChangeReadingMode={handleChangeReadingMode}
         onOpenReadAloud={handleOpenReadAloud}
         onPrevPage={() => {
           if (ttsBarOpenRef.current) {

@@ -5,6 +5,7 @@ import {
   HIGHLIGHT_COLOR_CONFIG,
   type ContextCardAnchor,
   type DeleteMenuState,
+  type ReadingMode,
 } from "./readerUtils";
 
 interface ReaderContextCardProps {
@@ -14,15 +15,19 @@ interface ReaderContextCardProps {
   selectionText: string;
   deleteMenu: DeleteMenuState | null;
   isLight: boolean;
+  readingMode?: ReadingMode;
+  isExtendingExisting?: boolean;
   onOpenNote: (cfi: string) => void;
   onToggleColors: () => void;
   onChangeColor: (cfi: string, color: HighlightColor) => void;
   onDeleteHighlight: (cfi: string) => void;
+  onExtendExistingHighlight?: (cfi: string) => void;
   onCloseDeleteMenu: () => void;
   onDefine: () => void;
   onCopySelection: () => Promise<boolean> | boolean;
   onSearchSelection: () => void;
   onHighlightSelection: () => void;
+  onExtendSelection?: () => void;
   onCloseSelection: () => void;
 }
 
@@ -33,15 +38,19 @@ export default function ReaderContextCard({
   selectionText,
   deleteMenu,
   isLight,
+  readingMode = "scrolled",
+  isExtendingExisting = false,
   onOpenNote,
   onToggleColors,
   onChangeColor,
   onDeleteHighlight,
+  onExtendExistingHighlight,
   onCloseDeleteMenu,
   onDefine,
   onCopySelection,
   onSearchSelection,
   onHighlightSelection,
+  onExtendSelection,
   onCloseSelection,
 }: ReaderContextCardProps) {
   const contextCardRef = useRef<HTMLDivElement>(null);
@@ -97,7 +106,16 @@ export default function ReaderContextCard({
     const top = Math.max(minTop, Math.min(preferredTop, maxTop));
 
     setContextCardCoords({ left, top });
-  }, [anchor, showTtsBar, selectionText, deleteMenu, copied, containerRef]);
+  }, [
+    anchor,
+    showTtsBar,
+    selectionText,
+    deleteMenu,
+    copied,
+    readingMode,
+    isExtendingExisting,
+    containerRef,
+  ]);
 
   const handleCopyClick = async () => {
     clearCopiedTimer();
@@ -175,6 +193,34 @@ export default function ReaderContextCard({
               />
               <span>Change Color</span>
             </button>
+
+            {onExtendExistingHighlight && (
+              <button
+                type="button"
+                onClick={() => onExtendExistingHighlight(deleteMenu.cfi)}
+                className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                  isLight
+                    ? "bg-blue-600/12 hover:bg-blue-600/20 text-blue-700 border-blue-600/20"
+                    : "bg-blue-500/18 hover:bg-blue-500/28 text-blue-300 border-blue-400/25"
+                }`}
+              >
+                <svg
+                  className="w-3.5 h-3.5"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <polyline points="15 3 21 3 21 9" />
+                  <polyline points="9 21 3 21 3 15" />
+                  <line x1="21" y1="3" x2="14" y2="10" />
+                  <line x1="3" y1="21" x2="10" y2="14" />
+                </svg>
+                <span>Extend</span>
+              </button>
+            )}
 
             <button
               onClick={() => onDeleteHighlight(deleteMenu.cfi)}
@@ -379,8 +425,39 @@ export default function ReaderContextCard({
               <path d="M12 20h9" />
               <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
             </svg>
-            <span>Highlight</span>
+            <span>{isExtendingExisting ? "Save Highlight" : "Highlight"}</span>
           </button>
+          {readingMode === "paginated" && onExtendSelection && (
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                clearCopiedTimer();
+                onExtendSelection();
+              }}
+              className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                isLight
+                  ? "bg-stone-900/[0.06] hover:bg-stone-900/[0.12] text-stone-800 border-stone-900/10"
+                  : "bg-white/[0.08] hover:bg-white/[0.14] text-zinc-100 border-white/10"
+              }`}
+            >
+              <svg
+                className="w-3.5 h-3.5"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <polyline points="15 3 21 3 21 9" />
+                <polyline points="9 21 3 21 3 15" />
+                <line x1="21" y1="3" x2="14" y2="10" />
+                <line x1="3" y1="21" x2="10" y2="14" />
+              </svg>
+              <span>Extend</span>
+            </button>
+          )}
           <button
             onClick={() => {
               clearCopiedTimer();

@@ -1,4 +1,5 @@
 import { READER_THEME_SELECTOR } from "./readerTheme";
+import type { ReadingMode } from "./readerUtils";
 
 const READER_ALIGN_STYLE_ID = "lyt-reader-align-style";
 const READER_ALIGN_ATTR = "data-lyt-align";
@@ -404,6 +405,7 @@ const rewriteViewportVhInDocument = (doc: Document) => {
 export const applyMediaFixToDocument = (
   doc: Document | null | undefined,
   viewportHeight: number,
+  readingMode: ReadingMode = "scrolled",
 ) => {
   if (!doc?.documentElement) return;
 
@@ -417,14 +419,30 @@ export const applyMediaFixToDocument = (
   let styleEl = doc.getElementById(
     READER_MEDIA_STYLE_ID,
   ) as HTMLStyleElement | null;
-  if (!styleEl) {
-    styleEl = doc.createElement("style");
-    styleEl.id = READER_MEDIA_STYLE_ID;
-    styleEl.textContent = `
+  if (!styleEl || styleEl.dataset.mode !== readingMode) {
+    if (!styleEl) {
+      styleEl = doc.createElement("style");
+      styleEl.id = READER_MEDIA_STYLE_ID;
+      (doc.head || doc.documentElement).appendChild(styleEl);
+    }
+    styleEl.dataset.mode = readingMode;
+    const modeLayoutRules =
+      readingMode === "scrolled"
+        ? `
 ${READER_THEME_SELECTOR},
 ${READER_THEME_SELECTOR} body {
   height: auto !important;
+}`
+        : `
+${READER_THEME_SELECTOR} * {
+  orphans: 1 !important;
+  widows: 1 !important;
 }
+${READER_THEME_SELECTOR} p {
+  break-inside: auto !important;
+  page-break-inside: auto !important;
+}`;
+    styleEl.textContent = `${modeLayoutRules}
 ${READER_THEME_SELECTOR} img,
 ${READER_THEME_SELECTOR} picture,
 ${READER_THEME_SELECTOR} svg:not(svg svg) {
@@ -440,7 +458,6 @@ ${READER_THEME_SELECTOR} image {
   -webkit-user-drag: none !important;
 }
 `.trim();
-    (doc.head || doc.documentElement).appendChild(styleEl);
   }
 
   doc.body?.querySelectorAll("svg").forEach((svg) => {
@@ -453,6 +470,8 @@ ${READER_THEME_SELECTOR} image {
     }
   });
 
-  stripEpubjsMediaConstraints(doc);
+  if (readingMode === "scrolled") {
+    stripEpubjsMediaConstraints(doc);
+  }
   rewriteViewportVhInDocument(doc);
 };

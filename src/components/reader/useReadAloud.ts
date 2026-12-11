@@ -9,6 +9,7 @@ import {
   findSentenceIndexAtPoint,
   findStartingSentenceIndex,
   highlightSentenceRange,
+  isRangeInPaginatedViewport,
   scrollSentenceIntoView,
   type ReadAloudSentence,
 } from "../../utils/readAloud";
@@ -16,6 +17,7 @@ import type {
   WorkerInMessage,
   WorkerOutMessage,
 } from "../../utils/piperTtsWorker";
+import type { ReadingMode } from "./readerUtils";
 
 const SILENT_WAV_DATA_URI =
   "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
@@ -34,6 +36,7 @@ interface UseReadAloudParams {
   activeContentsRef: { current: any };
   theme: "dark" | "light";
   fontSize: number;
+  readingMode: ReadingMode;
   currentChapter: string;
   isClosingRef: { current: boolean };
   hasUserInputRef: { current: boolean };
@@ -54,6 +57,7 @@ export function useReadAloud({
   activeContentsRef,
   theme,
   fontSize,
+  readingMode,
   currentChapter,
   isClosingRef,
   hasUserInputRef,
@@ -72,10 +76,12 @@ export function useReadAloud({
   const bookRef = useRef<any>(book);
   const renditionRef = useRef<any>(rendition);
   const themeRef = useRef<"dark" | "light">(theme);
+  const readingModeRef = useRef<ReadingMode>(readingMode);
   const onOpenPlayerRef = useRef<(() => void) | undefined>(onOpenPlayer);
   bookRef.current = book;
   renditionRef.current = rendition;
   themeRef.current = theme;
+  readingModeRef.current = readingMode;
   onOpenPlayerRef.current = onOpenPlayer;
 
   const ttsWorkerRef = useRef<Worker | null>(null);
@@ -116,6 +122,59 @@ export function useReadAloud({
       viewerRef.current?.querySelector("iframe")?.contentDocument ?? null;
     if (iframeDoc?.body) return iframeDoc;
     return activeContentsRef.current?.document ?? null;
+  };
+
+  const getContentsForDoc = (targetDoc: Document | null) => {
+    if (!targetDoc) return activeContentsRef.current;
+    if (activeContentsRef.current?.document === targetDoc) {
+      return activeContentsRef.current;
+    }
+    try {
+      const raw = renditionRef.current?.getContents?.();
+      const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
+      return (
+        list.find((c: any) => c?.document === targetDoc) ??
+        activeContentsRef.current
+      );
+    } catch {
+      return activeContentsRef.current;
+    }
+  };
+
+  const ensureSentenceVisibleInPaginated = async (
+    sentence: ReadAloudSentence | undefined,
+    doc: Document | null,
+  ) => {
+    if (readingModeRef.current !== "paginated" || !sentence || !doc) return;
+    if (isRangeInPaginatedViewport(sentence.range, viewerRef.current, doc)) {
+      return;
+    }
+    const activeRendition = renditionRef.current;
+    const contents = getContentsForDoc(doc);
+    if (
+      !activeRendition ||
+      !contents ||
+      typeof contents.cfiFromRange !== "function"
+    ) {
+      return;
+    }
+    try {
+      const collapsed = doc.createRange();
+      collapsed.setStart(
+        sentence.range.startContainer,
+        sentence.range.startOffset,
+      );
+      collapsed.collapse(true);
+      const rawCfi = contents.cfiFromRange(collapsed);
+      const cfi =
+        typeof rawCfi === "string" ? rawCfi : rawCfi?.toString?.() ?? "";
+      if (cfi) {
+        hasUserInputRef.current = true;
+        await activeRendition.display(cfi);
+      }
+    } catch {
+      // Ignore transient range/CFI errors during chapter changes
+    }
   };
 
   const revokeTtsActiveBlobUrl = () => {
@@ -302,6 +361,11 @@ export function useReadAloud({
     doc: Document | null | undefined,
   ): boolean => {
     if (!range || !viewerRef.current || !doc?.defaultView) return false;
+
+    if (readingModeRef.current === "paginated") {
+      return isRangeInPaginatedViewport(range, viewerRef.current, doc);
+    }
+
     const rect = range.getBoundingClientRect();
     if (rect.width === 0 && rect.height === 0) return false;
 
@@ -329,7 +393,12 @@ export function useReadAloud({
     ttsPrefetchMapRef.current.clear();
 
     const startIdx = pickFromViewport
-      ? findStartingSentenceIndex(sentences, viewerRef.current, doc)
+      ? findStartingSentenceIndex(
+          sentences,
+          viewerRef.current,
+          doc,
+          readingModeRef.current,
+        )
       : 0;
     ttsIndexRef.current = startIdx;
     return startIdx;
@@ -393,6 +462,14 @@ export function useReadAloud({
     setTtsError(null);
   };
 
+  const refreshTtsHighlight = () => {
+    if (!ttsBarOpenRef.current) return;
+    const doc = ttsDocRef.current;
+    const sentence = ttsSentencesRef.current[ttsIndexRef.current];
+    if (!doc || !sentence) return;
+    highlightSentenceRange(doc, sentence.range, themeRef.current === "light");
+  };
+
   const advanceToNextChapterForTts = async (
     prevDoc: Document | null,
     expectedGen: number,
@@ -451,6 +528,25 @@ export function useReadAloud({
 
     try {
       await activeRendition.next();
+      if (
+        readingModeRef.current === "paginated" &&
+        expectedGen === ttsSessionGenRef.current &&
+        !isClosingRef.current
+      ) {
+        const afterLoc = activeRendition.currentLocation?.() as any;
+        const afterDoc =
+          viewerRef.current?.querySelector("iframe")?.contentDocument || null;
+        if (
+          afterDoc === prevDoc &&
+          typeof currentSpineIndex === "number" &&
+          afterLoc?.start?.index === currentSpineIndex
+        ) {
+          const nextSection = activeBook.spine?.get(currentSpineIndex + 1);
+          if (nextSection?.href) {
+            await activeRendition.display(nextSection.href);
+          }
+        }
+      }
     } catch {
       cleanupWait?.();
       return null;
@@ -525,9 +621,6 @@ export function useReadAloud({
     const doc = ttsDocRef.current;
     const chapterRunId = ttsChapterRunIdRef.current;
 
-    highlightSentenceRange(doc, sentence.range, themeRef.current === "light");
-    scrollSentenceIntoView(sentence.range, viewerRef.current, doc);
-
     setTtsError(null);
     setTtsStage((prev) =>
       prev === "downloading" || prev === "loading" ? prev : "synthesizing",
@@ -542,6 +635,22 @@ export function useReadAloud({
 
     if (index + 1 < ttsSentencesRef.current.length) {
       void getOrPrefetchSentenceAudio(chapterRunId, index + 1);
+    }
+
+    if (readingModeRef.current === "paginated") {
+      await ensureSentenceVisibleInPaginated(sentence, doc);
+      if (expectedGen !== ttsSessionGenRef.current || isClosingRef.current) {
+        return;
+      }
+      highlightSentenceRange(doc, sentence.range, themeRef.current === "light");
+    } else {
+      highlightSentenceRange(doc, sentence.range, themeRef.current === "light");
+      scrollSentenceIntoView(
+        sentence.range,
+        viewerRef.current,
+        doc,
+        readingModeRef.current,
+      );
     }
 
     let wavBuffer: ArrayBuffer;
@@ -723,12 +832,28 @@ export function useReadAloud({
     ttsIndexRef.current = clampedIdx;
     const sentence = ttsSentencesRef.current[clampedIdx];
     if (sentence) {
-      highlightSentenceRange(
-        ttsDocRef.current,
-        sentence.range,
-        themeRef.current === "light",
-      );
-      scrollSentenceIntoView(sentence.range, viewerRef.current, ttsDocRef.current);
+      void (async () => {
+        if (readingModeRef.current === "paginated") {
+          await ensureSentenceVisibleInPaginated(sentence, ttsDocRef.current);
+          highlightSentenceRange(
+            ttsDocRef.current,
+            sentence.range,
+            themeRef.current === "light",
+          );
+        } else {
+          highlightSentenceRange(
+            ttsDocRef.current,
+            sentence.range,
+            themeRef.current === "light",
+          );
+          scrollSentenceIntoView(
+            sentence.range,
+            viewerRef.current,
+            ttsDocRef.current,
+            readingModeRef.current,
+          );
+        }
+      })();
     }
   };
 
@@ -898,6 +1023,7 @@ export function useReadAloud({
     pauseReadAloud,
     closeReadAloud,
     resetReadAloud,
+    refreshTtsHighlight,
     handleOpenReadAloud,
     handleToggleTtsPlayPause,
     handleStepTtsSentence,

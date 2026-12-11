@@ -4,7 +4,7 @@ import {
   type HeldImageState,
   type ScrollAnimTarget,
 } from "./readerDomUtils";
-import type { DeleteMenuState } from "./readerUtils";
+import type { DeleteMenuState, ReadingMode } from "./readerUtils";
 import type { ChapterOverscrollState } from "./ChapterOverscrollIndicator";
 
 const WHEEL_OVERSCROLL_THRESHOLD = 360;
@@ -13,6 +13,7 @@ const WHEEL_BOUNDARY_SETTLE_MS = 160;
 
 interface UseChapterOverscrollParams {
   book: any;
+  readingModeRef: { readonly current: ReadingMode };
   viewerRef: { readonly current: HTMLDivElement | null };
   activeContentsRef: { readonly current: any };
   activeRenditionRef: { readonly current: any };
@@ -32,6 +33,7 @@ interface UseChapterOverscrollParams {
 
 export function useChapterOverscroll({
   book,
+  readingModeRef,
   viewerRef,
   activeContentsRef,
   activeRenditionRef,
@@ -169,6 +171,9 @@ export function useChapterOverscroll({
   };
 
   const handleBoundaryWheel = (e: WheelEvent) => {
+    if (readingModeRef.current !== "scrolled") {
+      return;
+    }
     if (
       showSearchRef.current ||
       showSidebarRef.current ||
@@ -317,6 +322,7 @@ export function useChapterOverscroll({
   const handleBoundaryTouchStart = (e: TouchEvent) => {
     const s = chapterOverscrollRef.current;
     if (
+      readingModeRef.current !== "scrolled" ||
       heldImageRef.current?.ready ||
       e.touches.length !== 1 ||
       showSearchRef.current ||
@@ -345,6 +351,7 @@ export function useChapterOverscroll({
   handleBoundaryTouchStartRef.current = handleBoundaryTouchStart;
 
   const handleBoundaryTouchMove = (e: TouchEvent, doc?: Document | null) => {
+    if (readingModeRef.current !== "scrolled") return;
     const s = chapterOverscrollRef.current;
     if (heldImageRef.current?.ready) {
       s.touchActive = false;
@@ -441,6 +448,7 @@ export function useChapterOverscroll({
   handleBoundaryTouchMoveRef.current = handleBoundaryTouchMove;
 
   const handleBoundaryTouchEnd = (cancelled = false) => {
+    if (readingModeRef.current !== "scrolled") return;
     const s = chapterOverscrollRef.current;
     s.touchActive = false;
     if (!cancelled && s.touchReadyToTrigger && s.direction) {
