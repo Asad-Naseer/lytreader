@@ -59,6 +59,9 @@ interface readerProps {
 
 const MOUSE_DBLCLICK_GUARD_MS = 150;
 const DOUBLE_PAGE_MIN_WIDTH = 1001;
+const PAGINATED_BASE_MAX_WIDTH = 1440;
+const PAGINATED_LARGE_MAX_WIDTH = 1760;
+const PAGINATED_MIN_SIDE_MARGIN = 48;
 
 export default function Reader({
   bookData,
@@ -1872,8 +1875,15 @@ export default function Reader({
         {/* THE VIEWER */}
         <div
           ref={viewerRef}
+          style={
+            readingMode === "paginated"
+              ? {
+                  maxWidth: `clamp(${PAGINATED_BASE_MAX_WIDTH}px, calc(100% - ${PAGINATED_MIN_SIDE_MARGIN * 2}px), ${PAGINATED_LARGE_MAX_WIDTH}px)`,
+                }
+              : undefined
+          }
           className={`flex-1 min-h-0 overflow-hidden relative z-0 ${
-            readingMode === "paginated" ? "w-full max-w-[1440px] mx-auto" : ""
+            readingMode === "paginated" ? "w-full mx-auto" : ""
           } [&_.epub-container]:overflow-x-hidden [&_.epub-container]:[scrollbar-width:none] [&_.epub-container::-webkit-scrollbar]:hidden [&_g.epubjs-hl]:opacity-30 [&_g.epubjs-hl]:[fill-opacity:1] [&_g.epubjs-hl_rect]:[fill-opacity:1] [&_g.epubjs-hl-preview]:opacity-30 [&_g.epubjs-hl-preview]:[fill-opacity:1] [&_g.epubjs-hl-preview_rect]:[fill-opacity:1] ${
             isLight ? "bg-[#fbf5e6]" : "bg-[#1c1c1c]"
           }`}
