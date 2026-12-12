@@ -1,3 +1,5 @@
+import { useDraggableFloatingBar } from "./useDraggableFloatingBar";
+
 interface ReturnPositionBarProps {
   isLight: boolean;
   showTtsBar: boolean;
@@ -24,24 +26,79 @@ export default function ReturnPositionBar({
           ? "bottom-11"
           : "bottom-3";
 
+  const {
+    barRef,
+    position,
+    isDragging,
+    showDragShield,
+    barProps,
+    dragShieldProps,
+  } = useDraggableFloatingBar({
+    isMovable: true,
+    allowButtonDrag: true,
+    bottomMargin: hasBottomOverlay ? 44 : 12,
+    reclampKey: `${showTtsBar}-${hasSyncNotice}-${hasBottomOverlay}`,
+  });
+
   return (
-    <div
-      className={`absolute left-1/2 -translate-x-1/2 z-20 px-3 max-w-full pointer-events-none transition-all ${bottomClass}`}
-    >
+    <>
+      {showDragShield && (
+        <div
+          aria-hidden="true"
+          {...dragShieldProps}
+          className="absolute inset-0 z-[19] cursor-grabbing touch-none"
+        />
+      )}
+
       <div
+        ref={barRef}
+        {...barProps}
         role="region"
         aria-label="Return to original reading position"
-        onClick={(e) => e.stopPropagation()}
-        className={`pointer-events-auto inline-flex items-center max-w-full rounded-2xl border shadow-2xl backdrop-blur-xl p-1 gap-1 ${
+        style={{
+          ...(position
+            ? { left: `${position.x}px`, top: `${position.y}px` }
+            : {}),
+          WebkitTouchCallout: "none",
+        }}
+        className={`absolute ${
+          position
+            ? ""
+            : `${bottomClass} left-1/2 -translate-x-1/2 transition-[bottom]`
+        } z-20 w-fit max-w-[calc(100%-24px)] inline-flex items-center rounded-2xl border shadow-2xl backdrop-blur-xl p-1 gap-1 select-none touch-none ${
+          isDragging ? "cursor-grabbing" : "cursor-grab"
+        } ${
           isLight
-            ? "bg-[#fdfaf3]/95 text-stone-800 border-stone-900/10"
-            : "bg-[#18181c]/95 text-zinc-100 border-white/10"
+            ? `bg-[#fdfaf3]/95 text-stone-800 ${
+                isDragging ? "border-stone-900/25" : "border-stone-900/10"
+              }`
+            : `bg-[#18181c]/95 text-zinc-100 ${
+                isDragging ? "border-white/25" : "border-white/10"
+              }`
         }`}
       >
+        <div
+          aria-hidden="true"
+          className={`pl-1.5 pr-0.5 py-2 flex items-center justify-center shrink-0 ${
+            isLight ? "text-stone-400" : "text-zinc-500"
+          }`}
+        >
+          <svg className="w-3.5 h-3.5" viewBox="0 0 16 16" fill="currentColor">
+            <circle cx="5.5" cy="3.5" r="1.2" />
+            <circle cx="10.5" cy="3.5" r="1.2" />
+            <circle cx="5.5" cy="8" r="1.2" />
+            <circle cx="10.5" cy="8" r="1.2" />
+            <circle cx="5.5" cy="12.5" r="1.2" />
+            <circle cx="10.5" cy="12.5" r="1.2" />
+          </svg>
+        </div>
+
         <button
           type="button"
           onClick={onReturn}
-          className={`flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs sm:text-sm font-medium transition-colors cursor-pointer touch-manipulation ${
+          className={`flex items-center gap-2 min-w-0 px-2.5 py-1.5 rounded-xl text-xs sm:text-sm font-medium transition-colors touch-none ${
+            isDragging ? "cursor-grabbing" : "cursor-pointer"
+          } ${
             isLight
               ? "hover:bg-stone-900/[0.06] active:bg-stone-900/10 text-stone-800"
               : "hover:bg-white/[0.08] active:bg-white/[0.14] text-zinc-100"
@@ -67,7 +124,7 @@ export default function ReturnPositionBar({
               <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
             </svg>
           </span>
-          <span className="whitespace-nowrap">Return to original position</span>
+          <span className="truncate">Return to original position</span>
         </button>
 
         <div
@@ -81,7 +138,9 @@ export default function ReturnPositionBar({
           type="button"
           aria-label="Dismiss return to original position"
           onClick={onDismiss}
-          className={`p-2 rounded-xl transition-colors shrink-0 cursor-pointer touch-manipulation ${
+          className={`p-2 rounded-xl transition-colors shrink-0 touch-none ${
+            isDragging ? "cursor-grabbing" : "cursor-pointer"
+          } ${
             isLight
               ? "text-stone-500 hover:bg-stone-900/10 hover:text-stone-800"
               : "text-zinc-400 hover:bg-white/10 hover:text-white"
@@ -101,6 +160,6 @@ export default function ReturnPositionBar({
           </svg>
         </button>
       </div>
-    </div>
+    </>
   );
 }
