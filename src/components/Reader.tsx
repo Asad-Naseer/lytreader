@@ -40,6 +40,7 @@ import ReaderTopBar from "./reader/ReaderTopBar";
 import ReaderFooter from "./reader/ReaderFooter";
 import ReadAloudPlayer from "./reader/ReadAloudPlayer";
 import ExtendSelectionBar from "./reader/ExtendSelectionBar";
+import ReturnPositionBar from "./reader/ReturnPositionBar";
 import ReaderSyncToast from "./reader/ReaderSyncToast";
 import HighlightNoteModal from "./reader/HighlightNoteModal";
 import BookSearchModal from "./reader/BookSearchModal";
@@ -130,6 +131,7 @@ export default function Reader({
   const [currentPercentage, setCurrentPercentage] = useState<number>(0);
   const [currentChapterHref, setCurrentChapterHref] = useState<string>("");
   const [showHeaderFooter, setShowHeaderFooter] = useState<boolean>(false);
+  const [returnOriginCfi, setReturnOriginCfi] = useState<string | null>(null);
 
   // Sidebar & TOC states
   const [showSidebar, setShowSidebar] = useState<boolean>(false);
@@ -938,6 +940,10 @@ export default function Reader({
     const isSameBookModeSwitch = prevBookIdRef.current === bookData.id;
     prevBookIdRef.current = bookData.id;
 
+    if (!isSameBookModeSwitch) {
+      setReturnOriginCfi(null);
+    }
+
     resetReadingStats(isSameBookModeSwitch);
     resetSyncForNewBook();
     resetHighlightsForNewBook(() => isDestroyed);
@@ -1742,12 +1748,17 @@ export default function Reader({
       pauseReadAloud(true);
     }
     const hadInputFocus = overlayInputFocusedRef.current;
+    const originCfi =
+      overlayCfiRef.current || getCurrentCfi() || lastKnownCfiRef.current;
     overlayCfiRef.current = null;
     overlayScrollLeftRef.current = null;
     overlayInputFocusedRef.current = false;
     hasUserInputRef.current = true;
     resumeActiveReadingTimer();
     setShowSearch(false);
+    if (originCfi) {
+      setReturnOriginCfi((prev) => prev ?? originCfi);
+    }
     await displayCfi(cfi);
     if (hadInputFocus) {
       scheduleCfiRestore(cfi);
@@ -1758,6 +1769,8 @@ export default function Reader({
     if (ttsBarOpenRef.current) {
       pauseReadAloud(true);
     }
+    const originCfi =
+      overlayCfiRef.current || getCurrentCfi() || lastKnownCfiRef.current;
     overlayCfiRef.current = null;
     overlayScrollLeftRef.current = null;
     overlayInputFocusedRef.current = false;
@@ -1766,6 +1779,9 @@ export default function Reader({
     stopImageScrollMomentum(imageJsScrollRef.current);
     skipNextReadingTrackRef.current = true;
     resumeActiveReadingTimer();
+    if (originCfi) {
+      setReturnOriginCfi((prev) => prev ?? originCfi);
+    }
     await rendition.display(href);
     setShowSidebar(false);
     setShowHeaderFooter(false);
@@ -1776,16 +1792,43 @@ export default function Reader({
       pauseReadAloud(true);
     }
     const hadInputFocus = overlayInputFocusedRef.current;
+    const originCfi =
+      overlayCfiRef.current || getCurrentCfi() || lastKnownCfiRef.current;
     overlayCfiRef.current = null;
     overlayScrollLeftRef.current = null;
     overlayInputFocusedRef.current = false;
     hasUserInputRef.current = true;
     resumeActiveReadingTimer();
     setShowSidebar(false);
+    if (originCfi) {
+      setReturnOriginCfi((prev) => prev ?? originCfi);
+    }
     await displayCfi(cfi);
     if (hadInputFocus) {
       scheduleCfiRestore(cfi);
     }
+  };
+
+  const handleReturnToOriginalPosition = async () => {
+    const targetCfi = returnOriginCfi;
+    if (!targetCfi || !rendition || isClosingRef.current) return;
+    setReturnOriginCfi(null);
+    if (ttsBarOpenRef.current) {
+      pauseReadAloud(true);
+    }
+    if (restoreTimerRef.current) {
+      clearTimeout(restoreTimerRef.current);
+      restoreTimerRef.current = null;
+    }
+    closeContextUI();
+    setShowFontMenu(false);
+    hasUserInputRef.current = true;
+    resumeActiveReadingTimer();
+    await displayCfi(targetCfi);
+  };
+
+  const handleDismissReturnPosition = () => {
+    setReturnOriginCfi(null);
   };
 
   const showTtsBar = ttsBarOpen && !showSidebar && !showSearch && !noteModal;
@@ -1794,6 +1837,12 @@ export default function Reader({
     !showSidebar &&
     !showSearch &&
     !noteModal;
+  const showReturnPositionBar =
+    Boolean(returnOriginCfi) &&
+    !showSidebar &&
+    !showSearch &&
+    !noteModal &&
+    !showExtendBar;
 
   return (
     <div
@@ -1959,6 +2008,20 @@ export default function Reader({
               onCloseSelection={closeContextUI}
             />
           )}
+
+        {/* RETURN TO ORIGINAL POSITION AFTER JUMPING VIA HIGHLIGHT, CHAPTER, OR SEARCH */}
+        {showReturnPositionBar && (
+          <ReturnPositionBar
+            isLight={isLight}
+            showTtsBar={showTtsBar}
+            hasSyncNotice={Boolean(syncNotice)}
+            hasBottomOverlay={
+              readingMode === "paginated" && showHeaderFooter
+            }
+            onReturn={() => void handleReturnToOriginalPosition()}
+            onDismiss={handleDismissReturnPosition}
+          />
+        )}
 
         {/* FLOATING READ ALOUD MINI-PLAYER */}
         {showTtsBar && (
