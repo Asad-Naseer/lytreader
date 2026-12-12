@@ -1981,7 +1981,6 @@ export default function Reader({
               selectionText={selectionText}
               deleteMenu={deleteMenu}
               isLight={isLight}
-              readingMode={readingMode}
               isExtendingExisting={isExtendingExisting}
               onOpenNote={(cfi) => void handleOpenNoteModal(cfi)}
               onToggleColors={() =>

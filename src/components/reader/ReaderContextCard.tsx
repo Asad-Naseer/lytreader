@@ -5,7 +5,6 @@ import {
   HIGHLIGHT_COLOR_CONFIG,
   type ContextCardAnchor,
   type DeleteMenuState,
-  type ReadingMode,
 } from "./readerUtils";
 
 interface ReaderContextCardProps {
@@ -15,7 +14,6 @@ interface ReaderContextCardProps {
   selectionText: string;
   deleteMenu: DeleteMenuState | null;
   isLight: boolean;
-  readingMode?: ReadingMode;
   isExtendingExisting?: boolean;
   onOpenNote: (cfi: string) => void;
   onToggleColors: () => void;
@@ -38,7 +36,6 @@ export default function ReaderContextCard({
   selectionText,
   deleteMenu,
   isLight,
-  readingMode = "scrolled",
   isExtendingExisting = false,
   onOpenNote,
   onToggleColors,
@@ -112,7 +109,6 @@ export default function ReaderContextCard({
     selectionText,
     deleteMenu,
     copied,
-    readingMode,
     isExtendingExisting,
     containerRef,
   ]);
@@ -427,7 +423,7 @@ export default function ReaderContextCard({
             </svg>
             <span>{isExtendingExisting ? "Save Highlight" : "Highlight"}</span>
           </button>
-          {readingMode === "paginated" && onExtendSelection && (
+          {onExtendSelection && (
             <button
               type="button"
               onMouseDown={(e) => e.preventDefault()}
