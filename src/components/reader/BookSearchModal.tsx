@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { EpubCFI } from "epubjs";
 import type { SearchResult, TocItem } from "./readerUtils";
+import {
+  buildHighlightRegex,
+  normalizeSearchText,
+  searchSectionForMatches,
+} from "./readerSearch";
 
 interface BookSearchModalProps {
   book: any;
@@ -32,25 +37,34 @@ export default function BookSearchModal({
   onClose,
 }: BookSearchModalProps) {
   const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
+  const [occurrenceCount, setOccurrenceCount] = useState<number>(0);
   const [isSearching, setIsSearching] = useState<boolean>(false);
+  const [executedSearchKey, setExecutedSearchKey] = useState<string>("");
   const searchIdRef = useRef<number>(0);
   const prevSearchQueryRef = useRef<string>(searchQuery);
 
   const highlightQuery = searchQuery.trim();
-  const safeRegex = highlightQuery
-    ? new RegExp(
-        `(${highlightQuery.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})`,
-        "gi",
-      )
-    : null;
+  const normalizedHighlightQuery = normalizeSearchText(highlightQuery);
+  const safeRegex = buildHighlightRegex(highlightQuery);
+  const currentSearchKey = normalizedHighlightQuery
+    ? `${normalizedHighlightQuery}::${backwardsOnly ? "1" : "0"}`
+    : "";
+  const isDebouncePending =
+    Boolean(currentSearchKey) &&
+    !isSearching &&
+    executedSearchKey !== currentSearchKey;
 
-  const executeSearch = async (query: string) => {
-    if (!book || !query.trim()) return;
+  const executeSearch = async (query: string, modeBackwardsOnly: boolean) => {
+    const normalizedQuery = normalizeSearchText(query);
+    if (!book || !normalizedQuery) return;
 
     const currentSearchId = ++searchIdRef.current;
+    const searchKey = `${normalizedQuery}::${modeBackwardsOnly ? "1" : "0"}`;
 
+    setExecutedSearchKey(searchKey);
     setIsSearching(true);
     setSearchResults([]);
+    setOccurrenceCount(0);
 
     try {
       if (locationsPromiseRef.current) {
@@ -67,7 +81,21 @@ export default function BookSearchModal({
         currentLoc?.end?.index ?? currentLoc?.start?.index ?? null;
       const cfiHelper = rendition?.epubcfi || new EpubCFI();
 
+      const isBeforeCutoff =
+        modeBackwardsOnly && cutoffCfi
+          ? (cfi: string) => {
+              try {
+                const matchCfi = new EpubCFI(cfi);
+                matchCfi.collapse(true);
+                return cfiHelper.compare(matchCfi, cutoffCfi) <= 0;
+              } catch {
+                return true;
+              }
+            }
+          : undefined;
+
       const results: SearchResult[] = [];
+      let totalOccurrences = 0;
       const spineItems = book.spine.spineItems;
 
       for (let i = 0; i < spineItems.length; i++) {
@@ -75,63 +103,39 @@ export default function BookSearchModal({
 
         const item = spineItems[i];
         if (
-          backwardsOnly &&
+          modeBackwardsOnly &&
           currentSpineIndex !== null &&
           (item.index ?? i) > currentSpineIndex
         ) {
           break;
         }
         await item.load(book.load.bind(book));
-        if (currentSearchId !== searchIdRef.current) {
-          item.unload();
-          return;
-        }
-        const matches = item.find(query);
 
-        const expandedMatches: { cfi: string; excerpt: string }[] = [];
-
-        if (matches && matches.length > 0) {
-          for (const match of matches) {
-            if (currentSearchId !== searchIdRef.current) {
-              item.unload();
-              return;
-            }
-            if (backwardsOnly && cutoffCfi) {
-              try {
-                const matchCfi = new EpubCFI(match.cfi);
-                matchCfi.collapse(true);
-                if (cfiHelper.compare(matchCfi, cutoffCfi) > 0) {
-                  continue;
-                }
-              } catch {
-                // ignore malformed CFI comparison
-              }
-            }
-            let fullExcerpt = match.excerpt;
-            try {
-              const range = await book.getRange(match.cfi);
-              if (range && range.startContainer) {
-                let node: any = range.startContainer;
-                if (node.nodeType === 3) node = node.parentNode;
-
-                const block =
-                  node.closest?.(
-                    "p, div, section, li, h1, h2, h3, h4, h5, h6",
-                  ) || node;
-                if (block && block.textContent) {
-                  fullExcerpt = block.textContent.replace(/\s+/g, " ").trim();
-                }
-              }
-            } catch (err) {
-              console.warn("Could not expand excerpt context", err);
-            }
-            expandedMatches.push({ cfi: match.cfi, excerpt: fullExcerpt });
+        let matches: { cfi: string; excerpt: string }[] = [];
+        let sectionOccurrences = 0;
+        try {
+          if (currentSearchId !== searchIdRef.current) {
+            return;
           }
+          const sectionResult = searchSectionForMatches(
+            item,
+            query,
+            isBeforeCutoff,
+          );
+          matches = sectionResult.matches;
+          sectionOccurrences = sectionResult.totalOccurrences;
+        } finally {
+          item.unload();
         }
 
-        item.unload();
+        if (currentSearchId !== searchIdRef.current) return;
 
-        if (expandedMatches.length > 0) {
+        if (sectionOccurrences > 0) {
+          totalOccurrences += sectionOccurrences;
+          setOccurrenceCount(totalOccurrences);
+        }
+
+        if (matches.length > 0) {
           const searchToc = (
             items: TocItem[],
             targetHref: string,
@@ -149,7 +153,7 @@ export default function BookSearchModal({
 
           const chapterName = searchToc(toc, item.href) || "Unknown Chapter";
 
-          for (const match of expandedMatches) {
+          for (const match of matches) {
             let percentage = 0;
             if (book.locations && book.locations.length() > 0) {
               const percentCfi = book.locations.percentageFromCfi(match.cfi);
@@ -185,20 +189,24 @@ export default function BookSearchModal({
     const queryChanged = prevSearchQueryRef.current !== searchQuery;
     prevSearchQueryRef.current = searchQuery;
 
-    if (!searchQuery.trim()) {
-      searchIdRef.current++;
+    searchIdRef.current++;
+
+    if (!normalizeSearchText(searchQuery)) {
+      setExecutedSearchKey("");
       setSearchResults([]);
+      setOccurrenceCount(0);
       setIsSearching(false);
       return;
     }
 
     if (!queryChanged) {
-      void executeSearch(searchQuery);
+      void executeSearch(searchQuery, backwardsOnly);
       return;
     }
 
+    setIsSearching(false);
     const delayFn = setTimeout(() => {
-      void executeSearch(searchQuery);
+      void executeSearch(searchQuery, backwardsOnly);
     }, 1000);
 
     return () => clearTimeout(delayFn);
@@ -309,6 +317,63 @@ export default function BookSearchModal({
           </button>
         </div>
 
+        {/* Occurrence Count Indicator Bar */}
+        {normalizedHighlightQuery && (
+          <div
+            className={`px-4 py-2 border-b flex items-center justify-between gap-2 text-xs shrink-0 ${
+              isLight
+                ? "border-stone-900/[0.08] bg-stone-900/[0.03] text-stone-600"
+                : "border-white/[0.08] bg-white/[0.03] text-zinc-400"
+            }`}
+          >
+            {isDebouncePending ? (
+              <span className="italic opacity-80">
+                {backwardsOnly
+                  ? "Searching book read so far..."
+                  : "Searching entire book..."}
+              </span>
+            ) : (
+              <>
+                <span className="truncate">
+                  Appears{" "}
+                  <span
+                    className={`font-semibold tabular-nums ${
+                      isLight ? "text-stone-900" : "text-zinc-100"
+                    }`}
+                  >
+                    {occurrenceCount}
+                  </span>{" "}
+                  {occurrenceCount === 1 ? "time" : "times"}{" "}
+                  {backwardsOnly ? "in book read so far" : "in the book"}
+                </span>
+
+                {isSearching ? (
+                  <span className="inline-flex items-center gap-1.5 shrink-0 text-[11px] font-medium">
+                    <span
+                      className={`w-3 h-3 rounded-full border-[1.5px] border-t-transparent animate-spin ${
+                        isLight ? "border-blue-600" : "border-blue-400"
+                      }`}
+                    />
+                    Scanning
+                  </span>
+                ) : (
+                  searchResults.length > 0 &&
+                  occurrenceCount !== searchResults.length && (
+                    <span
+                      className={`shrink-0 text-[11px] tabular-nums ${
+                        isLight ? "text-stone-500" : "text-zinc-500"
+                      }`}
+                    >
+                      {searchResults.length}{" "}
+                      {searchResults.length === 1 ? "passage" : "passages"}
+                    </span>
+                  )
+                )}
+              </>
+            )}
+          </div>
+        )}
+
         {/* Search Results Area */}
         <div className="flex-1 overflow-y-auto p-2">
           {searchResults.length > 0 ? (
@@ -341,8 +406,9 @@ export default function BookSearchModal({
                       ? (res.excerpt || "")
                           .split(safeRegex)
                           .map((part, index) =>
-                            part.toLowerCase() ===
-                            highlightQuery.toLowerCase() ? (
+                            part &&
+                            normalizeSearchText(part) ===
+                              normalizedHighlightQuery ? (
                               <mark
                                 key={index}
                                 className={`rounded px-1 ${
@@ -372,7 +438,7 @@ export default function BookSearchModal({
                 </div>
               )}
             </div>
-          ) : isSearching ? (
+          ) : isSearching || isDebouncePending ? (
             <div
               className={`flex flex-col items-center justify-center h-full gap-3 ${
                 isLight ? "text-stone-500" : "text-zinc-400"
@@ -383,9 +449,13 @@ export default function BookSearchModal({
                   isLight ? "border-blue-600" : "border-blue-400"
                 }`}
               />
-              <p className="text-xs sm:text-sm">Scanning entire book...</p>
+              <p className="text-xs sm:text-sm">
+                {backwardsOnly
+                  ? "Scanning book read so far..."
+                  : "Scanning entire book..."}
+              </p>
             </div>
-          ) : searchQuery ? (
+          ) : normalizedHighlightQuery ? (
             <p
               className={`text-center mt-10 text-xs sm:text-sm ${
                 isLight ? "text-stone-500" : "text-zinc-500"

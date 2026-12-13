@@ -14,6 +14,7 @@ export interface FloatingBarPosition {
 
 interface DragState {
   pointerId: number;
+  isTouch: boolean;
   startClientX: number;
   startClientY: number;
   startBarX: number;
@@ -21,6 +22,16 @@ interface DragState {
   hasMoved: boolean;
   buttonEl: HTMLButtonElement | null;
   hasPointerCapture: boolean;
+}
+
+interface TouchFlowState {
+  active: boolean;
+  sawTouchStart: boolean;
+  touchEnded: boolean;
+  pointerEnded: boolean;
+  suppressNextTouchEnd: boolean;
+  pendingButton: HTMLButtonElement | null;
+  fallbackTimer: ReturnType<typeof setTimeout> | null;
 }
 
 interface UseDraggableFloatingBarOptions {
@@ -33,6 +44,20 @@ interface UseDraggableFloatingBarOptions {
 const EDGE_MARGIN = 12;
 const BODY_DRAG_THRESHOLD_PX = 2;
 const BUTTON_DRAG_THRESHOLD_PX = 6;
+const TOUCHEND_FALLBACK_MS = 150;
+const TOUCHEND_SUPPRESS_CLEANUP_MS = 300;
+
+function createInitialTouchFlow(): TouchFlowState {
+  return {
+    active: false,
+    sawTouchStart: false,
+    touchEnded: false,
+    pointerEnded: false,
+    suppressNextTouchEnd: false,
+    pendingButton: null,
+    fallbackTimer: null,
+  };
+}
 
 function clampBarPosition(
   x: number,
@@ -72,9 +97,14 @@ export function useDraggableFloatingBar({
 }: UseDraggableFloatingBarOptions = {}) {
   const barRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<DragState | null>(null);
+  const isMovableRef = useRef<boolean>(isMovable);
+  isMovableRef.current = isMovable;
+  const allowButtonDragRef = useRef<boolean>(allowButtonDrag);
+  allowButtonDragRef.current = allowButtonDrag;
   const bottomMarginRef = useRef<number>(bottomMargin);
   bottomMarginRef.current = bottomMargin;
 
+  const touchFlowRef = useRef<TouchFlowState>(createInitialTouchFlow());
   const cleanupWindowListenersRef = useRef<(() => void) | null>(null);
   const allowProgrammaticClickRef = useRef<boolean>(false);
   const suppressNextClickRef = useRef<boolean>(false);
@@ -84,6 +114,29 @@ export function useDraggableFloatingBar({
 
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [position, setPosition] = useState<FloatingBarPosition | null>(null);
+
+  const clearTouchFallbackTimer = () => {
+    const flow = touchFlowRef.current;
+    if (flow.fallbackTimer) {
+      clearTimeout(flow.fallbackTimer);
+      flow.fallbackTimer = null;
+    }
+  };
+
+  const resetTouchFlow = () => {
+    clearTouchFallbackTimer();
+    touchFlowRef.current = createInitialTouchFlow();
+  };
+
+  const triggerButtonClick = (buttonEl: HTMLButtonElement | null) => {
+    if (!buttonEl || !buttonEl.isConnected || buttonEl.disabled) return;
+    allowProgrammaticClickRef.current = true;
+    try {
+      buttonEl.click();
+    } finally {
+      allowProgrammaticClickRef.current = false;
+    }
+  };
 
   const endDrag = (pointerId?: number, activateButton = false) => {
     const drag = dragRef.current;
@@ -107,6 +160,42 @@ export function useDraggableFloatingBar({
 
     setIsDragging(false);
 
+    if (drag.isTouch) {
+      const flow = touchFlowRef.current;
+      flow.pointerEnded = true;
+
+      if (flow.sawTouchStart && !flow.touchEnded) {
+        // On Chromium, pointerup fires before touchend. Keep the bar mounted
+        // until touchend fires and calls preventDefault() so no compatibility
+        // click can leak onto the reader surface underneath.
+        flow.suppressNextTouchEnd = true;
+        clearTouchFallbackTimer();
+
+        if (activateButton && !drag.hasMoved && drag.buttonEl) {
+          const btn = drag.buttonEl;
+          flow.pendingButton = btn;
+          flow.fallbackTimer = setTimeout(() => {
+            resetTouchFlow();
+            triggerButtonClick(btn);
+          }, TOUCHEND_FALLBACK_MS);
+        } else {
+          flow.pendingButton = null;
+          flow.fallbackTimer = setTimeout(() => {
+            resetTouchFlow();
+          }, TOUCHEND_SUPPRESS_CLEANUP_MS);
+        }
+        return;
+      }
+
+      // On iOS Safari, touchend has already fired and called preventDefault(),
+      // or touch events are disabled on this browser (sawTouchStart === false).
+      resetTouchFlow();
+      if (activateButton && !drag.hasMoved && drag.buttonEl) {
+        triggerButtonClick(drag.buttonEl);
+      }
+      return;
+    }
+
     if (drag.buttonEl) {
       suppressNextClickRef.current = true;
       if (suppressClickTimerRef.current) {
@@ -117,26 +206,103 @@ export function useDraggableFloatingBar({
         suppressNextClickRef.current = false;
       }, 0);
 
-      if (
-        activateButton &&
-        !drag.hasMoved &&
-        drag.buttonEl.isConnected &&
-        !drag.buttonEl.disabled
-      ) {
-        allowProgrammaticClickRef.current = true;
-        try {
-          drag.buttonEl.click();
-        } finally {
-          allowProgrammaticClickRef.current = false;
-        }
+      if (activateButton && !drag.hasMoved) {
+        triggerButtonClick(drag.buttonEl);
       }
     }
   };
 
   useEffect(() => {
+    const barEl = barRef.current;
+    if (!barEl || !isMovable) return;
+
+    const handleNativeTouchStart = (e: TouchEvent) => {
+      if (!isMovableRef.current) return;
+      const targetEl =
+        e.target instanceof Element
+          ? e.target
+          : ((e.target as Node | null)?.parentElement ?? null);
+      const buttonEl = targetEl?.closest("button") ?? null;
+      if (buttonEl && !allowButtonDragRef.current) return;
+
+      clearTouchFallbackTimer();
+      const flow = touchFlowRef.current;
+      if (!flow.active) {
+        touchFlowRef.current = {
+          active: true,
+          sawTouchStart: true,
+          touchEnded: false,
+          pointerEnded: false,
+          suppressNextTouchEnd: true,
+          pendingButton: null,
+          fallbackTimer: null,
+        };
+      } else {
+        flow.sawTouchStart = true;
+        flow.touchEnded = false;
+        flow.suppressNextTouchEnd = true;
+      }
+    };
+
+    const handleNativeTouchEnd = (e: TouchEvent) => {
+      if (e.touches.length > 0) return;
+      const flow = touchFlowRef.current;
+      if (
+        !flow.active &&
+        !flow.suppressNextTouchEnd &&
+        !flow.pendingButton
+      ) {
+        return;
+      }
+
+      if (e.cancelable) {
+        e.preventDefault();
+      }
+
+      flow.touchEnded = true;
+      flow.suppressNextTouchEnd = false;
+      clearTouchFallbackTimer();
+
+      const pendingBtn = flow.pendingButton;
+      if (pendingBtn) {
+        resetTouchFlow();
+        triggerButtonClick(pendingBtn);
+      } else if (flow.pointerEnded || !dragRef.current) {
+        resetTouchFlow();
+      }
+    };
+
+    const handleNativeTouchCancel = (e: TouchEvent) => {
+      if (e.touches.length > 0) return;
+      resetTouchFlow();
+    };
+
+    barEl.addEventListener("touchstart", handleNativeTouchStart, {
+      capture: true,
+      passive: true,
+    });
+    barEl.addEventListener("touchend", handleNativeTouchEnd, {
+      capture: true,
+      passive: false,
+    });
+    barEl.addEventListener("touchcancel", handleNativeTouchCancel, {
+      capture: true,
+      passive: true,
+    });
+
+    return () => {
+      barEl.removeEventListener("touchstart", handleNativeTouchStart, true);
+      barEl.removeEventListener("touchend", handleNativeTouchEnd, true);
+      barEl.removeEventListener("touchcancel", handleNativeTouchCancel, true);
+      resetTouchFlow();
+    };
+  }, [isMovable]);
+
+  useEffect(() => {
     return () => {
       cleanupWindowListenersRef.current?.();
       cleanupWindowListenersRef.current = null;
+      resetTouchFlow();
       if (suppressClickTimerRef.current) {
         clearTimeout(suppressClickTimerRef.current);
         suppressClickTimerRef.current = null;
@@ -147,6 +313,7 @@ export function useDraggableFloatingBar({
   useEffect(() => {
     if (!isMovable) {
       endDrag(undefined, false);
+      resetTouchFlow();
       setPosition(null);
     }
   }, [isMovable]);
@@ -210,6 +377,29 @@ export function useDraggableFloatingBar({
       suppressClickTimerRef.current = null;
     }
 
+    const isTouch = e.pointerType === "touch";
+    if (isTouch) {
+      clearTouchFallbackTimer();
+      const flow = touchFlowRef.current;
+      if (!flow.active) {
+        touchFlowRef.current = {
+          active: true,
+          sawTouchStart: false,
+          touchEnded: false,
+          pointerEnded: false,
+          suppressNextTouchEnd: true,
+          pendingButton: null,
+          fallbackTimer: null,
+        };
+      } else {
+        flow.pointerEnded = false;
+        flow.pendingButton = null;
+        flow.suppressNextTouchEnd = true;
+      }
+    } else {
+      resetTouchFlow();
+    }
+
     const barRect = barEl.getBoundingClientRect();
     const containerRect = containerEl.getBoundingClientRect();
     const startBarX = barRect.left - containerRect.left - containerEl.clientLeft;
@@ -225,6 +415,7 @@ export function useDraggableFloatingBar({
 
     dragRef.current = {
       pointerId: e.pointerId,
+      isTouch,
       startClientX: e.clientX,
       startClientY: e.clientY,
       startBarX,
