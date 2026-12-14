@@ -35,6 +35,7 @@ import {
   registerDocContentHooks,
   type ReaderGesturesContext,
 } from "./reader/readerGestures";
+import { attachPaginatedNavigationFix } from "./reader/readerPaginationFix";
 import ChapterOverscrollIndicator from "./reader/ChapterOverscrollIndicator";
 import ReaderTopBar from "./reader/ReaderTopBar";
 import ReaderFooter from "./reader/ReaderFooter";
@@ -1044,6 +1045,7 @@ export default function Reader({
 
     const newRendition = newBook.renderTo(viewerEl, renderOptions as any);
     activeRenditionRef.current = newRendition;
+    const cleanupPaginationFix = attachPaginatedNavigationFix(newRendition);
 
     const syncMediaLayoutAcrossViews = () => {
       if (isDestroyed) return;
@@ -1489,6 +1491,7 @@ export default function Reader({
       viewerResizeObserver?.disconnect();
       newRendition.off("rendered", handleRenderedMedia);
       newRendition.off("resized", handleResizedMedia);
+      cleanupPaginationFix();
       cleanupViewerListeners();
       newBook.destroy();
     };
