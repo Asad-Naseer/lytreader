@@ -12,6 +12,13 @@ export interface ReadAloudSentence {
   range: Range;
 }
 
+export interface ViewportRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
 interface CharLocation {
   node: Text;
   startOffset: number;
@@ -417,26 +424,50 @@ export const findStartingSentenceIndex = (
   const offsetTop = iframeRect ? iframeRect.top : 0;
 
   if (readingMode === "paginated") {
+    let firstOverlappingIdx = -1;
+
     for (let i = 0; i < sentences.length; i++) {
-      const rects = sentences[i].range.getClientRects();
-      for (let j = 0; j < rects.length; j++) {
-        const r = rects[j];
-        if (r.width <= 0 || r.height <= 0) continue;
-        const leftInView = offsetLeft + r.left - viewportRect.left;
-        const rightInView = offsetLeft + r.right - viewportRect.left;
-        const topInView = offsetTop + r.top - viewportRect.top;
-        const bottomInView = offsetTop + r.bottom - viewportRect.top;
-        if (
-          rightInView > 12 &&
-          leftInView < viewportRect.width - 12 &&
-          bottomInView > 12 &&
-          topInView < viewportRect.height - 12
-        ) {
-          return i;
+      const rects = Array.from(sentences[i].range.getClientRects()).filter(
+        (r) => r.width > 0.5 && r.height > 0.5,
+      );
+      if (rects.length === 0) continue;
+
+      const firstRect = rects[0];
+      const startLeft = offsetLeft + firstRect.left - viewportRect.left;
+      const startRight = offsetLeft + firstRect.right - viewportRect.left;
+      const startTop = offsetTop + firstRect.top - viewportRect.top;
+      const startBottom = offsetTop + firstRect.bottom - viewportRect.top;
+
+      if (
+        startRight > 8 &&
+        startLeft < viewportRect.width - 8 &&
+        startBottom > 8 &&
+        startTop < viewportRect.height - 8
+      ) {
+        return i;
+      }
+
+      if (firstOverlappingIdx === -1) {
+        for (let j = 0; j < rects.length; j++) {
+          const r = rects[j];
+          const leftInView = offsetLeft + r.left - viewportRect.left;
+          const rightInView = offsetLeft + r.right - viewportRect.left;
+          const topInView = offsetTop + r.top - viewportRect.top;
+          const bottomInView = offsetTop + r.bottom - viewportRect.top;
+          if (
+            rightInView > 12 &&
+            leftInView < viewportRect.width - 12 &&
+            bottomInView > 12 &&
+            topInView < viewportRect.height - 12
+          ) {
+            firstOverlappingIdx = i;
+            break;
+          }
         }
       }
     }
-    return 0;
+
+    return firstOverlappingIdx !== -1 ? firstOverlappingIdx : 0;
   }
 
   for (let i = 0; i < sentences.length; i++) {
@@ -617,6 +648,40 @@ const mergeLineRects = (rects: DOMRect[]): SimpleRect[] => {
   }
 
   return merged;
+};
+
+export const getSentenceViewportRects = (
+  range: Range | null | undefined,
+  containerEl: HTMLElement | null | undefined,
+  doc: Document | null | undefined,
+): ViewportRect[] => {
+  if (!range || !containerEl || !doc?.defaultView) return [];
+
+  const containerRect = containerEl.getBoundingClientRect();
+  const iframeEl = doc.defaultView.frameElement as HTMLElement | null;
+  const iframeRect = iframeEl?.getBoundingClientRect();
+  const offsetLeft = iframeRect ? iframeRect.left - containerRect.left : 0;
+  const offsetTop = iframeRect ? iframeRect.top - containerRect.top : 0;
+
+  const merged = mergeLineRects(Array.from(range.getClientRects()));
+  const out: ViewportRect[] = [];
+
+  for (const r of merged) {
+    const left = offsetLeft + r.left;
+    const top = offsetTop + r.top;
+    const right = offsetLeft + r.right;
+    const bottom = offsetTop + r.bottom;
+    if (
+      right > 0 &&
+      left < containerRect.width &&
+      bottom > 0 &&
+      top < containerRect.height
+    ) {
+      out.push({ left, top, right, bottom });
+    }
+  }
+
+  return out;
 };
 
 export const clearSentenceHighlight = (doc: Document | null | undefined) => {

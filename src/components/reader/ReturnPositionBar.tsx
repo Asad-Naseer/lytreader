@@ -1,30 +1,38 @@
+import { useLayoutEffect, useState } from "react";
+import type { ViewportRect } from "../../utils/readAloud";
 import { useDraggableFloatingBar } from "./useDraggableFloatingBar";
 
 interface ReturnPositionBarProps {
   isLight: boolean;
   showTtsBar: boolean;
+  ttsBarRect?: ViewportRect | null;
   hasSyncNotice: boolean;
   hasBottomOverlay: boolean;
   onReturn: () => void;
   onDismiss: () => void;
 }
 
+const OVERLAP_PAD = 10;
+
 export default function ReturnPositionBar({
   isLight,
   showTtsBar,
+  ttsBarRect = null,
   hasSyncNotice,
   hasBottomOverlay,
   onReturn,
   onDismiss,
 }: ReturnPositionBarProps) {
-  const bottomClass =
-    showTtsBar && hasSyncNotice
-      ? "bottom-44"
-      : showTtsBar || hasSyncNotice
-        ? "bottom-24"
-        : hasBottomOverlay
-          ? "bottom-11"
-          : "bottom-3";
+  const baseMinBottom = hasBottomOverlay ? 44 : 12;
+  const fallbackBottom = hasSyncNotice
+    ? showTtsBar
+      ? 176
+      : 96
+    : showTtsBar
+      ? 96
+      : baseMinBottom;
+
+  const [autoBottom, setAutoBottom] = useState<number>(fallbackBottom);
 
   const {
     barRef,
@@ -36,9 +44,84 @@ export default function ReturnPositionBar({
   } = useDraggableFloatingBar({
     isMovable: true,
     allowButtonDrag: true,
-    bottomMargin: hasBottomOverlay ? 44 : 12,
-    reclampKey: `${showTtsBar}-${hasSyncNotice}-${hasBottomOverlay}`,
+    bottomMargin: baseMinBottom,
+    reclampKey: `${showTtsBar}-${hasSyncNotice}-${hasBottomOverlay}-${ttsBarRect?.top ?? ""}-${ttsBarRect?.bottom ?? ""}`,
   });
+
+  useLayoutEffect(() => {
+    if (position !== null) return;
+    const barEl = barRef.current;
+    const containerEl = barEl?.parentElement;
+    if (!barEl || !containerEl) return;
+
+    const computeBottom = () => {
+      const cw = containerEl.clientWidth;
+      const ch = containerEl.clientHeight;
+      const bw = barEl.offsetWidth || 240;
+      const bh = barEl.offsetHeight || 42;
+      if (cw <= 0 || ch <= 0) return;
+
+      let minBottom = baseMinBottom;
+      if (hasSyncNotice) {
+        minBottom = Math.max(minBottom, showTtsBar ? 176 : 96);
+      }
+
+      let nextBottom = minBottom;
+
+      if (ttsBarRect) {
+        const barLeft = (cw - bw) / 2;
+        const barRight = barLeft + bw;
+        const horizOverlap =
+          barRight > ttsBarRect.left - OVERLAP_PAD &&
+          barLeft < ttsBarRect.right + OVERLAP_PAD;
+
+        if (horizOverlap) {
+          const candTop = ch - minBottom - bh;
+          const candBottom = ch - minBottom;
+          const vertOverlap =
+            candBottom > ttsBarRect.top - OVERLAP_PAD &&
+            candTop < ttsBarRect.bottom + OVERLAP_PAD;
+
+          if (vertOverlap) {
+            const aboveBottom = Math.ceil(ch - ttsBarRect.top + 12);
+            if (ch - aboveBottom - bh >= 12) {
+              nextBottom = aboveBottom;
+            } else {
+              const belowBottom = Math.floor(ch - ttsBarRect.bottom - bh - 12);
+              if (belowBottom >= baseMinBottom) {
+                nextBottom = belowBottom;
+              }
+            }
+          }
+        }
+      }
+
+      const clamped = Math.max(
+        baseMinBottom,
+        Math.min(nextBottom, Math.max(baseMinBottom, ch - bh - 12)),
+      );
+      setAutoBottom((prev) => (prev === clamped ? prev : clamped));
+    };
+
+    computeBottom();
+
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", computeBottom);
+      return () => window.removeEventListener("resize", computeBottom);
+    }
+
+    const observer = new ResizeObserver(computeBottom);
+    observer.observe(containerEl);
+    observer.observe(barEl);
+    return () => observer.disconnect();
+  }, [
+    barRef,
+    position,
+    baseMinBottom,
+    hasSyncNotice,
+    showTtsBar,
+    ttsBarRect,
+  ]);
 
   return (
     <>
@@ -58,13 +141,13 @@ export default function ReturnPositionBar({
         style={{
           ...(position
             ? { left: `${position.x}px`, top: `${position.y}px` }
-            : {}),
+            : { bottom: `${autoBottom}px` }),
           WebkitTouchCallout: "none",
         }}
         className={`absolute ${
           position
             ? ""
-            : `${bottomClass} left-1/2 -translate-x-1/2 transition-[bottom]`
+            : "left-1/2 -translate-x-1/2 transition-[bottom]"
         } z-20 w-fit max-w-[calc(100%-24px)] inline-flex items-center rounded-2xl border shadow-2xl backdrop-blur-xl p-1 gap-1 select-none touch-none ${
           isDragging ? "cursor-grabbing" : "cursor-grab"
         } ${

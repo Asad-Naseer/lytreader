@@ -39,6 +39,8 @@ interface UseDraggableFloatingBarOptions {
   allowButtonDrag?: boolean;
   bottomMargin?: number;
   reclampKey?: unknown;
+  initialPosition?: FloatingBarPosition | null;
+  onPositionChange?: (position: FloatingBarPosition | null) => void;
 }
 
 const EDGE_MARGIN = 12;
@@ -94,6 +96,8 @@ export function useDraggableFloatingBar({
   allowButtonDrag = false,
   bottomMargin = EDGE_MARGIN,
   reclampKey,
+  initialPosition = null,
+  onPositionChange,
 }: UseDraggableFloatingBarOptions = {}) {
   const barRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<DragState | null>(null);
@@ -103,6 +107,8 @@ export function useDraggableFloatingBar({
   allowButtonDragRef.current = allowButtonDrag;
   const bottomMarginRef = useRef<number>(bottomMargin);
   bottomMarginRef.current = bottomMargin;
+  const onPositionChangeRef = useRef(onPositionChange);
+  onPositionChangeRef.current = onPositionChange;
 
   const touchFlowRef = useRef<TouchFlowState>(createInitialTouchFlow());
   const cleanupWindowListenersRef = useRef<(() => void) | null>(null);
@@ -113,7 +119,13 @@ export function useDraggableFloatingBar({
   );
 
   const [isDragging, setIsDragging] = useState<boolean>(false);
-  const [position, setPosition] = useState<FloatingBarPosition | null>(null);
+  const [position, setPosition] = useState<FloatingBarPosition | null>(
+    initialPosition ?? null,
+  );
+
+  useEffect(() => {
+    onPositionChangeRef.current?.(position);
+  }, [position]);
 
   const clearTouchFallbackTimer = () => {
     const flow = touchFlowRef.current;
