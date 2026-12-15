@@ -434,6 +434,11 @@ ${READER_THEME_SELECTOR} body {
   height: auto !important;
 }`
         : `
+${READER_THEME_SELECTOR},
+${READER_THEME_SELECTOR} body {
+  touch-action: pan-y pinch-zoom;
+  overscroll-behavior-x: contain;
+}
 ${READER_THEME_SELECTOR} * {
   orphans: 1 !important;
   widows: 1 !important;

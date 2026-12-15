@@ -3,6 +3,11 @@ import {
   applyMediaFixToDocument,
   stripEpubjsMediaConstraints,
 } from "./readerDocLayout";
+import {
+  enforcePaginatedScrollPin,
+  kickPaginatedScrollGuard,
+  stopPaginatedScrollGuard,
+} from "./readerPaginationFix";
 import { applyThemeToDocument } from "./readerTheme";
 import {
   applyVerticalScrollDelta,
@@ -26,7 +31,8 @@ import type {
 
 const IMAGE_HOLD_MS = 320;
 const PAGINATED_SWIPE_MIN_PX = 42;
-const PAGINATED_SWIPE_MAX_MS = 900;
+const PAGINATED_SWIPE_MAX_MS = 600;
+const PAGINATED_SWIPE_MAX_HOLD_MS = 220;
 const PAGINATED_WHEEL_THRESHOLD = 50;
 const PAGINATED_WHEEL_COOLDOWN_MS = 320;
 
@@ -37,6 +43,7 @@ export interface ReaderGesturesContext {
   isClosingRef: { readonly current: boolean };
   themeRef: { readonly current: "dark" | "light" };
   readingModeRef: { readonly current: ReadingMode };
+  activeRenditionRef: { readonly current: any };
   activeContentsRef: { current: any };
   lastTapDocRef: { current: Document | null };
   lastTapViewportRef: { current: { x: number; y: number } | null };
@@ -101,7 +108,6 @@ export interface ReaderGesturesContext {
 }
 
 interface PaginatedDragState {
-  lockedScrollLeft: number | null;
   wheelAccum: number;
   wheelDirection: -1 | 0 | 1;
   wheelIdleTimer: ReturnType<typeof setTimeout> | null;
@@ -117,7 +123,6 @@ const getPaginatedState = (
   let state = paginatedStateMap.get(viewerEl);
   if (!state) {
     state = {
-      lockedScrollLeft: null,
       wheelAccum: 0,
       wheelDirection: 0,
       wheelIdleTimer: null,
@@ -127,6 +132,33 @@ const getPaginatedState = (
     paginatedStateMap.set(viewerEl, state);
   }
   return state;
+};
+
+const enforcePin = (
+  ctx: ReaderGesturesContext,
+  doc: Document | null = ctx.lastTapDocRef.current,
+): boolean => {
+  if (ctx.readingModeRef.current !== "paginated") return false;
+  return enforcePaginatedScrollPin(ctx.activeRenditionRef.current, doc);
+};
+
+const kickPinGuard = (
+  ctx: ReaderGesturesContext,
+  doc: Document | null = ctx.lastTapDocRef.current,
+  durationMs = 500,
+) => {
+  if (ctx.readingModeRef.current !== "paginated") return;
+  enforcePin(ctx, doc);
+  kickPaginatedScrollGuard(
+    ctx.activeRenditionRef.current,
+    () => ctx.lastTapDocRef.current,
+    () =>
+      ctx.readingModeRef.current === "paginated" &&
+      (ctx.highlightGestureRef.current.activeTouch ||
+        ctx.viewerGestureRef.current.activeTouch ||
+        ctx.isMouseDownRef.current),
+    durationMs,
+  );
 };
 
 const isOverlayOrCardBlockingTurn = (ctx: ReaderGesturesContext): boolean =>
@@ -191,7 +223,6 @@ const finishMouseUpGesture = (
   targetDoc: Document | null = ctx.lastTapDocRef.current,
   targetContents: any = ctx.activeContentsRef.current,
 ) => {
-  getPaginatedState(ctx.viewerEl).lockedScrollLeft = null;
   const g = ctx.highlightGestureRef.current;
   if (g.mouseDownAt > 0) {
     g.lastMouseHoldMs = Date.now() - g.mouseDownAt;
@@ -199,6 +230,7 @@ const finishMouseUpGesture = (
   }
   if (!ctx.isMouseDownRef.current) return;
   ctx.isMouseDownRef.current = false;
+  kickPinGuard(ctx, targetDoc, 450);
   const sel = targetDoc?.defaultView?.getSelection();
   const selText = sel && !sel.isCollapsed ? sel.toString().trim() : "";
   if (targetDoc && targetContents && sel && !sel.isCollapsed && selText) {
@@ -215,36 +247,30 @@ export const attachViewerInputListeners = (
   ctx: ReaderGesturesContext,
 ): (() => void) => {
   const { viewerEl } = ctx;
+  const viewportEl = viewerEl.parentElement;
   const pState = getPaginatedState(viewerEl);
   let viewerSwipe: {
     active: boolean;
     startX: number;
     startY: number;
     startTime: number;
+    firstMoveAt: number;
     hadSelectionAtStart: boolean;
+    selectionSeenDuringTouch: boolean;
   } = {
     active: false,
     startX: 0,
     startY: 0,
     startTime: 0,
+    firstMoveAt: 0,
     hadSelectionAtStart: false,
+    selectionSeenDuringTouch: false,
   };
 
   const handleViewerScroll = () => {
-    if (
-      ctx.readingModeRef.current === "paginated" &&
-      pState.lockedScrollLeft !== null &&
-      (ctx.isMouseDownRef.current || ctx.isTouchSelectingRef.current)
-    ) {
-      const epubContainer = viewerEl.querySelector(
-        ".epub-container",
-      ) as HTMLElement | null;
-      if (
-        epubContainer &&
-        Math.abs(epubContainer.scrollLeft - pState.lockedScrollLeft) > 1
-      ) {
-        epubContainer.scrollLeft = pState.lockedScrollLeft;
-      }
+    if (enforcePin(ctx)) {
+      kickPinGuard(ctx, ctx.lastTapDocRef.current, 600);
+      return;
     }
 
     const held = ctx.heldImageRef.current;
@@ -272,6 +298,12 @@ export const attachViewerInputListeners = (
     }
   };
 
+  const handleViewportScroll = () => {
+    if (enforcePin(ctx)) {
+      kickPinGuard(ctx, ctx.lastTapDocRef.current, 600);
+    }
+  };
+
   const handleViewerWheel = (e: WheelEvent) => {
     stopImageScrollMomentum(ctx.imageJsScrollRef.current);
     ctx.scrollAnimTargetRef.current = null;
@@ -289,6 +321,7 @@ export const attachViewerInputListeners = (
     stopImageScrollMomentum(ctx.imageJsScrollRef.current);
     ctx.scrollAnimTargetRef.current = null;
     ctx.clearPendingBarToggleTimer();
+    kickPinGuard(ctx, ctx.lastTapDocRef.current, 450);
     const v = ctx.viewerGestureRef.current;
     v.pointerStartX = e.screenX;
     v.pointerStartY = e.screenY;
@@ -322,6 +355,7 @@ export const attachViewerInputListeners = (
 
   const handleViewerMouseMove = (e: MouseEvent) => {
     if (!e.buttons) return;
+    enforcePin(ctx);
     const v = ctx.viewerGestureRef.current;
     if (
       Math.hypot(e.screenX - v.pointerStartX, e.screenY - v.pointerStartY) > 6
@@ -333,6 +367,7 @@ export const attachViewerInputListeners = (
   const handleViewerTouchStart = (e: TouchEvent) => {
     stopImageScrollMomentum(ctx.imageJsScrollRef.current);
     ctx.scrollAnimTargetRef.current = null;
+    kickPinGuard(ctx, ctx.lastTapDocRef.current, 600);
     if (ctx.heldImageRef.current?.ready && e.touches.length > 1) {
       if (e.cancelable) {
         e.preventDefault();
@@ -365,7 +400,9 @@ export const attachViewerInputListeners = (
         startX: t.screenX,
         startY: t.screenY,
         startTime: Date.now(),
+        firstMoveAt: 0,
         hadSelectionAtStart: Boolean(sel && !sel.isCollapsed && sel.toString().trim()),
+        selectionSeenDuringTouch: false,
       };
     } else {
       viewerSwipe.active = false;
@@ -375,6 +412,7 @@ export const attachViewerInputListeners = (
   };
 
   const handleViewerTouchMove = (e: TouchEvent) => {
+    enforcePin(ctx);
     if (ctx.heldImageRef.current?.ready) {
       if (e.cancelable) {
         e.preventDefault();
@@ -396,10 +434,32 @@ export const attachViewerInputListeners = (
         ctx.hasUserInputRef.current = true;
       }
     }
+    if (viewerSwipe.active) {
+      const sel = ctx.lastTapDocRef.current?.defaultView?.getSelection();
+      if (
+        (sel && !sel.isCollapsed && sel.toString().trim()) ||
+        ctx.lastSelectionChangeAtRef.current >= viewerSwipe.startTime
+      ) {
+        viewerSwipe.selectionSeenDuringTouch = true;
+        viewerSwipe.active = false;
+      } else if (
+        t &&
+        Math.hypot(t.screenX - viewerSwipe.startX, t.screenY - viewerSwipe.startY) > 10
+      ) {
+        const now = Date.now();
+        if (viewerSwipe.firstMoveAt === 0) {
+          viewerSwipe.firstMoveAt = now;
+        }
+        if (viewerSwipe.firstMoveAt - viewerSwipe.startTime > PAGINATED_SWIPE_MAX_HOLD_MS) {
+          viewerSwipe.active = false;
+        }
+      }
+    }
     ctx.handleBoundaryTouchMoveRef.current(e, null);
   };
 
   const handleViewerTouchEnd = (e: TouchEvent) => {
+    enforcePin(ctx);
     const v = ctx.viewerGestureRef.current;
     const isHeldImageReady = Boolean(ctx.heldImageRef.current?.ready);
     const t = e.changedTouches?.[0];
@@ -412,31 +472,39 @@ export const attachViewerInputListeners = (
       v.touchMoved = true;
     }
     if (e.touches.length === 0) {
+      const now = Date.now();
       v.activeTouch = false;
-      v.lastTouchEndAt = Date.now();
+      v.lastTouchEndAt = now;
+      kickPinGuard(ctx, ctx.lastTapDocRef.current, 500);
       if (
         ctx.readingModeRef.current === "paginated" &&
         viewerSwipe.active &&
         !viewerSwipe.hadSelectionAtStart &&
+        !viewerSwipe.selectionSeenDuringTouch &&
+        ctx.lastSelectionChangeAtRef.current < viewerSwipe.startTime &&
         !isHeldImageReady &&
         !isOverlayOrCardBlockingTurn(ctx) &&
         t
       ) {
         const dx = t.screenX - viewerSwipe.startX;
         const dy = t.screenY - viewerSwipe.startY;
-        const dt = Date.now() - viewerSwipe.startTime;
+        const dt = now - viewerSwipe.startTime;
+        const holdBeforeMove =
+          (viewerSwipe.firstMoveAt > 0 ? viewerSwipe.firstMoveAt : now) -
+          viewerSwipe.startTime;
         const sel = ctx.lastTapDocRef.current?.defaultView?.getSelection();
         const hasSelectionNow = Boolean(
           sel && !sel.isCollapsed && sel.toString().trim(),
         );
         if (
           !hasSelectionNow &&
+          holdBeforeMove <= PAGINATED_SWIPE_MAX_HOLD_MS &&
           Math.abs(dx) >= PAGINATED_SWIPE_MIN_PX &&
           Math.abs(dx) > Math.abs(dy) * 1.25 &&
           dt <= PAGINATED_SWIPE_MAX_MS &&
-          Date.now() - pState.lastSwipeTurnAt > 180
+          now - pState.lastSwipeTurnAt > 180
         ) {
-          pState.lastSwipeTurnAt = Date.now();
+          pState.lastSwipeTurnAt = now;
           ctx.clearPendingBarToggleTimer();
           ctx.onPaginatedTurnRef.current(dx < 0 ? "next" : "prev");
         }
@@ -452,6 +520,7 @@ export const attachViewerInputListeners = (
     v.touchMoved = true;
     v.lastTouchEndAt = Date.now();
     viewerSwipe.active = false;
+    kickPinGuard(ctx, ctx.lastTapDocRef.current, 1500);
     ctx.handleBoundaryTouchEndRef.current(true);
   };
 
@@ -497,6 +566,10 @@ export const attachViewerInputListeners = (
     finishMouseUpGesture(ctx);
   };
 
+  viewportEl?.addEventListener("scroll", handleViewportScroll, {
+    capture: true,
+    passive: true,
+  });
   viewerEl.addEventListener("scroll", handleViewerScroll, {
     capture: true,
     passive: true,
@@ -533,12 +606,13 @@ export const attachViewerInputListeners = (
       clearTimeout(pState.wheelIdleTimer);
       pState.wheelIdleTimer = null;
     }
-    pState.lockedScrollLeft = null;
+    stopPaginatedScrollGuard(ctx.activeRenditionRef.current);
     document.removeEventListener(
       "visibilitychange",
       handleHeldImageVisibility,
     );
     window.removeEventListener("mouseup", handleWindowMouseUp, true);
+    viewportEl?.removeEventListener("scroll", handleViewportScroll, true);
     viewerEl.removeEventListener("scroll", handleViewerScroll, true);
     viewerEl.removeEventListener("wheel", handleViewerWheel, true);
     viewerEl.removeEventListener("mousedown", handleViewerMouseDown, true);
@@ -558,6 +632,7 @@ export const registerDocContentHooks = (
 ) => {
   newRendition.hooks.content.register((contents: any) => {
     const doc = contents.document as Document;
+    const docWin = doc.defaultView;
     const body = doc.body;
     const pState = getPaginatedState(ctx.viewerEl);
     ctx.activeContentsRef.current = contents;
@@ -658,18 +733,6 @@ export const registerDocContentHooks = (
       headObserver.observe(doc.head, { childList: true });
     }
 
-    if (typeof contents?.on === "function") {
-      contents.on("unload", () => {
-        if (expandRafId !== null) {
-          (doc.defaultView || window).cancelAnimationFrame(expandRafId);
-          expandRafId = null;
-        }
-        doc.removeEventListener("load", handleMediaResourceLoad, true);
-        headObserver?.disconnect();
-        headObserver = null;
-      });
-    }
-
     if (body) {
       body.setAttribute("tabindex", "-1");
       body.setAttribute("contenteditable", "true");
@@ -694,14 +757,18 @@ export const registerDocContentHooks = (
       startX: number;
       startY: number;
       startTime: number;
+      firstMoveAt: number;
       hadSelectionAtStart: boolean;
+      selectionSeenDuringTouch: boolean;
     } = {
       active: false,
       touchId: null,
       startX: 0,
       startY: 0,
       startTime: 0,
+      firstMoveAt: 0,
       hadSelectionAtStart: false,
+      selectionSeenDuringTouch: false,
     };
 
     const recordTapCoords = (e: MouseEvent | TouchEvent) => {
@@ -725,6 +792,7 @@ export const registerDocContentHooks = (
       stopImageScrollMomentum(ctx.imageJsScrollRef.current);
       ctx.scrollAnimTargetRef.current = null;
       ctx.clearPendingBarToggleTimer();
+      kickPinGuard(ctx, doc, 600);
 
       if (ctx.heldImageRef.current?.ready && e.touches.length > 1) {
         if (e.cancelable) {
@@ -772,9 +840,11 @@ export const registerDocContentHooks = (
           startX: t.screenX,
           startY: t.screenY,
           startTime: Date.now(),
+          firstMoveAt: 0,
           hadSelectionAtStart: Boolean(
             currentSel && !currentSel.isCollapsed && currentSel.toString().trim(),
           ),
+          selectionSeenDuringTouch: false,
         };
       } else {
         docSwipe.active = false;
@@ -849,6 +919,7 @@ export const registerDocContentHooks = (
     };
 
     const handleTouchMove = (e: TouchEvent) => {
+      enforcePin(ctx, doc);
       const held = ctx.heldImageRef.current;
       if (held?.ready) {
         if (e.cancelable) {
@@ -862,8 +933,34 @@ export const registerDocContentHooks = (
           docSwipe.active = false;
         } else {
           const currentSel = doc.defaultView?.getSelection();
-          if (currentSel && !currentSel.isCollapsed && currentSel.toString().trim()) {
+          if (
+            (currentSel && !currentSel.isCollapsed && currentSel.toString().trim()) ||
+            ctx.lastSelectionChangeAtRef.current >= docSwipe.startTime
+          ) {
+            docSwipe.selectionSeenDuringTouch = true;
             docSwipe.active = false;
+          } else if (docSwipe.active) {
+            const swTouch =
+              (docSwipe.touchId !== null
+                ? Array.from(e.touches).find(
+                    (item) => item.identifier === docSwipe.touchId,
+                  )
+                : null) || e.touches[0];
+            if (
+              swTouch &&
+              Math.hypot(
+                swTouch.screenX - docSwipe.startX,
+                swTouch.screenY - docSwipe.startY,
+              ) > 10
+            ) {
+              const now = Date.now();
+              if (docSwipe.firstMoveAt === 0) {
+                docSwipe.firstMoveAt = now;
+              }
+              if (docSwipe.firstMoveAt - docSwipe.startTime > PAGINATED_SWIPE_MAX_HOLD_MS) {
+                docSwipe.active = false;
+              }
+            }
           }
         }
       }
@@ -998,6 +1095,7 @@ export const registerDocContentHooks = (
     };
 
     const handleTouchEnd = (e: TouchEvent) => {
+      enforcePin(ctx, doc);
       const g = ctx.highlightGestureRef.current;
       const heldAtEnd = ctx.heldImageRef.current;
       const isHeldImageReady = Boolean(heldAtEnd?.ready);
@@ -1107,11 +1205,11 @@ export const registerDocContentHooks = (
 
       if (e.touches.length === 0 || (isHeldImageReady && heldTouchEnded)) {
         g.activeTouch = false;
-        pState.lockedScrollLeft = null;
         const now = Date.now();
         g.lastTouchEndAt = now;
         g.lastTouchHoldMs = g.touchStartAt > 0 ? now - g.touchStartAt : 0;
         g.touchStartAt = 0;
+        kickPinGuard(ctx, doc, 500);
 
         const held = ctx.heldImageRef.current;
         const shouldOpenHeldImage = Boolean(
@@ -1145,10 +1243,16 @@ export const registerDocContentHooks = (
                 )
               : null) || e.changedTouches?.[0];
 
+          const holdBeforeMove =
+            (docSwipe.firstMoveAt > 0 ? docSwipe.firstMoveAt : now) -
+            docSwipe.startTime;
+
           if (
             ctx.readingModeRef.current === "paginated" &&
             docSwipe.active &&
             !docSwipe.hadSelectionAtStart &&
+            !docSwipe.selectionSeenDuringTouch &&
+            ctx.lastSelectionChangeAtRef.current < docSwipe.startTime &&
             !hasSelectionNow &&
             !isOverlayOrCardBlockingTurn(ctx) &&
             swipeTouch
@@ -1157,6 +1261,7 @@ export const registerDocContentHooks = (
             const dy = swipeTouch.screenY - docSwipe.startY;
             const dt = now - docSwipe.startTime;
             if (
+              holdBeforeMove <= PAGINATED_SWIPE_MAX_HOLD_MS &&
               Math.abs(dx) >= PAGINATED_SWIPE_MIN_PX &&
               Math.abs(dx) > Math.abs(dy) * 1.25 &&
               dt <= PAGINATED_SWIPE_MAX_MS &&
@@ -1191,7 +1296,7 @@ export const registerDocContentHooks = (
         }
       }
       docSwipe.active = false;
-      pState.lockedScrollLeft = null;
+      kickPinGuard(ctx, doc, 1500);
       const jsScroll = ctx.imageJsScrollRef.current;
       jsScroll.active = false;
       jsScroll.touchId = null;
@@ -1219,14 +1324,7 @@ export const registerDocContentHooks = (
       recordTapCoords(e);
       ctx.lastTapDocRef.current = doc;
       ctx.activeContentsRef.current = contents;
-      if (ctx.readingModeRef.current === "paginated") {
-        const epubContainer = ctx.viewerEl.querySelector(
-          ".epub-container",
-        ) as HTMLElement | null;
-        pState.lockedScrollLeft = epubContainer ? epubContainer.scrollLeft : null;
-      } else {
-        pState.lockedScrollLeft = null;
-      }
+      kickPinGuard(ctx, doc, 450);
       if (
         ctx.hasCompletedInitialDisplayRef.current &&
         (e.button === 1 ||
@@ -1263,6 +1361,7 @@ export const registerDocContentHooks = (
         ctx.isMouseDownRef.current = false;
         return;
       }
+      enforcePin(ctx, doc);
       if (
         Math.hypot(e.screenX - g.pointerStartX, e.screenY - g.pointerStartY) > 6
       ) {
@@ -1305,6 +1404,7 @@ export const registerDocContentHooks = (
     const handleSelectionChange = () => {
       ctx.activeContentsRef.current = contents;
       ctx.lastTapDocRef.current = doc;
+      kickPinGuard(ctx, doc, 700);
       if (ctx.heldImageRef.current) {
         doc.defaultView?.getSelection()?.removeAllRanges();
         return;
@@ -1314,7 +1414,6 @@ export const registerDocContentHooks = (
       const text = sel && !sel.isCollapsed ? sel.toString().trim() : "";
 
       if (!text) {
-        pState.lockedScrollLeft = null;
         ctx.clearSelectionCommitTimer();
         ctx.pendingSelectionRef.current = null;
         ctx.committedSelectionCfiRef.current = null;
@@ -1324,18 +1423,8 @@ export const registerDocContentHooks = (
         return;
       }
 
-      if (
-        ctx.readingModeRef.current === "paginated" &&
-        pState.lockedScrollLeft === null
-      ) {
-        const epubContainer = ctx.viewerEl.querySelector(
-          ".epub-container",
-        ) as HTMLElement | null;
-        if (epubContainer) {
-          pState.lockedScrollLeft = epubContainer.scrollLeft;
-        }
-      }
-
+      docSwipe.selectionSeenDuringTouch = true;
+      docSwipe.active = false;
       ctx.dismissedSelectionOnPointerRef.current = false;
       ctx.clearPointerSelectionDismissTimer();
       ctx.clearPendingBarToggleTimer();
@@ -1359,6 +1448,10 @@ export const registerDocContentHooks = (
       }
     };
 
+    const handleDocFocusIn = () => {
+      kickPinGuard(ctx, doc, 600);
+    };
+
     const handleDocClick = (e: MouseEvent) => {
       ctx.lastTapDocRef.current = doc;
       ctx.activeContentsRef.current = contents;
@@ -1371,6 +1464,11 @@ export const registerDocContentHooks = (
     };
 
     const handleDocScroll = () => {
+      if (enforcePin(ctx, doc)) {
+        kickPinGuard(ctx, doc, 600);
+        return;
+      }
+
       const held = ctx.heldImageRef.current;
       if (held?.ready) {
         if (held.scrollLock) {
@@ -1383,12 +1481,12 @@ export const registerDocContentHooks = (
             }
           }
           if (held.scrollLock.docWin) {
-            const { docWin, docScrollX, docScrollY } = held.scrollLock;
+            const { docWin: lockWin, docScrollX, docScrollY } = held.scrollLock;
             if (
-              Math.abs((docWin.scrollX ?? 0) - docScrollX) > 1 ||
-              Math.abs((docWin.scrollY ?? 0) - docScrollY) > 1
+              Math.abs((lockWin.scrollX ?? 0) - docScrollX) > 1 ||
+              Math.abs((lockWin.scrollY ?? 0) - docScrollY) > 1
             ) {
-              docWin.scrollTo(docScrollX, docScrollY);
+              lockWin.scrollTo(docScrollX, docScrollY);
             }
           }
         }
@@ -1415,6 +1513,20 @@ export const registerDocContentHooks = (
       ctx.handleBoundaryWheelRef.current(e);
     };
 
+    if (typeof contents?.on === "function") {
+      contents.on("unload", () => {
+        if (expandRafId !== null) {
+          (doc.defaultView || window).cancelAnimationFrame(expandRafId);
+          expandRafId = null;
+        }
+        doc.removeEventListener("load", handleMediaResourceLoad, true);
+        doc.removeEventListener("focusin", handleDocFocusIn, true);
+        docWin?.removeEventListener("scroll", handleDocScroll, true);
+        headObserver?.disconnect();
+        headObserver = null;
+      });
+    }
+
     doc.addEventListener("touchstart", handleTouchStart, {
       capture: true,
       passive: false,
@@ -1438,8 +1550,13 @@ export const registerDocContentHooks = (
     doc.addEventListener("selectionchange", handleSelectionChange, {
       passive: true,
     });
+    doc.addEventListener("focusin", handleDocFocusIn, true);
     doc.addEventListener("click", handleDocClick, true);
     doc.addEventListener("scroll", handleDocScroll, {
+      capture: true,
+      passive: true,
+    });
+    docWin?.addEventListener("scroll", handleDocScroll, {
       capture: true,
       passive: true,
     });

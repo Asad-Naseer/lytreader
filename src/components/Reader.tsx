@@ -431,7 +431,15 @@ export default function Reader({
             ".epub-container",
           ) as HTMLElement | null;
           if (epubContainer) {
-            epubContainer.scrollLeft = savedScrollLeft;
+            if (typeof rendition.manager?.scrollTo === "function") {
+              rendition.manager.scrollTo(
+                savedScrollLeft,
+                epubContainer.scrollTop || 0,
+                true,
+              );
+            } else {
+              epubContainer.scrollLeft = savedScrollLeft;
+            }
           }
         }
       }
@@ -1084,6 +1092,7 @@ export default function Reader({
       isClosingRef,
       themeRef,
       readingModeRef,
+      activeRenditionRef,
       activeContentsRef,
       lastTapDocRef,
       lastTapViewportRef,
@@ -1170,6 +1179,7 @@ export default function Reader({
 
     const handleScrollForLiveAnchor = () => {
       if (
+        readingModeRef.current === "paginated" ||
         isRestoringAnchorRef.current ||
         Date.now() < suppressAnchorCaptureUntilRef.current
       ) {
@@ -2013,7 +2023,15 @@ export default function Reader({
             epubContainer &&
             Math.abs(epubContainer.scrollLeft - savedScrollLeft) > 2
           ) {
-            epubContainer.scrollLeft = savedScrollLeft;
+            if (typeof rendition.manager?.scrollTo === "function") {
+              rendition.manager.scrollTo(
+                savedScrollLeft,
+                epubContainer.scrollTop || 0,
+                true,
+              );
+            } else {
+              epubContainer.scrollLeft = savedScrollLeft;
+            }
           }
           return;
         }
@@ -2388,7 +2406,9 @@ export default function Reader({
               : undefined
           }
           className={`flex-1 min-h-0 overflow-hidden relative z-0 ${
-            readingMode === "paginated" ? "w-full mx-auto" : ""
+            readingMode === "paginated"
+              ? "w-full mx-auto [&_.epub-container]:overflow-y-hidden [&_.epub-container]:overscroll-x-contain [&_.epub-container]:[touch-action:pan-y_pinch-zoom]"
+              : ""
           } [&_.epub-container]:overflow-x-hidden [&_.epub-container]:[scrollbar-width:none] [&_.epub-container::-webkit-scrollbar]:hidden [&_g.epubjs-hl]:opacity-30 [&_g.epubjs-hl]:[fill-opacity:1] [&_g.epubjs-hl_rect]:[fill-opacity:1] [&_g.epubjs-hl-preview]:opacity-30 [&_g.epubjs-hl-preview]:[fill-opacity:1] [&_g.epubjs-hl-preview_rect]:[fill-opacity:1] ${
             isLight ? "bg-[#fbf5e6]" : "bg-[#1c1c1c]"
           }`}
