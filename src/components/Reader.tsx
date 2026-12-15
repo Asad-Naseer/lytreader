@@ -39,6 +39,7 @@ import { attachPaginatedNavigationFix } from "./reader/readerPaginationFix";
 import {
   captureReadingAnchor,
   restoreReadingAnchor,
+  settleReaderLayout,
   type ReadingAnchor,
 } from "./reader/readerPositionAnchor";
 import type { FloatingBarPosition } from "./reader/useDraggableFloatingBar";
@@ -1566,15 +1567,41 @@ export default function Reader({
       const initialCfi = modeSwitchCfi || prePending?.progressCfi || savedCfi;
       lastKnownCfiRef.current = initialCfi;
 
+      const waitForRendered = () =>
+        new Promise<void>((resolve) => {
+          let settled = false;
+          let timer: ReturnType<typeof setTimeout> | null = null;
+          const done = () => {
+            if (settled) return;
+            settled = true;
+            if (timer) {
+              clearTimeout(timer);
+              timer = null;
+            }
+            newRendition.off("rendered", done);
+            resolve();
+          };
+          newRendition.on("rendered", done);
+          timer = setTimeout(done, 600);
+        });
+
       if (initialCfi) {
+        const renderedPromise = waitForRendered();
         await newRendition.display(initialCfi);
         if (!isDestroyed) {
-          await new Promise<void>((resolve) =>
-            requestAnimationFrame(() => resolve()),
+          await renderedPromise;
+        }
+        if (!isDestroyed) {
+          await settleReaderLayout(
+            viewerEl,
+            newRendition,
+            readingMode,
+            getViewerViewportHeight,
+            () => isDestroyed,
           );
-          if (!isDestroyed) {
-            await newRendition.display(initialCfi);
-          }
+        }
+        if (!isDestroyed) {
+          await newRendition.display(initialCfi);
         }
         console.log("Saved cfi displayed,", initialCfi);
       } else {

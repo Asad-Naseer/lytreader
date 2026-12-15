@@ -1,3 +1,5 @@
+import { attachEpubjsCfiLocationFix } from "./readerCfiLocationFix";
+
 const PATCHED_MANAGER_FLAG = "__lytPaginationPatched";
 const PIN_STATE_KEY = "__lytPaginationPinState";
 
@@ -259,6 +261,8 @@ const patchDefaultViewManager = (manager: any) => {
     shouldKeepRunning: null,
   };
   manager[PIN_STATE_KEY] = pinState;
+
+  attachEpubjsCfiLocationFix(manager);
 
   const wrapManagerNav = (methodName: string, tracksPromise: boolean) => {
     const orig = manager[methodName];
