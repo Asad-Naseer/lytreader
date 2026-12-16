@@ -349,32 +349,3 @@ export const compareCfis = (aCfi: string, bCfi: string): number => {
 export const sortHighlightsDescending = (
   items: HighlightItem[],
 ): HighlightItem[] => [...items].sort((a, b) => compareCfis(b.cfi, a.cfi));
-
-export const SLEEPY_MOBILE_NOTICE_STORAGE_KEY =
-  "reader-sleepy-mobile-notice-dismissed";
-
-export const normalizeSleepyText = (text: string): string =>
-  text.replace(/\s+/g, " ").trim();
-
-export const buildSleepyPrompt = (text: string): string => {
-  const normalized = normalizeSleepyText(text);
-  if (!normalized) return "";
-  return `Summarize this as briefly and clearly as possible while keeping all essential details and meaning:\n\n"${normalized}"`;
-};
-
-export const buildSleepyChatGptUrl = (text: string): string => {
-  const prompt = buildSleepyPrompt(text);
-  if (!prompt) return "";
-  return `https://chatgpt.com/?q=${encodeURIComponent(prompt)}`;
-};
-
-export const isMobileDevice = (): boolean => {
-  if (typeof navigator === "undefined") return false;
-  const ua = navigator.userAgent || "";
-  if (/android|iphone|ipad|ipod/i.test(ua)) return true;
-  return (
-    navigator.platform === "MacIntel" &&
-    typeof navigator.maxTouchPoints === "number" &&
-    navigator.maxTouchPoints > 1
-  );
-};
