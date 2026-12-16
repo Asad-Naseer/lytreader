@@ -3,7 +3,13 @@ import { useRef, useState, useEffect } from "react";
 import ePub from "epubjs";
 import localforage from "localforage";
 import { touchProgressMeta, touchSettingsMeta } from "../utils/sync";
-import type { ReadingMode, TocItem } from "./reader/readerUtils";
+import {
+  SLEEPY_MOBILE_NOTICE_STORAGE_KEY,
+  isMobileDevice,
+  normalizeSleepyText,
+  type ReadingMode,
+  type TocItem,
+} from "./reader/readerUtils";
 import { useReadAloud } from "./reader/useReadAloud";
 import { applyThemeToDocument } from "./reader/readerTheme";
 import {
@@ -52,6 +58,7 @@ import ExtendSelectionBar from "./reader/ExtendSelectionBar";
 import ReturnPositionBar from "./reader/ReturnPositionBar";
 import ReaderSyncToast from "./reader/ReaderSyncToast";
 import HighlightNoteModal from "./reader/HighlightNoteModal";
+import SleepyPromptModal from "./reader/SleepyPromptModal";
 import BookSearchModal from "./reader/BookSearchModal";
 import ReaderSidebar from "./reader/ReaderSidebar";
 import ReaderContextCard from "./reader/ReaderContextCard";
@@ -158,6 +165,9 @@ export default function Reader({
   const [ttsBarRect, setTtsBarRect] = useState<ViewportRect | null>(null);
   const [ttsPlayerPosition, setTtsPlayerPosition] =
     useState<FloatingBarPosition | null>(null);
+  const [sleepyNoticeDismissed, setSleepyNoticeDismissed] =
+    useState<boolean>(false);
+  const [sleepyModalText, setSleepyModalText] = useState<string | null>(null);
 
   // Sidebar & TOC states
   const [showSidebar, setShowSidebar] = useState<boolean>(false);
@@ -538,10 +548,16 @@ export default function Reader({
   });
 
   useEffect(() => {
-    if (!ttsBarOpen || showSidebar || showSearch || noteModal) {
+    if (
+      !ttsBarOpen ||
+      showSidebar ||
+      showSearch ||
+      noteModal ||
+      sleepyModalText
+    ) {
       setTtsBarRect(null);
     }
-  }, [ttsBarOpen, showSidebar, showSearch, noteModal]);
+  }, [ttsBarOpen, showSidebar, showSearch, noteModal, sleepyModalText]);
 
   const handlePickExtendPointRef = useRef(handlePickExtendPoint);
   handlePickExtendPointRef.current = handlePickExtendPoint;
@@ -706,13 +722,19 @@ export default function Reader({
   useEffect(() => {
     let cancelled = false;
     const loadSavedSettings = async () => {
-      const [savedFontSize, savedTheme, savedReadingMode, savedBackwardsOnly] =
-        await Promise.all([
-          localforage.getItem<number>("reader-font-size"),
-          localforage.getItem<"dark" | "light">("reader-theme"),
-          localforage.getItem<ReadingMode>("reader-reading-mode"),
-          localforage.getItem<boolean>("reader-search-backwards-only"),
-        ]);
+      const [
+        savedFontSize,
+        savedTheme,
+        savedReadingMode,
+        savedBackwardsOnly,
+        savedSleepyNoticeDismissed,
+      ] = await Promise.all([
+        localforage.getItem<number>("reader-font-size"),
+        localforage.getItem<"dark" | "light">("reader-theme"),
+        localforage.getItem<ReadingMode>("reader-reading-mode"),
+        localforage.getItem<boolean>("reader-search-backwards-only"),
+        localforage.getItem<boolean>(SLEEPY_MOBILE_NOTICE_STORAGE_KEY),
+      ]);
 
       if (!cancelled && savedFontSize) {
         fontSizeRef.current = savedFontSize;
@@ -742,6 +764,9 @@ export default function Reader({
       ) {
         backwardsOnlyRef.current = savedBackwardsOnly;
         setBackwardsOnly(savedBackwardsOnly);
+      }
+      if (!cancelled && savedSleepyNoticeDismissed === true) {
+        setSleepyNoticeDismissed(true);
       }
       if (!cancelled) {
         setReadingModeLoaded(true);
@@ -1055,6 +1080,7 @@ export default function Reader({
     if (!isSameBookModeSwitch) {
       setReturnOriginCfi(null);
     }
+    setSleepyModalText(null);
 
     resetReadingStats(isSameBookModeSwitch);
     resetSyncForNewBook();
@@ -2180,6 +2206,7 @@ export default function Reader({
   const handleClose = async () => {
     if (isClosingRef.current) return;
     isClosingRef.current = true;
+    setSleepyModalText(null);
     clearAnchorTimers();
     clearPendingBarToggleTimer();
     cancelExtendSelection();
@@ -2208,6 +2235,47 @@ export default function Reader({
         : null;
     window.open(searchUrl, "_blank", "noopener,noreferrer");
     closeContextUI();
+  };
+
+  const handleOpenSleepyDirect = () => {
+    lookupCfiRef.current = getCurrentCfi();
+    lookupScrollLeftRef.current =
+      readingModeRef.current === "paginated"
+        ? getEpubContainerScrollLeft()
+        : null;
+    window.setTimeout(() => {
+      if (!isClosingRef.current) {
+        closeContextUI();
+      }
+    }, 0);
+  };
+
+  const handleRequestSleepyNotice = () => {
+    const query = normalizeSleepyText(selectionText);
+    if (!query) return;
+    setSleepyModalText(query);
+  };
+
+  const handleContinueSleepyFromModal = (dontShowAgain: boolean) => {
+    if (dontShowAgain) {
+      setSleepyNoticeDismissed(true);
+      void localforage.setItem(SLEEPY_MOBILE_NOTICE_STORAGE_KEY, true);
+    }
+    lookupCfiRef.current = getCurrentCfi();
+    lookupScrollLeftRef.current =
+      readingModeRef.current === "paginated"
+        ? getEpubContainerScrollLeft()
+        : null;
+    window.setTimeout(() => {
+      if (!isClosingRef.current) {
+        setSleepyModalText(null);
+        closeContextUI();
+      }
+    }, 0);
+  };
+
+  const handleCancelSleepyModal = () => {
+    setSleepyModalText(null);
   };
 
   const handleCopySelection = async (): Promise<boolean> => {
@@ -2324,7 +2392,15 @@ export default function Reader({
     setReturnOriginCfi(null);
   };
 
-  const showTtsBar = ttsBarOpen && !showSidebar && !showSearch && !noteModal;
+  const shouldConfirmSleepyOnMobile =
+    isMobileDevice() && !sleepyNoticeDismissed;
+
+  const showTtsBar =
+    ttsBarOpen &&
+    !showSidebar &&
+    !showSearch &&
+    !noteModal &&
+    !sleepyModalText;
   const approxViewportHeight =
     typeof window !== "undefined" ? Math.max(0, window.innerHeight - 24) : 800;
   const ttsOccupyingBottom = Boolean(
@@ -2337,12 +2413,14 @@ export default function Reader({
     Boolean(extendSelection?.isPicking) &&
     !showSidebar &&
     !showSearch &&
-    !noteModal;
+    !noteModal &&
+    !sleepyModalText;
   const showReturnPositionBar =
     Boolean(returnOriginCfi) &&
     !showSidebar &&
     !showSearch &&
     !noteModal &&
+    !sleepyModalText &&
     !showExtendBar;
 
   return (
@@ -2370,6 +2448,16 @@ export default function Reader({
           onInputFocus={() => {
             overlayInputFocusedRef.current = true;
           }}
+        />
+      )}
+
+      {/* SLEEPY MOBILE APP NOTICE MODAL */}
+      {sleepyModalText !== null && (
+        <SleepyPromptModal
+          selectionText={sleepyModalText}
+          isLight={isLight}
+          onContinue={handleContinueSleepyFromModal}
+          onClose={handleCancelSleepyModal}
         />
       )}
 
@@ -2474,6 +2562,7 @@ export default function Reader({
         {!showSidebar &&
           !showSearch &&
           !noteModal &&
+          !sleepyModalText &&
           !showExtendBar &&
           contextCardAnchor &&
           (selectionText || deleteMenu) && (
@@ -2485,6 +2574,7 @@ export default function Reader({
               deleteMenu={deleteMenu}
               isLight={isLight}
               isExtendingExisting={isExtendingExisting}
+              shouldConfirmSleepyOnMobile={shouldConfirmSleepyOnMobile}
               onOpenNote={(cfi) => void handleOpenNoteModal(cfi)}
               onToggleColors={() =>
                 setDeleteMenu((prev) =>
@@ -2505,6 +2595,8 @@ export default function Reader({
               onDefine={handleDictionaryLookup}
               onCopySelection={handleCopySelection}
               onSearchSelection={handleSearchSelection}
+              onOpenSleepy={handleOpenSleepyDirect}
+              onRequestSleepyNotice={handleRequestSleepyNotice}
               onHighlightSelection={handleFinalizePendingHighlight}
               onExtendSelection={handleStartExtendSelection}
               onCloseSelection={closeContextUI}

@@ -73,7 +73,7 @@ export default defineConfig({
     format: 'es',
   },
   server: {
-    allowedHosts: ['.trycloudflare.com'],
+    allowedHosts: ['.trycloudflare.com', 'undertook-yearly-dreamboat.ngrok-free.dev'],
   },
   base: '/lytreader/',
 })

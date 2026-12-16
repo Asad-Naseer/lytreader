@@ -3,6 +3,7 @@ import type { HighlightColor } from "../../utils/sync";
 import {
   HIGHLIGHT_COLORS,
   HIGHLIGHT_COLOR_CONFIG,
+  buildSleepyChatGptUrl,
   type ContextCardAnchor,
   type DeleteMenuState,
 } from "./readerUtils";
@@ -15,6 +16,7 @@ interface ReaderContextCardProps {
   deleteMenu: DeleteMenuState | null;
   isLight: boolean;
   isExtendingExisting?: boolean;
+  shouldConfirmSleepyOnMobile?: boolean;
   onOpenNote: (cfi: string) => void;
   onToggleColors: () => void;
   onChangeColor: (cfi: string, color: HighlightColor) => void;
@@ -24,6 +26,8 @@ interface ReaderContextCardProps {
   onDefine: () => void;
   onCopySelection: () => Promise<boolean> | boolean;
   onSearchSelection: () => void;
+  onOpenSleepy?: () => void;
+  onRequestSleepyNotice?: () => void;
   onHighlightSelection: () => void;
   onExtendSelection?: () => void;
   onCloseSelection: () => void;
@@ -37,6 +41,7 @@ export default function ReaderContextCard({
   deleteMenu,
   isLight,
   isExtendingExisting = false,
+  shouldConfirmSleepyOnMobile = false,
   onOpenNote,
   onToggleColors,
   onChangeColor,
@@ -46,6 +51,8 @@ export default function ReaderContextCard({
   onDefine,
   onCopySelection,
   onSearchSelection,
+  onOpenSleepy,
+  onRequestSleepyNotice,
   onHighlightSelection,
   onExtendSelection,
   onCloseSelection,
@@ -57,6 +64,8 @@ export default function ReaderContextCard({
     left: number;
     top: number;
   } | null>(null);
+
+  const sleepyHref = buildSleepyChatGptUrl(selectionText);
 
   const clearCopiedTimer = () => {
     if (copiedTimerRef.current) {
@@ -398,6 +407,48 @@ export default function ReaderContextCard({
             </svg>
             <span>Search</span>
           </button>
+          <a
+            href={sleepyHref || "https://chatgpt.com/"}
+            target="_blank"
+            rel="noopener noreferrer"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={(e) => {
+              clearCopiedTimer();
+              if (!sleepyHref) {
+                e.preventDefault();
+                return;
+              }
+              if (shouldConfirmSleepyOnMobile && onRequestSleepyNotice) {
+                e.preventDefault();
+                onRequestSleepyNotice();
+                return;
+              }
+              onOpenSleepy?.();
+            }}
+            style={{
+              fontFamily: "sans-serif",
+              fontSize: "100%",
+              lineHeight: 1.15,
+            }}
+            className={`m-0 px-2.5 py-1.5 rounded-xl text-xs font-medium border no-underline select-none flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+              isLight
+                ? "bg-purple-600/15! hover:bg-purple-600/25! text-purple-700 visited:text-purple-700 border-purple-600/25"
+                : "bg-purple-500/18! hover:bg-purple-500/28! text-purple-300 visited:text-purple-300 border-purple-400/25"
+            }`}
+          >
+            <svg
+              className="w-3.5 h-3.5"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+            </svg>
+            <span>Sleepy</span>
+          </a>
           <button
             onClick={() => {
               clearCopiedTimer();
