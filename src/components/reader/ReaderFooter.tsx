@@ -46,7 +46,7 @@ export default function ReaderFooter({
   onOpenSearch,
 }: ReaderFooterProps) {
   const isPaginated = readingMode === "paginated";
-  const showPersistentBar = (!showHeaderFooter && !showSidebar) || isPaginated;
+  const showPersistentBar = !showHeaderFooter || isPaginated;
 
   return (
     <>

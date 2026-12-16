@@ -132,6 +132,12 @@ export default function Reader({
     null,
   );
   const anchorRestoreGenRef = useRef<number>(0);
+  const explicitNavigationDepthRef = useRef<number>(0);
+  const awaitingPostNavRelocateRef = useRef<boolean>(false);
+  const postNavRelocateFallbackTimerRef = useRef<ReturnType<
+    typeof setTimeout
+  > | null>(null);
+  const relocatedCountRef = useRef<number>(0);
 
   // Shared book-session progress/sync refs
   const hasCompletedInitialDisplayRef = useRef<boolean>(false);
@@ -205,15 +211,15 @@ export default function Reader({
   showFontMenuRef.current = showFontMenu;
   const showKeybindsRef = useRef<boolean>(showKeybinds);
   showKeybindsRef.current = showKeybinds;
-  const onOpenKeybindsRef = useRef<() => void>(() => {});
-  onOpenKeybindsRef.current = onOpenKeybinds ?? (() => {});
-  const onCloseKeybindsRef = useRef<() => void>(() => {});
-  onCloseKeybindsRef.current = onCloseKeybinds ?? (() => {});
-  const handleCloseRef = useRef<() => Promise<void> | void>(() => {});
-  const toggleThemeRef = useRef<() => void>(() => {});
+  const onOpenKeybindsRef = useRef<() => void>(() => { });
+  onOpenKeybindsRef.current = onOpenKeybinds ?? (() => { });
+  const onCloseKeybindsRef = useRef<() => void>(() => { });
+  onCloseKeybindsRef.current = onCloseKeybinds ?? (() => { });
+  const handleCloseRef = useRef<() => Promise<void> | void>(() => { });
+  const toggleThemeRef = useRef<() => void>(() => { });
   const openImageElementRef = useRef<(el: Element) => boolean>(() => false);
   const handleSurfaceClickRef = useRef<(params: SurfaceClickParams) => void>(
-    () => {},
+    () => { },
   );
 
   const bookLocationsKey = `locations-${bookData.id}`;
@@ -237,6 +243,13 @@ export default function Reader({
     return epubContainer ? epubContainer.scrollLeft : null;
   };
 
+  const clearPostNavFallbackTimer = () => {
+    if (postNavRelocateFallbackTimerRef.current) {
+      clearTimeout(postNavRelocateFallbackTimerRef.current);
+      postNavRelocateFallbackTimerRef.current = null;
+    }
+  };
+
   const clearAnchorTimers = () => {
     if (anchorCaptureTimerRef.current) {
       clearTimeout(anchorCaptureTimerRef.current);
@@ -246,11 +259,68 @@ export default function Reader({
       clearTimeout(anchorRestoreTimerRef.current);
       anchorRestoreTimerRef.current = null;
     }
+    clearPostNavFallbackTimer();
   };
 
-  const clearSessionAnchor = () => {
+  const resetReadingAnchors = () => {
+    clearAnchorTimers();
+    anchorRestoreGenRef.current += 1;
+    liveAnchorRef.current = null;
     sessionAnchorRef.current = null;
+    pendingRestoreAnchorRef.current = null;
+    isRestoringAnchorRef.current = false;
     suppressAnchorCaptureUntilRef.current = 0;
+  };
+
+  const beginExplicitNavigation = (): number => {
+    if (restoreTimerRef.current) {
+      clearTimeout(restoreTimerRef.current);
+      restoreTimerRef.current = null;
+    }
+    resetReadingAnchors();
+    explicitNavigationDepthRef.current += 1;
+    awaitingPostNavRelocateRef.current = true;
+    return relocatedCountRef.current;
+  };
+
+  const endExplicitNavigation = (startRelocatedCount: number) => {
+    explicitNavigationDepthRef.current = Math.max(
+      0,
+      explicitNavigationDepthRef.current - 1,
+    );
+    if (explicitNavigationDepthRef.current > 0) return;
+
+    if (relocatedCountRef.current > startRelocatedCount) {
+      awaitingPostNavRelocateRef.current = false;
+      scheduleLiveAnchorCapture(80);
+      return;
+    }
+
+    clearPostNavFallbackTimer();
+    postNavRelocateFallbackTimerRef.current = setTimeout(() => {
+      postNavRelocateFallbackTimerRef.current = null;
+      if (explicitNavigationDepthRef.current === 0) {
+        awaitingPostNavRelocateRef.current = false;
+        scheduleLiveAnchorCapture(80);
+      }
+    }, 500);
+  };
+
+  const markSyncExplicitNavigation = () => {
+    if (restoreTimerRef.current) {
+      clearTimeout(restoreTimerRef.current);
+      restoreTimerRef.current = null;
+    }
+    resetReadingAnchors();
+    awaitingPostNavRelocateRef.current = true;
+    clearPostNavFallbackTimer();
+    postNavRelocateFallbackTimerRef.current = setTimeout(() => {
+      postNavRelocateFallbackTimerRef.current = null;
+      if (explicitNavigationDepthRef.current === 0) {
+        awaitingPostNavRelocateRef.current = false;
+        scheduleLiveAnchorCapture(80);
+      }
+    }, 500);
   };
 
   const scheduleLiveAnchorCapture = (delayMs = 120) => {
@@ -258,6 +328,8 @@ export default function Reader({
       isClosingRef.current ||
       !hasCompletedInitialDisplayRef.current ||
       isRestoringAnchorRef.current ||
+      explicitNavigationDepthRef.current > 0 ||
+      awaitingPostNavRelocateRef.current ||
       Date.now() < suppressAnchorCaptureUntilRef.current ||
       isApplyingSyncProgressRef.current ||
       overlayCfiRef.current !== null ||
@@ -276,6 +348,8 @@ export default function Reader({
         isClosingRef.current ||
         !hasCompletedInitialDisplayRef.current ||
         isRestoringAnchorRef.current ||
+        explicitNavigationDepthRef.current > 0 ||
+        awaitingPostNavRelocateRef.current ||
         Date.now() < suppressAnchorCaptureUntilRef.current ||
         isApplyingSyncProgressRef.current ||
         overlayCfiRef.current !== null ||
@@ -631,7 +705,7 @@ export default function Reader({
     if (ttsBarOpenRef.current) {
       pauseReadAloudRef.current(true);
     }
-    clearSessionAnchor();
+    markSyncExplicitNavigation();
     hasUserInputRef.current = true;
     scrollAnimTargetRef.current = null;
     if (dir === "next") {
@@ -834,7 +908,7 @@ export default function Reader({
           .then((url: string) => {
             if (url) handleOpenPhoto(url);
           })
-          .catch(() => {});
+          .catch(() => { });
         return true;
       } catch {
         return false;
@@ -889,8 +963,8 @@ export default function Reader({
               Math.abs(scrollNow.left - g.startScrollLeft) > 2);
           const isHoldOrScroll = touchJustEnded
             ? g.movedOrScrolled ||
-              scrollChangedSinceTouch ||
-              g.lastTouchHoldMs > 320
+            scrollChangedSinceTouch ||
+            g.lastTouchHoldMs > 320
             : g.pointerMoved || g.lastMouseHoldMs > 320;
           const isPrimaryButton =
             typeof params.button !== "number" || params.button === 0;
@@ -969,8 +1043,8 @@ export default function Reader({
             Math.abs(scrollNow.left - g.startScrollLeft) > 2);
         const isHoldOrScroll = touchJustEnded
           ? g.movedOrScrolled ||
-            scrollChangedSinceTouch ||
-            g.lastTouchHoldMs > 320
+          scrollChangedSinceTouch ||
+          g.lastTouchHoldMs > 320
           : g.pointerMoved || g.lastMouseHoldMs > 320;
         const isPrimaryButton =
           typeof params.button !== "number" || params.button === 0;
@@ -1010,7 +1084,7 @@ export default function Reader({
         if (ttsBarOpenRef.current) {
           pauseReadAloudRef.current(true);
         }
-        clearSessionAnchor();
+        markSyncExplicitNavigation();
         hasUserInputRef.current = true;
         scrollAnimTargetRef.current = null;
         if (isLeftEdge) {
@@ -1085,13 +1159,10 @@ export default function Reader({
     resetReadingStats(isSameBookModeSwitch);
     resetSyncForNewBook();
     resetHighlightsForNewBook(() => isDestroyed);
-    clearAnchorTimers();
-    liveAnchorRef.current = null;
-    sessionAnchorRef.current = null;
-    pendingRestoreAnchorRef.current = null;
-    isRestoringAnchorRef.current = false;
-    suppressAnchorCaptureUntilRef.current = 0;
-    anchorRestoreGenRef.current += 1;
+    resetReadingAnchors();
+    explicitNavigationDepthRef.current = 0;
+    awaitingPostNavRelocateRef.current = false;
+    relocatedCountRef.current = 0;
     isClosingRef.current = false;
     activeContentsRef.current = null;
     scrollAnimTargetRef.current = null;
@@ -1176,17 +1247,17 @@ export default function Reader({
 
     const renderOptions = isPaginated
       ? {
-          width: "100%",
-          height: "100%",
-          flow: "paginated",
-          spread: initialDoublePage ? "auto" : "none",
-          minSpreadWidth: DOUBLE_PAGE_MIN_WIDTH,
-        }
+        width: "100%",
+        height: "100%",
+        flow: "paginated",
+        spread: initialDoublePage ? "auto" : "none",
+        minSpreadWidth: DOUBLE_PAGE_MIN_WIDTH,
+      }
       : {
-          width: "100%",
-          height: "100%",
-          flow: "scrolled",
-        };
+        width: "100%",
+        height: "100%",
+        flow: "scrolled",
+      };
 
     const newRendition = newBook.renderTo(viewerEl, renderOptions as any);
     activeRenditionRef.current = newRendition;
@@ -1208,6 +1279,8 @@ export default function Reader({
       if (
         readingModeRef.current === "paginated" ||
         isRestoringAnchorRef.current ||
+        explicitNavigationDepthRef.current > 0 ||
+        awaitingPostNavRelocateRef.current ||
         Date.now() < suppressAnchorCaptureUntilRef.current
       ) {
         return;
@@ -1292,6 +1365,9 @@ export default function Reader({
         isDestroyed ||
         isClosingRef.current ||
         !hasCompletedInitialDisplayRef.current ||
+        explicitNavigationDepthRef.current > 0 ||
+        awaitingPostNavRelocateRef.current ||
+        isApplyingSyncProgressRef.current ||
         showSearchRef.current ||
         showSidebarRef.current ||
         Boolean(noteModalRef.current)
@@ -1311,10 +1387,10 @@ export default function Reader({
           liveAnchorRef.current ||
           (fallbackCfi
             ? {
-                cfi: fallbackCfi,
-                topOffset: 0,
-                mode: readingMode,
-              }
+              cfi: fallbackCfi,
+              topOffset: 0,
+              mode: readingMode,
+            }
             : null);
         if (baseAnchor) {
           sessionAnchorRef.current = baseAnchor;
@@ -1508,28 +1584,28 @@ export default function Reader({
           ttsBookTitleRef.current = String(meta.title);
         }
       })
-      .catch(() => {});
+      .catch(() => { });
 
     registerDocContentHooks(newRendition, gesturesCtx);
 
     newRendition.themes.default({
       body: isPaginated
         ? {
-            "-webkit-touch-callout": "none",
-            "caret-color": "transparent",
-            outline: "none",
-            color: "#c2c2c2",
-            "max-width": "none !important",
-          }
+          "-webkit-touch-callout": "none",
+          "caret-color": "transparent",
+          outline: "none",
+          color: "#c2c2c2",
+          "max-width": "none !important",
+        }
         : {
-            "-webkit-touch-callout": "none",
-            "caret-color": "transparent",
-            outline: "none",
-            color: "#c2c2c2",
-            "max-width": "1000px !important",
-            margin: "0 auto !important",
-            padding: "0 10px !important",
-          },
+          "-webkit-touch-callout": "none",
+          "caret-color": "transparent",
+          outline: "none",
+          color: "#c2c2c2",
+          "max-width": "1000px !important",
+          margin: "0 auto !important",
+          padding: "0 10px !important",
+        },
       "img, picture, image": {
         "-webkit-touch-callout": "none",
         "-webkit-user-select": "none",
@@ -1764,6 +1840,14 @@ export default function Reader({
         lastKnownCfiRef.current = newCfi;
       }
 
+      if (captured.isCompletedInitial && !captured.isSyncJump) {
+        relocatedCountRef.current += 1;
+        if (explicitNavigationDepthRef.current === 0) {
+          awaitingPostNavRelocateRef.current = false;
+          clearPostNavFallbackTimer();
+        }
+      }
+
       if (
         captured.isCompletedInitial &&
         !captured.isSyncJump &&
@@ -1845,11 +1929,9 @@ export default function Reader({
     return () => {
       isDestroyed = true;
       appliedRenditionFontSizeRef.current = null;
-      clearAnchorTimers();
-      pendingRestoreAnchorRef.current = null;
-      isRestoringAnchorRef.current = false;
-      suppressAnchorCaptureUntilRef.current = 0;
-      anchorRestoreGenRef.current += 1;
+      resetReadingAnchors();
+      explicitNavigationDepthRef.current = 0;
+      awaitingPostNavRelocateRef.current = false;
       resetReadAloud();
       if (activeRenditionRef.current === newRendition) {
         activeRenditionRef.current = null;
@@ -1916,10 +1998,10 @@ export default function Reader({
         ) ||
         (fallbackCfi
           ? {
-              cfi: fallbackCfi,
-              topOffset: 0,
-              mode: readingModeRef.current,
-            }
+            cfi: fallbackCfi,
+            topOffset: 0,
+            mode: readingModeRef.current,
+          }
           : null);
       if (baseAnchor) {
         sessionAnchorRef.current = baseAnchor;
@@ -2304,7 +2386,7 @@ export default function Reader({
     if (ttsBarOpenRef.current) {
       pauseReadAloud(true);
     }
-    clearSessionAnchor();
+    const startRelocatedCount = beginExplicitNavigation();
     const hadInputFocus = overlayInputFocusedRef.current;
     const originCfi =
       overlayCfiRef.current || getCurrentCfi() || lastKnownCfiRef.current;
@@ -2317,9 +2399,13 @@ export default function Reader({
     if (originCfi) {
       setReturnOriginCfi((prev) => prev ?? originCfi);
     }
-    await displayCfi(cfi);
-    if (hadInputFocus) {
-      scheduleCfiRestore(cfi);
+    try {
+      await displayCfi(cfi);
+      if (hadInputFocus) {
+        scheduleCfiRestore(cfi);
+      }
+    } finally {
+      endExplicitNavigation(startRelocatedCount);
     }
   };
 
@@ -2327,7 +2413,7 @@ export default function Reader({
     if (ttsBarOpenRef.current) {
       pauseReadAloud(true);
     }
-    clearSessionAnchor();
+    const startRelocatedCount = beginExplicitNavigation();
     const originCfi =
       overlayCfiRef.current || getCurrentCfi() || lastKnownCfiRef.current;
     overlayCfiRef.current = null;
@@ -2341,16 +2427,20 @@ export default function Reader({
     if (originCfi) {
       setReturnOriginCfi((prev) => prev ?? originCfi);
     }
-    await rendition.display(href);
     setShowSidebar(false);
     setShowHeaderFooter(false);
+    try {
+      await rendition?.display?.(href);
+    } finally {
+      endExplicitNavigation(startRelocatedCount);
+    }
   };
 
   const handleSelectHighlight = async (cfi: string) => {
     if (ttsBarOpenRef.current) {
       pauseReadAloud(true);
     }
-    clearSessionAnchor();
+    const startRelocatedCount = beginExplicitNavigation();
     const hadInputFocus = overlayInputFocusedRef.current;
     const originCfi =
       overlayCfiRef.current || getCurrentCfi() || lastKnownCfiRef.current;
@@ -2363,29 +2453,33 @@ export default function Reader({
     if (originCfi) {
       setReturnOriginCfi((prev) => prev ?? originCfi);
     }
-    await displayCfi(cfi);
-    if (hadInputFocus) {
-      scheduleCfiRestore(cfi);
+    try {
+      await displayCfi(cfi);
+      if (hadInputFocus) {
+        scheduleCfiRestore(cfi);
+      }
+    } finally {
+      endExplicitNavigation(startRelocatedCount);
     }
   };
 
   const handleReturnToOriginalPosition = async () => {
     const targetCfi = returnOriginCfi;
     if (!targetCfi || !rendition || isClosingRef.current) return;
+    const startRelocatedCount = beginExplicitNavigation();
     setReturnOriginCfi(null);
-    clearSessionAnchor();
     if (ttsBarOpenRef.current) {
       pauseReadAloud(true);
-    }
-    if (restoreTimerRef.current) {
-      clearTimeout(restoreTimerRef.current);
-      restoreTimerRef.current = null;
     }
     closeContextUI();
     setShowFontMenu(false);
     hasUserInputRef.current = true;
     resumeActiveReadingTimer();
-    await displayCfi(targetCfi);
+    try {
+      await displayCfi(targetCfi);
+    } finally {
+      endExplicitNavigation(startRelocatedCount);
+    }
   };
 
   const handleDismissReturnPosition = () => {
@@ -2405,9 +2499,9 @@ export default function Reader({
     typeof window !== "undefined" ? Math.max(0, window.innerHeight - 24) : 800;
   const ttsOccupyingBottom = Boolean(
     showTtsBar &&
-      (!ttsBarRect ||
-        ttsBarRect.bottom >
-          Math.max(approxViewportHeight * 0.5, approxViewportHeight - 135)),
+    (!ttsBarRect ||
+      ttsBarRect.bottom >
+      Math.max(approxViewportHeight * 0.5, approxViewportHeight - 135)),
   );
   const showExtendBar =
     Boolean(extendSelection?.isPicking) &&
@@ -2506,9 +2600,8 @@ export default function Reader({
       {/* READER VIEWPORT (RESIZES BETWEEN TOP BAR AND FOOTER) */}
       <div
         ref={readerViewportRef}
-        className={`flex-1 min-h-0 flex flex-col relative z-0 overflow-hidden ${
-          isLight ? "bg-[#fbf5e6]" : "bg-[#1c1c1c]"
-        }`}
+        className={`flex-1 min-h-0 flex flex-col relative z-0 overflow-hidden ${isLight ? "bg-[#fbf5e6]" : "bg-[#1c1c1c]"
+          }`}
       >
         {/* THE VIEWER */}
         <div
@@ -2516,26 +2609,23 @@ export default function Reader({
           style={
             readingMode === "paginated"
               ? {
-                  maxWidth: `clamp(${PAGINATED_BASE_MAX_WIDTH}px, calc(100% - ${PAGINATED_MIN_SIDE_MARGIN * 2}px), ${PAGINATED_LARGE_MAX_WIDTH}px)`,
-                }
+                maxWidth: `clamp(${PAGINATED_BASE_MAX_WIDTH}px, calc(100% - ${PAGINATED_MIN_SIDE_MARGIN * 2}px), ${PAGINATED_LARGE_MAX_WIDTH}px)`,
+              }
               : undefined
           }
-          className={`flex-1 min-h-0 overflow-hidden relative z-0 ${
-            readingMode === "paginated"
+          className={`flex-1 min-h-0 overflow-hidden relative z-0 ${readingMode === "paginated"
               ? "w-full mx-auto [&_.epub-container]:overflow-y-hidden [&_.epub-container]:overscroll-x-contain [&_.epub-container]:[touch-action:pan-y_pinch-zoom]"
               : ""
-          } [&_.epub-container]:overflow-x-hidden [&_.epub-container]:[scrollbar-width:none] [&_.epub-container::-webkit-scrollbar]:hidden [&_g.epubjs-hl]:opacity-30 [&_g.epubjs-hl]:[fill-opacity:1] [&_g.epubjs-hl_rect]:[fill-opacity:1] [&_g.epubjs-hl-preview]:opacity-30 [&_g.epubjs-hl-preview]:[fill-opacity:1] [&_g.epubjs-hl-preview_rect]:[fill-opacity:1] ${
-            isLight ? "bg-[#fbf5e6]" : "bg-[#1c1c1c]"
-          }`}
+            } [&_.epub-container]:overflow-x-hidden [&_.epub-container]:[scrollbar-width:none] [&_.epub-container::-webkit-scrollbar]:hidden [&_g.epubjs-hl]:opacity-30 [&_g.epubjs-hl]:[fill-opacity:1] [&_g.epubjs-hl_rect]:[fill-opacity:1] [&_g.epubjs-hl-preview]:opacity-30 [&_g.epubjs-hl-preview]:[fill-opacity:1] [&_g.epubjs-hl-preview_rect]:[fill-opacity:1] ${isLight ? "bg-[#fbf5e6]" : "bg-[#1c1c1c]"
+            }`}
         ></div>
 
         {/* CENTER BOOK SPINE DIVIDER IN DOUBLE-PAGE PAGED MODE */}
         {readingMode === "paginated" && isDoublePage && (
           <div
             aria-hidden="true"
-            className={`pointer-events-none absolute top-4 bottom-4 left-1/2 -translate-x-1/2 w-px z-[1] ${
-              isLight ? "bg-stone-900/10" : "bg-white/[0.08]"
-            }`}
+            className={`pointer-events-none absolute top-4 bottom-4 left-1/2 -translate-x-1/2 w-px z-[1] ${isLight ? "bg-stone-900/10" : "bg-white/[0.08]"
+              }`}
           />
         )}
 
@@ -2681,7 +2771,7 @@ export default function Reader({
           if (ttsBarOpenRef.current) {
             pauseReadAloud(true);
           }
-          clearSessionAnchor();
+          markSyncExplicitNavigation();
           hasUserInputRef.current = true;
           scrollAnimTargetRef.current = null;
           rendition?.prev();
@@ -2690,7 +2780,7 @@ export default function Reader({
           if (ttsBarOpenRef.current) {
             pauseReadAloud(true);
           }
-          clearSessionAnchor();
+          markSyncExplicitNavigation();
           hasUserInputRef.current = true;
           scrollAnimTargetRef.current = null;
           rendition?.next();
