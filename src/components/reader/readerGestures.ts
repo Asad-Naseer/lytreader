@@ -30,6 +30,7 @@ import type {
 } from "./readerUtils";
 
 const IMAGE_HOLD_MS = 320;
+const TOUCH_EDITABLE_DELAY_MS = 260;
 const PAGINATED_SWIPE_MIN_PX = 42;
 const PAGINATED_SWIPE_MAX_MS = 600;
 const PAGINATED_SWIPE_MAX_HOLD_MS = 220;
@@ -735,11 +736,30 @@ export const registerDocContentHooks = (
 
     if (body) {
       body.setAttribute("tabindex", "-1");
-      body.setAttribute("contenteditable", "true");
+      body.setAttribute("contenteditable", "false");
       body.setAttribute("inputmode", "none");
       body.setAttribute("spellcheck", "false");
       body.setAttribute("data-reader-content", "true");
     }
+
+    let touchEditableTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearTouchEditableTimer = () => {
+      if (touchEditableTimer !== null) {
+        clearTimeout(touchEditableTimer);
+        touchEditableTimer = null;
+      }
+    };
+    const hasActiveDocSelection = (): boolean => {
+      const sel = doc.defaultView?.getSelection();
+      return Boolean(sel && !sel.isCollapsed && sel.toString().trim());
+    };
+    const setBodyEditable = (editable: boolean) => {
+      if (!doc.body) return;
+      const next = editable ? "true" : "false";
+      if (doc.body.getAttribute("contenteditable") !== next) {
+        doc.body.setAttribute("contenteditable", next);
+      }
+    };
 
     const preventDefault = (e: Event) => {
       e.preventDefault();
@@ -789,6 +809,7 @@ export const registerDocContentHooks = (
     };
 
     const handleTouchStart = (e: TouchEvent) => {
+      clearTouchEditableTimer();
       stopImageScrollMomentum(ctx.imageJsScrollRef.current);
       ctx.scrollAnimTargetRef.current = null;
       ctx.clearPendingBarToggleTimer();
@@ -817,6 +838,9 @@ export const registerDocContentHooks = (
       if (e.touches.length > 1) {
         g.movedOrScrolled = true;
         docSwipe.active = false;
+        if (!hasActiveDocSelection()) {
+          setBodyEditable(false);
+        }
         ctx.handleBoundaryTouchStartRef.current(e);
         return;
       }
@@ -853,13 +877,22 @@ export const registerDocContentHooks = (
       ctx.handleBoundaryTouchStartRef.current(e);
 
       const imgTarget = getImageTarget(e.target);
-      if (
-        imgTarget &&
-        !ctx.showSearchRef.current &&
-        !ctx.showSidebarRef.current &&
-        !ctx.noteModalRef.current &&
-        !ctx.showKeybindsRef.current
-      ) {
+      const isOverlayOpen = Boolean(
+        ctx.showSearchRef.current ||
+          ctx.showSidebarRef.current ||
+          ctx.noteModalRef.current ||
+          ctx.showKeybindsRef.current,
+      );
+      const rawTarget = e.target as Node | null;
+      const targetEl =
+        rawTarget?.nodeType === 1
+          ? (rawTarget as Element)
+          : rawTarget?.parentElement;
+      const isLinkTarget = Boolean(targetEl?.closest?.("a[href]"));
+
+      if (imgTarget && !isOverlayOpen) {
+        clearTouchEditableTimer();
+        setBodyEditable(false);
         const touchId = t.identifier;
         let bodyEl: HTMLElement | null = null;
         let prevBodyContentEditable: string | null = null;
@@ -915,6 +948,20 @@ export const registerDocContentHooks = (
           timer,
           scrollLock: null,
         };
+      } else if (!imgTarget && !isLinkTarget && !isOverlayOpen) {
+        touchEditableTimer = setTimeout(() => {
+          touchEditableTimer = null;
+          if (
+            ctx.isDestroyed() ||
+            !ctx.highlightGestureRef.current.activeTouch ||
+            ctx.highlightGestureRef.current.movedOrScrolled ||
+            ctx.heldImageRef.current ||
+            ctx.imageJsScrollRef.current.active
+          ) {
+            return;
+          }
+          setBodyEditable(true);
+        }, TOUCH_EDITABLE_DELAY_MS);
       }
     };
 
@@ -1017,6 +1064,10 @@ export const registerDocContentHooks = (
       if (g.activeTouch) {
         if (e.touches.length > 1) {
           g.movedOrScrolled = true;
+          clearTouchEditableTimer();
+          if (!hasActiveDocSelection()) {
+            setBodyEditable(false);
+          }
           clearHeldImageState(ctx.heldImageRef);
         } else {
           const t =
@@ -1034,6 +1085,10 @@ export const registerDocContentHooks = (
               : 0;
           if (dist > moveSlop) {
             g.movedOrScrolled = true;
+            clearTouchEditableTimer();
+            if (!hasActiveDocSelection()) {
+              setBodyEditable(false);
+            }
             if (ctx.hasCompletedInitialDisplayRef.current) {
               ctx.hasUserInputRef.current = true;
             }
@@ -1084,6 +1139,10 @@ export const registerDocContentHooks = (
               Math.abs(scroll.left - g.startScrollLeft) > 2
             ) {
               g.movedOrScrolled = true;
+              clearTouchEditableTimer();
+              if (!hasActiveDocSelection()) {
+                setBodyEditable(false);
+              }
               if (ctx.hasCompletedInitialDisplayRef.current) {
                 ctx.hasUserInputRef.current = true;
               }
@@ -1165,6 +1224,10 @@ export const registerDocContentHooks = (
           g.activeTouch = false;
           g.lastTouchEndAt = now;
           g.touchStartAt = 0;
+          clearTouchEditableTimer();
+          if (!hasActiveDocSelection()) {
+            setBodyEditable(false);
+          }
           ctx.suppressImageTapUntilRef.current = now + 400;
           if (e.cancelable) {
             e.preventDefault();
@@ -1204,6 +1267,7 @@ export const registerDocContentHooks = (
       }
 
       if (e.touches.length === 0 || (isHeldImageReady && heldTouchEnded)) {
+        clearTouchEditableTimer();
         g.activeTouch = false;
         const now = Date.now();
         g.lastTouchEndAt = now;
@@ -1221,6 +1285,7 @@ export const registerDocContentHooks = (
         clearHeldImageState(ctx.heldImageRef);
 
         if (shouldOpenHeldImage && targetImgEl) {
+          setBodyEditable(false);
           docSwipe.active = false;
           if (e.cancelable) {
             e.preventDefault();
@@ -1235,6 +1300,11 @@ export const registerDocContentHooks = (
           const hasSelectionNow = Boolean(
             sel && !sel.isCollapsed && sel.toString().trim(),
           );
+          const isQuickTap =
+            !g.movedOrScrolled && g.lastTouchHoldMs < TOUCH_EDITABLE_DELAY_MS;
+          if (!hasSelectionNow || isQuickTap) {
+            setBodyEditable(false);
+          }
 
           const swipeTouch =
             (docSwipe.touchId !== null
@@ -1295,6 +1365,7 @@ export const registerDocContentHooks = (
           return;
         }
       }
+      clearTouchEditableTimer();
       docSwipe.active = false;
       kickPinGuard(ctx, doc, 1500);
       const jsScroll = ctx.imageJsScrollRef.current;
@@ -1311,6 +1382,9 @@ export const registerDocContentHooks = (
       ctx.isMouseDownRef.current = false;
       ctx.clearSelectionCommitTimer();
       clearHeldImageState(ctx.heldImageRef);
+      if (!hasActiveDocSelection()) {
+        setBodyEditable(false);
+      }
       ctx.handleBoundaryTouchEndRef.current(true);
     };
 
@@ -1334,6 +1408,10 @@ export const registerDocContentHooks = (
       }
       const g = ctx.highlightGestureRef.current;
       if (!g.activeTouch && Date.now() - g.lastTouchEndAt > 600) {
+        clearTouchEditableTimer();
+        if (!hasActiveDocSelection()) {
+          setBodyEditable(false);
+        }
         g.lastTouchEndAt = 0;
         g.movedOrScrolled = false;
         ctx.isTouchSelectingRef.current = false;
@@ -1414,6 +1492,12 @@ export const registerDocContentHooks = (
       const text = sel && !sel.isCollapsed ? sel.toString().trim() : "";
 
       if (!text) {
+        if (
+          !ctx.highlightGestureRef.current.activeTouch &&
+          touchEditableTimer === null
+        ) {
+          setBodyEditable(false);
+        }
         ctx.clearSelectionCommitTimer();
         ctx.pendingSelectionRef.current = null;
         ctx.committedSelectionCfiRef.current = null;
@@ -1421,6 +1505,11 @@ export const registerDocContentHooks = (
           ctx.scheduleSelectionEmptyCleanup(doc);
         }
         return;
+      }
+
+      if (ctx.isTouchSelectingRef.current) {
+        clearTouchEditableTimer();
+        setBodyEditable(true);
       }
 
       docSwipe.selectionSeenDuringTouch = true;
@@ -1497,6 +1586,7 @@ export const registerDocContentHooks = (
       }
       if (ctx.highlightGestureRef.current.activeTouch) {
         ctx.highlightGestureRef.current.movedOrScrolled = true;
+        clearTouchEditableTimer();
       }
     };
 
@@ -1515,6 +1605,7 @@ export const registerDocContentHooks = (
 
     if (typeof contents?.on === "function") {
       contents.on("unload", () => {
+        clearTouchEditableTimer();
         if (expandRafId !== null) {
           (doc.defaultView || window).cancelAnimationFrame(expandRafId);
           expandRafId = null;

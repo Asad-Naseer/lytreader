@@ -65,6 +65,7 @@ export function useHighlights({
 
   const [selectionText, setSelectionText] = useState<string>("");
   const [highlightsList, setHighlightsList] = useState<HighlightItem[]>([]);
+  const [notedHighlights, setNotedHighlights] = useState<HighlightItem[]>([]);
   const [highlightsSearch, setHighlightsSearch] = useState<string>("");
   const [deleteMenu, setDeleteMenu] = useState<DeleteMenuState | null>(null);
   const deleteMenuRef = useRef(deleteMenu);
@@ -120,6 +121,29 @@ export function useHighlights({
     typeof setTimeout
   > | null>(null);
   const dismissedSelectionOnPointerRef = useRef<boolean>(false);
+
+  const syncNotedHighlightsFromMap = (map: Map<string, HighlightItem>) => {
+    const nextNoted: HighlightItem[] = [];
+    map.forEach((hl) => {
+      if (hl.note?.trim()) {
+        nextNoted.push(hl);
+      }
+    });
+    setNotedHighlights((prev) => {
+      if (
+        prev.length === nextNoted.length &&
+        prev.every(
+          (item, i) =>
+            item.cfi === nextNoted[i].cfi &&
+            item.note === nextNoted[i].note &&
+            item.noteUpdatedAt === nextNoted[i].noteUpdatedAt,
+        )
+      ) {
+        return prev;
+      }
+      return nextNoted;
+    });
+  };
 
   const clearSelectionCommitTimer = () => {
     if (selectionCommitTimerRef.current) {
@@ -484,6 +508,7 @@ export function useHighlights({
         map.set(h.cfi, h);
       }
       highlightsByCfiRef.current = map;
+      syncNotedHighlightsFromMap(map);
       existing = map.get(cfi);
     }
 
@@ -815,6 +840,7 @@ export function useHighlights({
       nextMap.set(hl.cfi, hl);
     }
     highlightsByCfiRef.current = nextMap;
+    syncNotedHighlightsFromMap(nextMap);
     const nextCfis = new Set(savedHighlights.map((h) => h.cfi));
 
     for (const existingCfi of Array.from(
@@ -980,6 +1006,7 @@ export function useHighlights({
       map.set(h.cfi, h);
     }
     highlightsByCfiRef.current = map;
+    syncNotedHighlightsFromMap(map);
     setHighlightsList(sortHighlightsDescending(filtered));
   };
 
@@ -1028,6 +1055,7 @@ export function useHighlights({
         nextMap.set(hl.cfi, hl);
       }
       highlightsByCfiRef.current = nextMap;
+      syncNotedHighlightsFromMap(nextMap);
       const nextCfis = new Set(savedHighlights.map((h) => h.cfi));
 
       for (const existingCfi of Array.from(
@@ -1078,11 +1106,13 @@ export function useHighlights({
             nextMap.set(hl.cfi, hl);
           }
           highlightsByCfiRef.current = nextMap;
+          syncNotedHighlightsFromMap(nextMap);
 
           const sortedData = sortHighlightsDescending(data);
           setHighlightsList(sortedData);
         } else {
           highlightsByCfiRef.current = new Map();
+          syncNotedHighlightsFromMap(highlightsByCfiRef.current);
           setHighlightsList([]);
         }
       };
@@ -1096,6 +1126,7 @@ export function useHighlights({
     rendition.annotations.remove(cfi, "highlight");
     renderedHighlightColorsRef.current.delete(cfi);
     highlightsByCfiRef.current.delete(cfi);
+    syncNotedHighlightsFromMap(highlightsByCfiRef.current);
     setDeleteMenu(null);
     setContextCardAnchor(null);
 
@@ -1146,6 +1177,7 @@ export function useHighlights({
       map.set(h.cfi, h);
     }
     highlightsByCfiRef.current = map;
+    syncNotedHighlightsFromMap(map);
     setHighlightsList(sortHighlightsDescending(updatedHighlights));
   };
 
@@ -1170,6 +1202,7 @@ export function useHighlights({
         map.set(h.cfi, h);
       }
       highlightsByCfiRef.current = map;
+      syncNotedHighlightsFromMap(map);
       existing = map.get(cfi);
     }
 
@@ -1216,6 +1249,7 @@ export function useHighlights({
       map.set(h.cfi, h);
     }
     highlightsByCfiRef.current = map;
+    syncNotedHighlightsFromMap(map);
 
     const sortedData = sortHighlightsDescending(updatedHighlights);
     setHighlightsList(sortedData);
@@ -1280,6 +1314,7 @@ export function useHighlights({
         }
         renderedHighlightColorsRef.current.delete(oldHighlight.cfi);
         highlightsByCfiRef.current.delete(oldHighlight.cfi);
+        syncNotedHighlightsFromMap(highlightsByCfiRef.current);
 
         attachHighlightAnnotation(rendition, cfi, existingColor);
 
@@ -1345,6 +1380,7 @@ export function useHighlights({
     setExtendSelection(null);
     renderedHighlightColorsRef.current = new Map();
     highlightsByCfiRef.current = new Map();
+    setNotedHighlights([]);
     pendingHighlightSaveRef.current = new Map();
     highlightGestureRef.current = createInitialHighlightGestureState();
     highlightClickClaimedRef.current = false;
@@ -1369,6 +1405,7 @@ export function useHighlights({
           map.set(h.cfi, h);
         }
         highlightsByCfiRef.current = map;
+        syncNotedHighlightsFromMap(map);
       })
       .catch(() => {});
   };
@@ -1377,6 +1414,7 @@ export function useHighlights({
     selectionText,
     setSelectionText,
     highlightsList,
+    notedHighlights,
     highlightsSearch,
     setHighlightsSearch,
     deleteMenu,

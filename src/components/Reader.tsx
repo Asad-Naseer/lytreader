@@ -52,6 +52,7 @@ import ExtendSelectionBar from "./reader/ExtendSelectionBar";
 import ReturnPositionBar from "./reader/ReturnPositionBar";
 import ReaderSyncToast from "./reader/ReaderSyncToast";
 import HighlightNoteModal from "./reader/HighlightNoteModal";
+import HighlightNoteIndicators from "./reader/HighlightNoteIndicators";
 import BookSearchModal from "./reader/BookSearchModal";
 import ReaderSidebar from "./reader/ReaderSidebar";
 import ReaderContextCard from "./reader/ReaderContextCard";
@@ -145,6 +146,7 @@ export default function Reader({
     createInitialImageJsScrollState(),
   );
   const suppressImageTapUntilRef = useRef<number>(0);
+  const suppressNoteDismissClickRef = useRef<boolean>(false);
   const lastImageDblOpenedAtRef = useRef<number>(0);
   const openedImageBlobUrlsRef = useRef<string[]>([]);
   const viewerGestureRef = useRef<ViewerGestureState>(
@@ -529,6 +531,7 @@ export default function Reader({
     selectionText,
     setSelectionText,
     highlightsList,
+    notedHighlights,
     highlightsSearch,
     setHighlightsSearch,
     deleteMenu,
@@ -903,6 +906,11 @@ export default function Reader({
       return;
     }
     if (Date.now() < suppressImageTapUntilRef.current) {
+      return;
+    }
+    if (suppressNoteDismissClickRef.current) {
+      suppressNoteDismissClickRef.current = false;
+      clearPendingBarToggleTimer();
       return;
     }
 
@@ -2545,6 +2553,29 @@ export default function Reader({
               }`}
           />
         )}
+
+        {/* NOTE INDICATORS & CLICKABLE NOTE POPUP FOR HIGHLIGHTED NOTES */}
+        <HighlightNoteIndicators
+          book={book}
+          rendition={rendition}
+          viewerRef={viewerRef}
+          viewportRef={readerViewportRef}
+          notedHighlights={notedHighlights}
+          isLight={isLight}
+          readingMode={readingMode}
+          fontSize={fontSize}
+          theme={theme}
+          showHeaderFooter={showHeaderFooter}
+          showTtsBar={ttsOccupyingBottom}
+          hidden={
+            showSidebar || showSearch || Boolean(noteModal) || showExtendBar
+          }
+          hasContextCard={Boolean(
+            contextCardAnchor && (selectionText || deleteMenu),
+          )}
+          suppressDismissClickRef={suppressNoteDismissClickRef}
+          onOpenNoteModal={(cfi) => void handleOpenNoteModal(cfi)}
+        />
 
         {/* CHAPTER BOUNDARY COMPLETING LINE-CIRCLE INDICATOR */}
         <ChapterOverscrollIndicator
