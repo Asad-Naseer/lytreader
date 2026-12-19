@@ -32,9 +32,118 @@ interface AnchorPoint {
   y: number;
 }
 
+interface HighlightCfiMeta {
+  cfiBase: string | null;
+  spinePos: number | null;
+}
+
 const HIT_SIZE_PX = 28;
 const HIT_HALF_PX = HIT_SIZE_PX / 2;
 const VIEWER_VISIBILITY_MARGIN_PX = 6;
+
+const stripCfiAssertions = (value: string): string => {
+  let out = "";
+  let inBracket = false;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (ch === "^" && i + 1 < value.length) {
+      if (!inBracket) {
+        out += ch + value[i + 1];
+      }
+      i++;
+      continue;
+    }
+    if (ch === "[") {
+      inBracket = true;
+      continue;
+    }
+    if (ch === "]") {
+      inBracket = false;
+      continue;
+    }
+    if (!inBracket) {
+      out += ch;
+    }
+  }
+  return out;
+};
+
+const normalizeCfiBase = (
+  raw: string | null | undefined,
+  requireIndirection: boolean,
+): string | null => {
+  if (!raw || typeof raw !== "string") return null;
+  const unwrapped = raw
+    .trim()
+    .replace(/^epubcfi\(/i, "")
+    .replace(/\)$/, "");
+  let bangIdx = -1;
+  let inBracket = false;
+  for (let i = 0; i < unwrapped.length; i++) {
+    const ch = unwrapped[i];
+    if (ch === "^" && i + 1 < unwrapped.length) {
+      i++;
+      continue;
+    }
+    if (ch === "[") {
+      inBracket = true;
+      continue;
+    }
+    if (ch === "]") {
+      inBracket = false;
+      continue;
+    }
+    if (!inBracket && ch === "!") {
+      bangIdx = i;
+      break;
+    }
+  }
+  if (requireIndirection && bangIdx === -1) return null;
+  const beforeBang = bangIdx >= 0 ? unwrapped.slice(0, bangIdx) : unwrapped;
+  const cleaned = stripCfiAssertions(beforeBang).trim();
+  if (!cleaned) return null;
+  const normalized = cleaned.startsWith("/") ? cleaned : `/${cleaned}`;
+  return /^\/\d+(?:\/\d+)+$/.test(normalized) ? normalized : null;
+};
+
+const doesHighlightBelongToContents = (
+  cfi: string,
+  meta: HighlightCfiMeta | undefined,
+  contents: any,
+  book: any,
+): boolean => {
+  const contentSpineIndex =
+    typeof contents?.sectionIndex === "number" ? contents.sectionIndex : null;
+
+  const contentCfiBase =
+    normalizeCfiBase(contents?.cfiBase, false) ??
+    (contentSpineIndex !== null
+      ? normalizeCfiBase(book?.spine?.get?.(contentSpineIndex)?.cfiBase, false)
+      : null);
+
+  if (meta?.cfiBase && contentCfiBase) {
+    return meta.cfiBase === contentCfiBase;
+  }
+
+  let hlSpineIndex: number | null = meta?.spinePos ?? null;
+  if (hlSpineIndex === null && book?.spine) {
+    try {
+      const item = book.spine.get(cfi);
+      if (typeof item?.index === "number") {
+        hlSpineIndex = item.index;
+      }
+    } catch {
+      hlSpineIndex = null;
+    }
+  }
+
+  if (hlSpineIndex !== null && contentSpineIndex !== null) {
+    return hlSpineIndex === contentSpineIndex;
+  }
+
+  // Fail closed so a CFI is never resolved against another chapter's document
+  return false;
+};
 
 const getHighlightStartRect = (range: Range): DOMRect | null => {
   const rects = Array.from(range.getClientRects?.() ?? []).filter(
@@ -135,6 +244,8 @@ export default function HighlightNoteIndicators({
   showTtsBarRef.current = showTtsBar;
   const readingModeRef = useRef<ReadingMode>(readingMode);
   readingModeRef.current = readingMode;
+  const bookRef = useRef<any>(book);
+  bookRef.current = book;
 
   const clearSuppressResetTimer = useCallback(() => {
     if (suppressResetTimerRef.current) {
@@ -169,22 +280,30 @@ export default function HighlightNoteIndicators({
     };
   }, [clearSuppressResetTimer, suppressDismissClickRef]);
 
-  const spineIndexByCfi = useMemo(() => {
-    const map = new Map<string, number | null>();
-    if (!book?.spine) return map;
+  const cfiMetaByCfi = useMemo(() => {
+    const map = new Map<string, HighlightCfiMeta>();
     for (const hl of notedHighlights) {
+      const cfiBase = normalizeCfiBase(hl.cfi, true);
+      let spinePos: number | null = null;
       try {
-        const item = book.spine.get(hl.cfi);
-        map.set(hl.cfi, typeof item?.index === "number" ? item.index : null);
+        const parsed = new EpubCFI(hl.cfi) as any;
+        if (
+          typeof parsed?.spinePos === "number" &&
+          Number.isFinite(parsed.spinePos) &&
+          parsed.spinePos >= 0
+        ) {
+          spinePos = parsed.spinePos;
+        }
       } catch {
-        map.set(hl.cfi, null);
+        spinePos = null;
       }
+      map.set(hl.cfi, { cfiBase, spinePos });
     }
     return map;
-  }, [book, notedHighlights]);
+  }, [notedHighlights]);
 
-  const spineIndexByCfiRef = useRef(spineIndexByCfi);
-  spineIndexByCfiRef.current = spineIndexByCfi;
+  const cfiMetaByCfiRef = useRef(cfiMetaByCfi);
+  cfiMetaByCfiRef.current = cfiMetaByCfi;
 
   const activePopupHighlight = useMemo(
     () =>
@@ -274,7 +393,7 @@ export default function HighlightNoteIndicators({
         : [];
 
     for (const hl of highlights) {
-      const hlSpineIndex = spineIndexByCfiRef.current.get(hl.cfi) ?? null;
+      const meta = cfiMetaByCfiRef.current.get(hl.cfi);
 
       for (const contents of allContents) {
         const doc = contents?.document as Document | undefined;
@@ -282,14 +401,8 @@ export default function HighlightNoteIndicators({
           (contents?.window?.frameElement as Element | null) ?? null;
         if (!doc || !iframeEl) continue;
 
-        const contentSpineIndex =
-          typeof contents?.sectionIndex === "number"
-            ? contents.sectionIndex
-            : null;
         if (
-          hlSpineIndex !== null &&
-          contentSpineIndex !== null &&
-          hlSpineIndex !== contentSpineIndex
+          !doesHighlightBelongToContents(hl.cfi, meta, contents, bookRef.current)
         ) {
           continue;
         }
