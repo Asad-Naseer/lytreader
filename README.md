@@ -1,6 +1,6 @@
 # LytReader
 
-A minimal, local-first EPUB web reader inspired by Moon+ Reader—featuring Paged & Scrolled modes, offline PWA support, Dropbox sync, and neural Read Aloud.
+A minimal, local-first EPUB web reader featuring Paged & Scrolled modes, offline PWA support, Dropbox sync, and neural Read Aloud.
 
 ## Try It Online
 
