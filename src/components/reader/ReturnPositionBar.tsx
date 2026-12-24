@@ -15,7 +15,6 @@ interface ReturnPositionBarProps {
 const OVERLAP_PAD = 10;
 
 export default function ReturnPositionBar({
-  isLight,
   showTtsBar,
   ttsBarRect = null,
   hasSyncNotice,
@@ -148,23 +147,13 @@ export default function ReturnPositionBar({
           position
             ? ""
             : "left-1/2 -translate-x-1/2 transition-[bottom]"
-        } z-20 w-fit max-w-[calc(100%-24px)] inline-flex items-center rounded-2xl border shadow-2xl backdrop-blur-xl p-1 gap-1 select-none touch-none ${
+        } z-20 w-fit max-w-[calc(100%-24px)] inline-flex items-center p-1 gap-1 neo-floating select-none touch-none ${
           isDragging ? "cursor-grabbing" : "cursor-grab"
-        } ${
-          isLight
-            ? `bg-[#fdfaf3]/95 text-stone-800 ${
-                isDragging ? "border-stone-900/25" : "border-stone-900/10"
-              }`
-            : `bg-[#18181c]/95 text-zinc-100 ${
-                isDragging ? "border-white/25" : "border-white/10"
-              }`
         }`}
       >
         <div
           aria-hidden="true"
-          className={`pl-1.5 pr-0.5 py-2 flex items-center justify-center shrink-0 ${
-            isLight ? "text-stone-400" : "text-zinc-500"
-          }`}
+          className="pl-1.5 pr-0.5 py-2 flex items-center justify-center shrink-0 text-neo-muted"
         >
           <svg className="w-3.5 h-3.5" viewBox="0 0 16 16" fill="currentColor">
             <circle cx="5.5" cy="3.5" r="1.2" />
@@ -179,54 +168,36 @@ export default function ReturnPositionBar({
         <button
           type="button"
           onClick={onReturn}
-          className={`flex items-center gap-2 min-w-0 px-2.5 py-1.5 rounded-xl text-xs sm:text-sm font-medium transition-colors touch-none ${
+          className={`neo-btn neo-btn--sm min-w-0 touch-none ${
             isDragging ? "cursor-grabbing" : "cursor-pointer"
-          } ${
-            isLight
-              ? "hover:bg-stone-900/[0.06] active:bg-stone-900/10 text-stone-800"
-              : "hover:bg-white/[0.08] active:bg-white/[0.14] text-zinc-100"
           }`}
         >
-          <span
-            className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 ${
-              isLight
-                ? "bg-amber-500/15 text-amber-800"
-                : "bg-amber-500/20 text-amber-300"
-            }`}
+          <svg
+            className="w-3.5 h-3.5 shrink-0"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
           >
-            <svg
-              className="w-3.5 h-3.5"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <polyline points="9 14 4 9 9 4" />
-              <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
-            </svg>
-          </span>
+            <polyline points="9 14 4 9 9 4" />
+            <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
+          </svg>
           <span className="truncate">Return to original position</span>
         </button>
 
         <div
           aria-hidden="true"
-          className={`w-px h-5 shrink-0 ${
-            isLight ? "bg-stone-900/10" : "bg-white/10"
-          }`}
+          className="w-0.5 h-6 shrink-0 bg-neo-border"
         />
 
         <button
           type="button"
           aria-label="Dismiss return to original position"
           onClick={onDismiss}
-          className={`p-2 rounded-xl transition-colors shrink-0 touch-none ${
+          className={`neo-btn neo-btn--icon-sm neo-btn--danger-hover touch-none ${
             isDragging ? "cursor-grabbing" : "cursor-pointer"
-          } ${
-            isLight
-              ? "text-stone-500 hover:bg-stone-900/10 hover:text-stone-800"
-              : "text-zinc-400 hover:bg-white/10 hover:text-white"
           }`}
         >
           <svg
@@ -234,7 +205,7 @@ export default function ReturnPositionBar({
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
-            strokeWidth="2"
+            strokeWidth="2.4"
             strokeLinecap="round"
             strokeLinejoin="round"
           >

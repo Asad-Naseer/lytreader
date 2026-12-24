@@ -24,7 +24,6 @@ interface ReaderFooterProps {
 }
 
 export default function ReaderFooter({
-  isLight,
   showHeaderFooter,
   showSidebar,
   pageInfo,
@@ -50,19 +49,17 @@ export default function ReaderFooter({
 
   return (
     <>
-      {/* PERSISTENT FOOTER (also keeps viewport height constant in paginated mode) */}
+      {/* PERSISTENT MINI FOOTER (also keeps viewport height constant in paginated mode) */}
       {showPersistentBar && (
         <div
           onClick={!showHeaderFooter && !showSidebar ? onExpandFooter : undefined}
-          className={`h-6 w-full shrink-0 flex items-center justify-between px-4 text-[10px] uppercase tracking-widest font-semibold relative z-10 select-none ${
-            !showHeaderFooter && !showSidebar ? "cursor-pointer" : "pointer-events-none opacity-0"
-          } ${
-            isLight
-              ? "bg-[#fbf5e6] text-stone-500"
-              : "bg-[#1c1c1c] text-zinc-500"
+          className={`h-6 w-full shrink-0 flex items-center justify-between px-3 sm:px-4 relative z-10 select-none neo-reader-mini ${
+            !showHeaderFooter && !showSidebar
+              ? "cursor-pointer"
+              : "pointer-events-none opacity-0"
           }`}
         >
-          <div className="flex-1">{pageInfo}</div>
+          <div className="flex-1 truncate">{pageInfo}</div>
           <div className="flex-1 text-center truncate px-2">
             {currentChapter}
           </div>
@@ -77,81 +74,51 @@ export default function ReaderFooter({
             isPaginated
               ? "absolute bottom-0 left-0 right-0 z-20"
               : "relative z-10 shrink-0"
-          } w-full px-3 py-2 flex items-center justify-between border-t backdrop-blur-md ${
-            isLight
-              ? "bg-[#f4ecd8]/92 text-stone-800 border-stone-900/10"
-              : "bg-[#18181c]/92 text-zinc-100 border-white/[0.08]"
-          }`}
+          } w-full px-3 py-2.5 flex items-center justify-between gap-2 neo-reader-footer`}
         >
           {/* Left Side: Typography, Reading Mode, Reader Theme & Read Aloud */}
-          <div className="relative w-1/3">
+          <div className="relative w-1/3 min-w-0">
             <button
               onClick={onToggleFontMenu}
-              className={`rounded-xl font-semibold text-sm py-2 px-3 flex items-center justify-center border transition-colors cursor-pointer ${
-                isLight
-                  ? "bg-stone-900/[0.05] hover:bg-stone-900/[0.1] border-stone-900/10 text-stone-800"
-                  : "bg-white/[0.07] hover:bg-white/[0.14] border-white/10 text-zinc-100"
+              aria-label="Typography and reading settings"
+              aria-expanded={showFontMenu}
+              className={`neo-btn neo-btn--icon ${
+                showFontMenu ? "neo-btn--active" : ""
               }`}
             >
-              Aa
+              <span className="text-sm font-bold leading-none">Aa</span>
             </button>
 
             {showFontMenu && (
-              <div
-                className={`absolute bottom-full left-0 mb-3 p-3 rounded-2xl shadow-2xl border backdrop-blur-xl flex flex-col gap-2.5 min-w-[180px] ${
-                  isLight
-                    ? "bg-[#fdfaf3]/95 text-stone-800 border-stone-900/10"
-                    : "bg-[#18181c]/95 text-zinc-100 border-white/10"
-                }`}
-              >
+              <div className="absolute bottom-full left-0 mb-3 p-3 neo-floating flex flex-col gap-3 min-w-[210px] z-30">
                 <div className="flex items-center justify-between gap-2">
                   <button
                     onClick={() => onChangeFontSize(-10)}
-                    className={`w-8 h-8 rounded-xl font-semibold text-lg flex items-center justify-center border transition-colors cursor-pointer ${
-                      isLight
-                        ? "bg-stone-900/[0.05] hover:bg-stone-900/[0.1] border-stone-900/10"
-                        : "bg-white/[0.07] hover:bg-white/[0.14] border-white/10"
-                    }`}
+                    aria-label="Decrease font size"
+                    className="neo-btn neo-btn--icon-sm"
                   >
                     −
                   </button>
-                  <span className="w-12 text-center text-xs font-semibold">
+                  <span className="w-12 text-center font-mono text-xs font-bold tabular-nums">
                     {fontSize}%
                   </span>
                   <button
                     onClick={() => onChangeFontSize(10)}
-                    className={`w-8 h-8 rounded-xl font-semibold text-lg flex items-center justify-center border transition-colors cursor-pointer ${
-                      isLight
-                        ? "bg-stone-900/[0.05] hover:bg-stone-900/[0.1] border-stone-900/10"
-                        : "bg-white/[0.07] hover:bg-white/[0.14] border-white/10"
-                    }`}
+                    aria-label="Increase font size"
+                    className="neo-btn neo-btn--icon-sm"
                   >
                     +
                   </button>
                 </div>
 
-                <div
-                  className={`border-t ${
-                    isLight ? "border-stone-900/10" : "border-white/10"
-                  }`}
-                />
+                <div className="h-0.5 w-full bg-neo-border" />
 
-                <div
-                  className={`p-1 rounded-xl grid grid-cols-2 gap-1 ${
-                    isLight ? "bg-stone-900/[0.05]" : "bg-white/[0.06]"
-                  }`}
-                >
+                <div className="neo-segmented grid grid-cols-2">
                   <button
                     type="button"
                     onClick={() => onChangeReadingMode("scrolled")}
-                    className={`py-1.5 px-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      readingMode === "scrolled"
-                        ? isLight
-                          ? "bg-white text-stone-900 shadow-sm"
-                          : "bg-white/15 text-white shadow-sm"
-                        : isLight
-                          ? "text-stone-500 hover:text-stone-800"
-                          : "text-zinc-400 hover:text-zinc-200"
+                    className={`neo-segmented__btn ${
+                      readingMode === "scrolled" ? "is-active" : ""
                     }`}
                   >
                     Scrolled
@@ -159,53 +126,62 @@ export default function ReaderFooter({
                   <button
                     type="button"
                     onClick={() => onChangeReadingMode("paginated")}
-                    className={`py-1.5 px-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                      readingMode === "paginated"
-                        ? isLight
-                          ? "bg-white text-stone-900 shadow-sm"
-                          : "bg-white/15 text-white shadow-sm"
-                        : isLight
-                          ? "text-stone-500 hover:text-stone-800"
-                          : "text-zinc-400 hover:text-zinc-200"
+                    className={`neo-segmented__btn ${
+                      readingMode === "paginated" ? "is-active" : ""
                     }`}
                   >
                     Paged
                   </button>
                 </div>
 
-                <div
-                  className={`border-t ${
-                    isLight ? "border-stone-900/10" : "border-white/10"
-                  }`}
-                />
+                <div className="h-0.5 w-full bg-neo-border" />
 
                 <button
                   onClick={onToggleTheme}
-                  className={`w-full py-2 px-3 rounded-xl text-xs font-medium border transition-colors whitespace-nowrap cursor-pointer ${
-                    isLight
-                      ? "bg-stone-900/[0.05] hover:bg-stone-900/[0.1] border-stone-900/10"
-                      : "bg-white/[0.07] hover:bg-white/[0.14] border-white/10"
-                  }`}
+                  className="neo-btn w-full text-xs"
                 >
-                  {theme === "dark" ? "Light mode" : "Dark mode"}
+                  {theme === "dark" ? (
+                    <svg
+                      className="w-3.5 h-3.5 shrink-0"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <circle cx="12" cy="12" r="4" />
+                      <path d="M12 2v2" />
+                      <path d="M12 20v2" />
+                      <path d="m4.93 4.93 1.41 1.41" />
+                      <path d="m17.66 17.66 1.41 1.41" />
+                      <path d="M2 12h2" />
+                      <path d="M20 12h2" />
+                      <path d="m6.34 17.66-1.41 1.41" />
+                      <path d="m19.07 4.93-1.41 1.41" />
+                    </svg>
+                  ) : (
+                    <svg
+                      className="w-3.5 h-3.5 shrink-0"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+                    </svg>
+                  )}
+                  <span>{theme === "dark" ? "Light mode" : "Dark mode"}</span>
                 </button>
 
-                <div
-                  className={`border-t ${
-                    isLight ? "border-stone-900/10" : "border-white/10"
-                  }`}
-                />
+                <div className="h-0.5 w-full bg-neo-border" />
 
                 <button
                   onClick={onOpenReadAloud}
-                  className={`w-full py-2 px-3 rounded-xl text-xs font-medium border transition-colors whitespace-nowrap flex items-center justify-center gap-1.5 cursor-pointer ${
-                    ttsBarOpen
-                      ? isLight
-                        ? "bg-blue-600/12 hover:bg-blue-600/20 text-blue-700 border-blue-600/20"
-                        : "bg-blue-500/18 hover:bg-blue-500/28 text-blue-300 border-blue-400/25"
-                      : isLight
-                        ? "bg-stone-900/[0.05] hover:bg-stone-900/[0.1] border-stone-900/10"
-                        : "bg-white/[0.07] hover:bg-white/[0.14] border-white/10"
+                  className={`neo-btn w-full text-xs ${
+                    ttsBarOpen ? "neo-btn--active" : ""
                   }`}
                 >
                   <svg
@@ -213,7 +189,7 @@ export default function ReaderFooter({
                     viewBox="0 0 24 24"
                     fill="none"
                     stroke="currentColor"
-                    strokeWidth="2"
+                    strokeWidth="2.2"
                     strokeLinecap="round"
                     strokeLinejoin="round"
                   >
@@ -228,22 +204,18 @@ export default function ReaderFooter({
           </div>
 
           {/* Center Side: Navigation and Page Info */}
-          <div className="flex items-center gap-3 sm:gap-5">
+          <div className="flex items-center gap-2 sm:gap-4">
             <button
               onClick={onPrevPage}
               aria-label="Previous page"
-              className={`flex items-center justify-center rounded-xl p-2 border transition-colors cursor-pointer ${
-                isLight
-                  ? "bg-stone-900/[0.05] hover:bg-stone-900/[0.1] active:bg-stone-900/20 border-stone-900/10"
-                  : "bg-white/[0.07] hover:bg-white/[0.14] active:bg-white/25 border-white/10"
-              }`}
+              className="neo-btn neo-btn--icon"
             >
               <svg
                 className="w-4 h-4"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="2"
+                strokeWidth="2.4"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               >
@@ -251,29 +223,21 @@ export default function ReaderFooter({
               </svg>
             </button>
 
-            <div
-              className={`text-center text-[11px] uppercase whitespace-nowrap font-semibold tracking-wider ${
-                isLight ? "text-stone-600" : "text-zinc-400"
-              }`}
-            >
+            <div className="text-center font-mono text-[10px] sm:text-[11px] uppercase whitespace-nowrap font-bold tracking-wider tabular-nums text-neo-ink px-2.5 py-1 rounded-neo border-2 border-neo-border bg-neo-surface-2 shadow-[2px_2px_0_0_var(--neo-shadow)]">
               {pageInfo}
             </div>
 
             <button
               onClick={onNextPage}
               aria-label="Next page"
-              className={`flex items-center justify-center rounded-xl p-2 border transition-colors cursor-pointer ${
-                isLight
-                  ? "bg-stone-900/[0.05] hover:bg-stone-900/[0.1] active:bg-stone-900/20 border-stone-900/10"
-                  : "bg-white/[0.07] hover:bg-white/[0.14] active:bg-white/25 border-white/10"
-              }`}
+              className="neo-btn neo-btn--icon"
             >
               <svg
                 className="w-4 h-4"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="2"
+                strokeWidth="2.4"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               >
@@ -287,18 +251,14 @@ export default function ReaderFooter({
             <button
               onClick={onOpenSearch}
               aria-label="Search book"
-              className={`rounded-xl p-2.5 border transition-colors cursor-pointer ${
-                isLight
-                  ? "bg-blue-600/12 hover:bg-blue-600/20 text-blue-700 border-blue-600/20"
-                  : "bg-blue-500/18 hover:bg-blue-500/28 text-blue-300 border-blue-400/25"
-              }`}
+              className="neo-btn neo-btn--icon"
             >
               <svg
                 className="w-4 h-4"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="2"
+                strokeWidth="2.4"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               >

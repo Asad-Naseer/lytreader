@@ -50,8 +50,8 @@ export default function ChapterOverscrollIndicator({
             fill="none"
             stroke={
               isLight
-                ? "rgba(120, 113, 108, 0.28)"
-                : "rgba(161, 161, 170, 0.28)"
+                ? "rgba(95, 86, 71, 0.35)"
+                : "rgba(184, 173, 153, 0.3)"
             }
             strokeWidth="2"
           />
@@ -66,8 +66,8 @@ export default function ChapterOverscrollIndicator({
                   ? "#16a34a"
                   : "#4ade80"
                 : isLight
-                  ? "#2563eb"
-                  : "#60a5fa"
+                  ? "#14120e"
+                  : "#fff7e6"
             }
             strokeWidth="2.5"
             strokeLinecap="round"
@@ -81,12 +81,8 @@ export default function ChapterOverscrollIndicator({
         <svg
           className={`w-4 h-4 absolute transition-colors duration-150 ${
             isOverscrollComplete
-              ? isLight
-                ? "text-green-600"
-                : "text-green-400"
-              : isLight
-                ? "text-stone-600"
-                : "text-zinc-300"
+              ? "text-neo-success-soft-ink"
+              : "text-neo-ink"
           }`}
           viewBox="0 0 24 24"
           fill="none"

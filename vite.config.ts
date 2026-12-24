@@ -39,7 +39,7 @@ export default defineConfig({
 
       workbox: {
         maximumFileSizeToCacheInBytes: 10000000, // 10MB limit for epub.js and react
-        globPatterns: ['**/*.{js,css,html,ico,png,svg}'],
+        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
         navigateFallback: 'index.html',
         runtimeCaching: [
           {

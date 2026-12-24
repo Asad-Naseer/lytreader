@@ -35,7 +35,6 @@ export default function ReaderContextCard({
   showTtsBar,
   selectionText,
   deleteMenu,
-  isLight,
   isExtendingExisting = false,
   onOpenNote,
   onToggleColors,
@@ -136,29 +135,21 @@ export default function ReaderContextCard({
         top: contextCardCoords ? `${contextCardCoords.top}px` : "0px",
         visibility: contextCardCoords ? "visible" : "hidden",
       }}
-      className={`absolute z-[15] max-w-[calc(100%-16px)] rounded-2xl p-1.5 shadow-2xl border backdrop-blur-xl ${
-        isLight
-          ? "bg-[#fdfaf3]/95 text-stone-800 border-stone-900/10"
-          : "bg-[#1e1e24]/95 text-zinc-100 border-white/10"
-      }`}
+      className="absolute z-[15] max-w-[calc(100%-16px)] p-1.5 neo-floating"
     >
       {deleteMenu ? (
         <div className="flex flex-col gap-1.5">
           <div className="flex flex-wrap items-center justify-center gap-1.5">
             <button
               onClick={() => onOpenNote(deleteMenu.cfi)}
-              className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 transition-colors cursor-pointer ${
-                isLight
-                  ? "bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 border-amber-600/25"
-                  : "bg-amber-500/18 hover:bg-amber-500/28 text-amber-300 border-amber-400/25"
-              }`}
+              className="neo-btn neo-btn--sm"
             >
               <svg
                 className="w-3.5 h-3.5"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="2"
+                strokeWidth="2.2"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               >
@@ -172,18 +163,10 @@ export default function ReaderContextCard({
               type="button"
               onClick={onToggleColors}
               aria-expanded={Boolean(deleteMenu.showColors)}
-              className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 transition-colors cursor-pointer ${
-                deleteMenu.showColors
-                  ? isLight
-                    ? "bg-stone-900/[0.12] text-stone-900 border-stone-900/20"
-                    : "bg-white/[0.16] text-white border-white/20"
-                  : isLight
-                    ? "bg-stone-900/[0.06] hover:bg-stone-900/[0.12] text-stone-800 border-stone-900/10"
-                    : "bg-white/[0.08] hover:bg-white/[0.14] text-zinc-100 border-white/10"
-              }`}
+              className="neo-btn neo-btn--sm"
             >
               <span
-                className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                className={`w-2.5 h-2.5 rounded-full shrink-0 border-2 border-neo-border ${
                   HIGHLIGHT_COLOR_CONFIG[deleteMenu.color].dotClass
                 }`}
               />
@@ -194,18 +177,14 @@ export default function ReaderContextCard({
               <button
                 type="button"
                 onClick={() => onExtendExistingHighlight(deleteMenu.cfi)}
-                className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
-                  isLight
-                    ? "bg-blue-600/12 hover:bg-blue-600/20 text-blue-700 border-blue-600/20"
-                    : "bg-blue-500/18 hover:bg-blue-500/28 text-blue-300 border-blue-400/25"
-                }`}
+                className="neo-btn neo-btn--sm"
               >
                 <svg
                   className="w-3.5 h-3.5"
                   viewBox="0 0 24 24"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="2"
+                  strokeWidth="2.2"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 >
@@ -220,18 +199,14 @@ export default function ReaderContextCard({
 
             <button
               onClick={() => onDeleteHighlight(deleteMenu.cfi)}
-              className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 transition-colors cursor-pointer ${
-                isLight
-                  ? "bg-rose-600/12 hover:bg-rose-600/20 text-rose-700 border-rose-600/20"
-                  : "bg-rose-500/18 hover:bg-rose-500/28 text-rose-300 border-rose-400/25"
-              }`}
+              className="neo-btn neo-btn--sm neo-btn--danger-hover"
             >
               <svg
                 className="w-3.5 h-3.5"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="2"
+                strokeWidth="2.2"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               >
@@ -246,18 +221,14 @@ export default function ReaderContextCard({
             <button
               onClick={onCloseDeleteMenu}
               aria-label="Close context card"
-              className={`p-1.5 rounded-xl text-xs transition-colors cursor-pointer ${
-                isLight
-                  ? "hover:bg-stone-900/[0.08] text-stone-500"
-                  : "hover:bg-white/[0.1] text-zinc-400"
-              }`}
+              className="neo-btn neo-btn--icon-sm neo-btn--danger-hover"
             >
               <svg
                 className="w-3.5 h-3.5"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="2"
+                strokeWidth="2.4"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               >
@@ -268,11 +239,7 @@ export default function ReaderContextCard({
           </div>
 
           {deleteMenu.showColors && (
-            <div
-              className={`pt-1.5 border-t flex flex-wrap items-center justify-center gap-1.5 ${
-                isLight ? "border-stone-900/10" : "border-white/10"
-              }`}
-            >
+            <div className="pt-2 border-t-2 border-neo-border flex flex-wrap items-center justify-center gap-1.5">
               {HIGHLIGHT_COLORS.map((colorKey) => {
                 const cfg = HIGHLIGHT_COLOR_CONFIG[colorKey];
                 const isSelected = deleteMenu.color === colorKey;
@@ -281,18 +248,12 @@ export default function ReaderContextCard({
                     key={colorKey}
                     type="button"
                     onClick={() => onChangeColor(deleteMenu.cfi, colorKey)}
-                    className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 transition-colors cursor-pointer ${
-                      isSelected
-                        ? isLight
-                          ? "bg-stone-900/[0.1] text-stone-900 border-stone-900/25"
-                          : "bg-white/[0.15] text-white border-white/25"
-                        : isLight
-                          ? "bg-stone-900/[0.04] hover:bg-stone-900/[0.09] text-stone-700 border-stone-900/10"
-                          : "bg-white/[0.05] hover:bg-white/[0.12] text-zinc-200 border-white/10"
+                    className={`neo-btn neo-btn--sm ${
+                      isSelected ? "neo-btn--active" : ""
                     }`}
                   >
                     <span
-                      className={`w-3 h-3 rounded-full shrink-0 ${cfg.dotClass}`}
+                      className={`w-3 h-3 rounded-full shrink-0 border-2 border-neo-border ${cfg.dotClass}`}
                     />
                     <span>{cfg.label}</span>
                   </button>
@@ -308,18 +269,14 @@ export default function ReaderContextCard({
               clearCopiedTimer();
               onDefine();
             }}
-            className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
-              isLight
-                ? "bg-stone-900/[0.06] hover:bg-stone-900/[0.12] text-stone-800 border-stone-900/10"
-                : "bg-white/[0.08] hover:bg-white/[0.14] text-zinc-100 border-white/10"
-            }`}
+            className="neo-btn neo-btn--sm"
           >
             <svg
               className="w-3.5 h-3.5"
               viewBox="0 0 24 24"
               fill="none"
               stroke="currentColor"
-              strokeWidth="2"
+              strokeWidth="2.2"
               strokeLinecap="round"
               strokeLinejoin="round"
             >
@@ -335,14 +292,8 @@ export default function ReaderContextCard({
             type="button"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => void handleCopyClick()}
-            className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
-              copied
-                ? isLight
-                  ? "bg-emerald-600/15 text-emerald-700 border-emerald-600/25"
-                  : "bg-emerald-500/20 text-emerald-300 border-emerald-400/25"
-                : isLight
-                  ? "bg-stone-900/[0.06] hover:bg-stone-900/[0.12] text-stone-800 border-stone-900/10"
-                  : "bg-white/[0.08] hover:bg-white/[0.14] text-zinc-100 border-white/10"
+            className={`neo-btn neo-btn--sm ${
+              copied ? "neo-btn--active" : ""
             }`}
           >
             {copied ? (
@@ -351,7 +302,7 @@ export default function ReaderContextCard({
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="2.2"
+                strokeWidth="2.4"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               >
@@ -363,7 +314,7 @@ export default function ReaderContextCard({
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="2"
+                strokeWidth="2.2"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               >
@@ -378,18 +329,14 @@ export default function ReaderContextCard({
               clearCopiedTimer();
               onSearchSelection();
             }}
-            className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
-              isLight
-                ? "bg-blue-600/12 hover:bg-blue-600/20 text-blue-700 border-blue-600/20"
-                : "bg-blue-500/18 hover:bg-blue-500/28 text-blue-300 border-blue-400/25"
-            }`}
+            className="neo-btn neo-btn--sm"
           >
             <svg
               className="w-3.5 h-3.5"
               viewBox="0 0 24 24"
               fill="none"
               stroke="currentColor"
-              strokeWidth="2"
+              strokeWidth="2.2"
               strokeLinecap="round"
               strokeLinejoin="round"
             >
@@ -403,18 +350,14 @@ export default function ReaderContextCard({
               clearCopiedTimer();
               onHighlightSelection();
             }}
-            className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
-              isLight
-                ? "bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 border-amber-600/25"
-                : "bg-amber-500/18 hover:bg-amber-500/28 text-amber-300 border-amber-400/25"
-            }`}
+            className="neo-btn neo-btn--sm"
           >
             <svg
               className="w-3.5 h-3.5"
               viewBox="0 0 24 24"
               fill="none"
               stroke="currentColor"
-              strokeWidth="2"
+              strokeWidth="2.2"
               strokeLinecap="round"
               strokeLinejoin="round"
             >
@@ -431,18 +374,14 @@ export default function ReaderContextCard({
                 clearCopiedTimer();
                 onExtendSelection();
               }}
-              className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
-                isLight
-                  ? "bg-stone-900/[0.06] hover:bg-stone-900/[0.12] text-stone-800 border-stone-900/10"
-                  : "bg-white/[0.08] hover:bg-white/[0.14] text-zinc-100 border-white/10"
-              }`}
+              className="neo-btn neo-btn--sm"
             >
               <svg
                 className="w-3.5 h-3.5"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="2"
+                strokeWidth="2.2"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               >
@@ -460,18 +399,14 @@ export default function ReaderContextCard({
               onCloseSelection();
             }}
             aria-label="Cancel selection"
-            className={`p-1.5 rounded-xl text-xs transition-colors cursor-pointer ${
-              isLight
-                ? "hover:bg-stone-900/[0.08] text-stone-500"
-                : "hover:bg-white/[0.1] text-zinc-400"
-            }`}
+            className="neo-btn neo-btn--icon-sm neo-btn--danger-hover"
           >
             <svg
               className="w-3.5 h-3.5"
               viewBox="0 0 24 24"
               fill="none"
               stroke="currentColor"
-              strokeWidth="2"
+              strokeWidth="2.4"
               strokeLinecap="round"
               strokeLinejoin="round"
             >

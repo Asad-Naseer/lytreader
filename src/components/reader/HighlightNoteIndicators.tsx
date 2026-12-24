@@ -212,7 +212,6 @@ export default function HighlightNoteIndicators({
   viewerRef,
   viewportRef,
   notedHighlights,
-  isLight,
   readingMode,
   fontSize,
   theme,
@@ -745,14 +744,10 @@ export default function HighlightNoteIndicators({
               className="pointer-events-auto group absolute items-center justify-center rounded-full cursor-pointer focus:outline-none"
             >
               <span
-                className={`block w-4 h-4 rounded-full border shadow-sm transition-[background-color,border-color,transform] duration-150 ${
+                className={`block w-4 h-4 rounded-full border-2 border-neo-border bg-neo-accent transition-[transform,opacity] duration-150 ${
                   isOpen
-                    ? isLight
-                      ? "bg-amber-400/90 border-amber-600/75 ring-2 ring-amber-500/35 scale-110"
-                      : "bg-yellow-300/90 border-amber-200/80 ring-2 ring-yellow-300/30 scale-110"
-                    : isLight
-                      ? "bg-amber-400/55 border-amber-600/45 group-hover:bg-amber-400/85 group-hover:border-amber-600/75 group-hover:scale-110"
-                      : "bg-yellow-300/50 border-amber-200/45 group-hover:bg-yellow-300/85 group-hover:border-amber-200/80 group-hover:scale-110"
+                    ? "opacity-100 scale-110"
+                    : "opacity-70 group-hover:opacity-100 group-hover:scale-110"
                 }`}
               />
             </button>
@@ -787,20 +782,15 @@ export default function HighlightNoteIndicators({
               onOpenNoteModal(targetCfi);
             }
           }}
-          className={`group absolute z-[14] w-fit max-w-[min(260px,calc(100%-16px))] max-h-48 overflow-y-auto rounded-2xl px-3 py-2.5 shadow-2xl border backdrop-blur-xl cursor-pointer text-left transition-colors ${
-            isLight
-              ? "bg-[#fdfaf3]/95 text-stone-800 border-stone-900/10 hover:border-amber-600/35"
-              : "bg-[#1e1e24]/95 text-zinc-100 border-white/10 hover:border-amber-400/35"
-          }`}
+          className="group absolute z-[14] w-fit max-w-[min(260px,calc(100%-16px))] max-h-48 overflow-y-auto rounded-neo px-3 py-2.5 neo-floating cursor-pointer text-left"
         >
           <div className="flex items-start gap-2">
-            <p className="text-xs leading-relaxed whitespace-pre-wrap break-words min-w-0 flex-1">
+            <span className="mt-1 inline-block w-2 h-2 shrink-0 bg-neo-accent border border-neo-border" aria-hidden="true" />
+            <p className="text-xs leading-relaxed whitespace-pre-wrap break-words min-w-0 flex-1 font-medium">
               {activePopupHighlight.note.trim()}
             </p>
             <svg
-              className={`w-3.5 h-3.5 shrink-0 mt-0.5 transition-opacity opacity-45 group-hover:opacity-90 ${
-                isLight ? "text-amber-700" : "text-amber-300"
-              }`}
+              className="w-3.5 h-3.5 shrink-0 mt-0.5 transition-opacity opacity-60 group-hover:opacity-100 text-neo-muted group-hover:text-neo-ink"
               viewBox="0 0 24 24"
               fill="none"
               stroke="currentColor"

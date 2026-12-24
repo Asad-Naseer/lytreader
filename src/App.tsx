@@ -15,6 +15,7 @@ import {
   getBookSortTimestamps,
   sortBooksList,
   getAllBookDailyStats,
+  touchSettingsMeta,
   type BookDailyStat,
 } from "./utils/sync";
 
@@ -40,7 +41,8 @@ interface SyncToastState {
   message: string;
 }
 
-const SHELF_THEME_KEY = "shelf-theme";
+const THEME_KEY = "reader-theme";
+const LEGACY_SHELF_THEME_KEY = "shelf-theme";
 const COVER_CHECKED_KEY = "lytreader-cover-checked-v2";
 const PAGE_SESSION_ID = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
@@ -138,8 +140,7 @@ function App() {
     {},
   );
   const [searchQuery, setSearchQuery] = useState<string>("");
-  const [shelfTheme, setShelfTheme] = useState<ShelfTheme>("dark");
-  const [readerTheme, setReaderTheme] = useState<"dark" | "light">("dark");
+  const [theme, setTheme] = useState<ShelfTheme>("dark");
   const [showKeybinds, setShowKeybinds] = useState<boolean>(false);
 
   const [isLoggedInDropbox, setIsLoggedInDropbox] = useState<boolean>(false);
@@ -164,6 +165,32 @@ function App() {
   useEffect(() => {
     pinnedIdsRef.current = pinnedIds;
   }, [pinnedIds]);
+
+  // Suppress sticky :hover styles after touch input on touch-capable devices
+  useEffect(() => {
+    const root = document.documentElement;
+    const handlePointerDown = (e: PointerEvent) => {
+      if (e.pointerType === "touch") {
+        root.classList.add("using-touch");
+      } else if (e.pointerType === "mouse") {
+        root.classList.remove("using-touch");
+      }
+    };
+    const handlePointerMove = (e: PointerEvent) => {
+      if (e.pointerType === "mouse") {
+        root.classList.remove("using-touch");
+      }
+    };
+    window.addEventListener("pointerdown", handlePointerDown, true);
+    window.addEventListener("pointermove", handlePointerMove, {
+      capture: true,
+      passive: true,
+    });
+    return () => {
+      window.removeEventListener("pointerdown", handlePointerDown, true);
+      window.removeEventListener("pointermove", handlePointerMove, true);
+    };
+  }, []);
 
   useEffect(() => {
     activeBookRef.current = activeBook;
@@ -265,7 +292,7 @@ function App() {
         result.appliedChanges.theme === "dark" ||
         result.appliedChanges.theme === "light"
       ) {
-        setReaderTheme(result.appliedChanges.theme);
+        setTheme(result.appliedChanges.theme);
       }
 
       const deletedSet = new Set(result.deletedBookIds);
@@ -412,20 +439,26 @@ function App() {
 
     const initApp = async () => {
       try {
-        const [keys, savedTheme, savedReaderTheme] = await Promise.all([
+        const [keys, savedTheme, legacyShelfTheme] = await Promise.all([
           localforage.keys(),
-          localforage.getItem<ShelfTheme>(SHELF_THEME_KEY),
-          localforage.getItem<"dark" | "light">("reader-theme"),
+          localforage.getItem<ShelfTheme>(THEME_KEY),
+          localforage.getItem<ShelfTheme>(LEGACY_SHELF_THEME_KEY),
         ]);
 
         if (!active) return;
 
+        let resolvedTheme: ShelfTheme = "dark";
         if (savedTheme === "dark" || savedTheme === "light") {
-          setShelfTheme(savedTheme);
+          resolvedTheme = savedTheme;
+        } else if (legacyShelfTheme === "dark" || legacyShelfTheme === "light") {
+          resolvedTheme = legacyShelfTheme;
+          await localforage.setItem(THEME_KEY, legacyShelfTheme);
         }
-        if (savedReaderTheme === "dark" || savedReaderTheme === "light") {
-          setReaderTheme(savedReaderTheme);
+        if (legacyShelfTheme !== null) {
+          void localforage.removeItem(LEGACY_SHELF_THEME_KEY);
         }
+        if (!active) return;
+        setTheme(resolvedTheme);
 
         const bookKeys = keys.filter((key) => key.startsWith("book-"));
         const [savedBooks, timestamps, pinned, stats] = await Promise.all([
@@ -478,18 +511,19 @@ function App() {
     };
   }, [runSync]);
 
-  // Keep root page background synced with Shelf theme (independent from Reader theme)
+  // Keep root page background synced with the shared app theme
   useEffect(() => {
     if (activeBook) return;
-    const bg = shelfTheme === "light" ? "#f6f3eb" : "#121215";
+    const bg = theme === "light" ? "#f4ecd8" : "#121212";
     document.documentElement.style.backgroundColor = bg;
     document.body.style.backgroundColor = bg;
-  }, [shelfTheme, activeBook]);
+  }, [theme, activeBook]);
 
-  const handleToggleShelfTheme = useCallback(() => {
-    setShelfTheme((prev) => {
+  const handleToggleTheme = useCallback(() => {
+    setTheme((prev) => {
       const next: ShelfTheme = prev === "dark" ? "light" : "dark";
-      void localforage.setItem(SHELF_THEME_KEY, next);
+      void localforage.setItem(THEME_KEY, next);
+      void touchSettingsMeta("theme");
       return next;
     });
   }, []);
@@ -525,7 +559,7 @@ function App() {
           (e.shiftKey || e.getModifierState?.("CapsLock")));
       if (isToggleThemeKey) {
         e.preventDefault();
-        handleToggleShelfTheme();
+        handleToggleTheme();
         return;
       }
 
@@ -539,7 +573,7 @@ function App() {
 
     window.addEventListener("keydown", handleGlobalKeyDown);
     return () => window.removeEventListener("keydown", handleGlobalKeyDown);
-  }, [activeBook, isLoggedInDropbox, handleToggleShelfTheme, runSync]);
+  }, [activeBook, isLoggedInDropbox, handleToggleTheme, runSync]);
 
   const handleOpenBook = (book: Book) => {
     isProgrammaticBackRef.current = false;
@@ -774,6 +808,14 @@ function App() {
     await setBookPinnedMeta(book.id, nextPinned);
     const timestamps = await getBookSortTimestamps();
     setBooks((prev) => sortBooksList(prev, timestamps, nextSet));
+    const title = book.name.replace(/\.epub$/i, "");
+    showToast(
+      {
+        status: "success",
+        message: nextPinned ? `Pinned "${title}"` : `Unpinned "${title}"`,
+      },
+      2500,
+    );
   };
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
@@ -787,25 +829,17 @@ function App() {
       })
     : books;
 
-  const isLight = shelfTheme === "light";
-
   return (
     <>
       {!activeBook ? (
-        <div
-          className={`min-h-screen flex flex-col transition-colors duration-200 ${
-            isLight
-              ? "bg-[#f6f3eb] text-[#1c1917]"
-              : "bg-[#121215] text-[#f4f4f5]"
-          }`}
-        >
+        <div className={`theme-${theme} neo-app min-h-screen flex flex-col transition-colors duration-200`}>
           <Navigation
             setBooks={setBooks}
             pinnedIds={pinnedIds}
             searchQuery={searchQuery}
             onSearchChange={setSearchQuery}
-            shelfTheme={shelfTheme}
-            onToggleShelfTheme={handleToggleShelfTheme}
+            shelfTheme={theme}
+            onToggleShelfTheme={handleToggleTheme}
             isLoggedInDropbox={isLoggedInDropbox}
             setIsLoggedInDropbox={setIsLoggedInDropbox}
             isSyncing={isSyncing}
@@ -819,7 +853,7 @@ function App() {
             pinnedIds={pinnedIds}
             bookStats={bookStats}
             searchQuery={searchQuery}
-            shelfTheme={shelfTheme}
+            shelfTheme={theme}
             onOpenBook={handleOpenBook}
             onDeleteBook={handleDeleteBook}
             onTogglePin={handleTogglePin}
@@ -831,33 +865,19 @@ function App() {
               <div
                 role="status"
                 aria-live="polite"
-                className={`pointer-events-auto flex items-center gap-3 px-4 py-3 rounded-2xl border shadow-2xl backdrop-blur-md text-xs sm:text-sm font-medium transition-all ${
-                  isLight
-                    ? "bg-white/95 text-stone-800 border-stone-900/10"
-                    : "bg-[#1c1c21]/95 text-zinc-100 border-white/10"
-                }`}
+                className="pointer-events-auto neo-floating flex items-center gap-3 px-4 py-3 text-xs sm:text-sm font-bold transition-all"
               >
                 {syncToast.status === "syncing" && (
-                  <span
-                    className={`w-4 h-4 rounded-full border-2 border-t-transparent animate-spin shrink-0 ${
-                      isLight ? "border-blue-600" : "border-blue-400"
-                    }`}
-                  />
+                  <span className="w-4 h-4 rounded-full border-2 border-neo-ink border-t-transparent animate-spin shrink-0" />
                 )}
                 {syncToast.status === "success" && (
-                  <span
-                    className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 ${
-                      isLight
-                        ? "bg-emerald-600/15 text-emerald-700"
-                        : "bg-emerald-500/20 text-emerald-300"
-                    }`}
-                  >
+                  <span className="w-6 h-6 rounded-neo border-2 border-neo-border bg-neo-success-soft text-neo-success-soft-ink flex items-center justify-center shrink-0">
                     <svg
                       className="w-3.5 h-3.5"
                       viewBox="0 0 24 24"
                       fill="none"
                       stroke="currentColor"
-                      strokeWidth="2.5"
+                      strokeWidth="2.8"
                       strokeLinecap="round"
                       strokeLinejoin="round"
                     >
@@ -866,13 +886,7 @@ function App() {
                   </span>
                 )}
                 {syncToast.status === "error" && (
-                  <span
-                    className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 ${
-                      isLight
-                        ? "bg-rose-600/15 text-rose-700"
-                        : "bg-rose-500/20 text-rose-300"
-                    }`}
-                  >
+                  <span className="w-6 h-6 rounded-neo border-2 border-neo-border bg-neo-danger-soft text-neo-danger-soft-ink flex items-center justify-center shrink-0">
                     <svg
                       className="w-3.5 h-3.5"
                       viewBox="0 0 24 24"
@@ -896,18 +910,14 @@ function App() {
                     type="button"
                     aria-label="Dismiss notification"
                     onClick={() => setSyncToast(null)}
-                    className={`p-1 rounded-lg transition-colors shrink-0 ${
-                      isLight
-                        ? "text-stone-500 hover:bg-stone-900/10 hover:text-stone-800"
-                        : "text-zinc-400 hover:bg-white/10 hover:text-white"
-                    }`}
+                    className="neo-btn neo-btn--icon-sm neo-btn--danger-hover shrink-0"
                   >
                     <svg
                       className="w-3.5 h-3.5"
                       viewBox="0 0 24 24"
                       fill="none"
                       stroke="currentColor"
-                      strokeWidth="2"
+                      strokeWidth="2.4"
                       strokeLinecap="round"
                       strokeLinejoin="round"
                     >
@@ -929,14 +939,15 @@ function App() {
           showKeybinds={showKeybinds}
           onOpenKeybinds={handleOpenKeybinds}
           onCloseKeybinds={handleCloseKeybinds}
-          onThemeChange={setReaderTheme}
+          initialTheme={theme}
+          onThemeChange={setTheme}
         />
       )}
 
       <KeybindsModal
         isOpen={showKeybinds}
         onClose={handleCloseKeybinds}
-        isLight={(activeBook ? readerTheme : shelfTheme) === "light"}
+        isLight={theme === "light"}
       />
     </>
   );

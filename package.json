@@ -12,6 +12,8 @@
     "deploy": "gh-pages -d dist"
   },
   "dependencies": {
+    "@fontsource/space-grotesk": "^5.3.1",
+    "@fontsource/space-mono": "^5.3.1",
     "@realtimex/piper-tts-web": "^1.1.1",
     "dropbox": "^10.34.0",
     "epubjs": "^0.3.93",

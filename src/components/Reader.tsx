@@ -65,6 +65,7 @@ interface readerProps {
   showKeybinds?: boolean;
   onOpenKeybinds?: () => void;
   onCloseKeybinds?: () => void;
+  initialTheme?: "dark" | "light";
   onThemeChange?: (theme: "dark" | "light") => void;
 }
 
@@ -82,6 +83,7 @@ export default function Reader({
   showKeybinds = false,
   onOpenKeybinds,
   onCloseKeybinds,
+  initialTheme,
   onThemeChange,
 }: readerProps) {
   // Global book search states
@@ -180,10 +182,18 @@ export default function Reader({
   fontSizeRef.current = fontSize;
   const appliedRenditionFontSizeRef = useRef<number | null>(null);
   const [showFontMenu, setShowFontMenu] = useState<boolean>(false);
-  const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const [theme, setTheme] = useState<"dark" | "light">(
+    initialTheme ?? "dark",
+  );
   const themeRef = useRef<"dark" | "light">(theme);
   themeRef.current = theme;
   const isLight = theme === "light";
+
+  useEffect(() => {
+    if (!initialTheme || initialTheme === themeRef.current) return;
+    themeRef.current = initialTheme;
+    setTheme(initialTheme);
+  }, [initialTheme]);
 
   const [readingMode, setReadingMode] = useState<ReadingMode>("scrolled");
   const [readingModeLoaded, setReadingModeLoaded] = useState<boolean>(false);
@@ -779,34 +789,21 @@ export default function Reader({
     };
   }, []);
 
-  // Load saved local font size, reader theme, reading mode, and search settings on initial mount
+  // Load saved local font size, reading mode, and search settings on initial mount
   useEffect(() => {
     let cancelled = false;
     const loadSavedSettings = async () => {
-      const [
-        savedFontSize,
-        savedTheme,
-        savedReadingMode,
-        savedBackwardsOnly,
-      ] = await Promise.all([
-        localforage.getItem<number>("reader-font-size"),
-        localforage.getItem<"dark" | "light">("reader-theme"),
-        localforage.getItem<ReadingMode>("reader-reading-mode"),
-        localforage.getItem<boolean>("reader-search-backwards-only"),
-      ]);
+      const [savedFontSize, savedReadingMode, savedBackwardsOnly] =
+        await Promise.all([
+          localforage.getItem<number>("reader-font-size"),
+          localforage.getItem<ReadingMode>("reader-reading-mode"),
+          localforage.getItem<boolean>("reader-search-backwards-only"),
+        ]);
 
       if (!cancelled && savedFontSize) {
         fontSizeRef.current = savedFontSize;
         setFontSize(savedFontSize);
         console.log("saved font size applied", savedFontSize);
-      }
-      if (
-        !cancelled &&
-        !syncAppliedThemeRef.current &&
-        (savedTheme === "dark" || savedTheme === "light")
-      ) {
-        themeRef.current = savedTheme;
-        setTheme(savedTheme);
       }
       if (
         !cancelled &&
@@ -2455,7 +2452,7 @@ export default function Reader({
   return (
     <div
       ref={readerContainerRef}
-      className="flex flex-col absolute w-full h-full top-0 overflow-hidden"
+      className={`theme-${isLight ? "light" : "dark"} neo-reader-paper flex flex-col absolute w-full h-full top-0 overflow-hidden`}
     >
       {/* TOP BAR */}
       {showHeaderFooter && (
@@ -2525,8 +2522,7 @@ export default function Reader({
       {/* READER VIEWPORT (RESIZES BETWEEN TOP BAR AND FOOTER) */}
       <div
         ref={readerViewportRef}
-        className={`flex-1 min-h-0 flex flex-col relative z-0 overflow-hidden ${isLight ? "bg-[#fbf5e6]" : "bg-[#1c1c1c]"
-          }`}
+        className="flex-1 min-h-0 flex flex-col relative z-0 overflow-hidden neo-reader-paper"
       >
         {/* THE VIEWER */}
         <div
@@ -2538,19 +2534,17 @@ export default function Reader({
               }
               : undefined
           }
-          className={`flex-1 min-h-0 overflow-hidden relative z-0 ${readingMode === "paginated"
+          className={`flex-1 min-h-0 overflow-hidden relative z-0 neo-reader-paper ${readingMode === "paginated"
               ? "w-full mx-auto [&_.epub-container]:overflow-y-hidden [&_.epub-container]:overscroll-x-contain [&_.epub-container]:[touch-action:pan-y_pinch-zoom]"
               : ""
-            } [&_.epub-container]:overflow-x-hidden [&_.epub-container]:[scrollbar-width:none] [&_.epub-container::-webkit-scrollbar]:hidden [&_g.epubjs-hl]:opacity-30 [&_g.epubjs-hl]:[fill-opacity:1] [&_g.epubjs-hl_rect]:[fill-opacity:1] [&_g.epubjs-hl-preview]:opacity-30 [&_g.epubjs-hl-preview]:[fill-opacity:1] [&_g.epubjs-hl-preview_rect]:[fill-opacity:1] ${isLight ? "bg-[#fbf5e6]" : "bg-[#1c1c1c]"
-            }`}
+            } [&_.epub-container]:overflow-x-hidden [&_.epub-container]:[scrollbar-width:none] [&_.epub-container::-webkit-scrollbar]:hidden [&_g.epubjs-hl]:opacity-30 [&_g.epubjs-hl]:[fill-opacity:1] [&_g.epubjs-hl_rect]:[fill-opacity:1] [&_g.epubjs-hl-preview]:opacity-30 [&_g.epubjs-hl-preview]:[fill-opacity:1] [&_g.epubjs-hl-preview_rect]:[fill-opacity:1]`}
         ></div>
 
         {/* CENTER BOOK SPINE DIVIDER IN DOUBLE-PAGE PAGED MODE */}
         {readingMode === "paginated" && isDoublePage && (
           <div
             aria-hidden="true"
-            className={`pointer-events-none absolute top-4 bottom-4 left-1/2 -translate-x-1/2 w-px z-[1] ${isLight ? "bg-stone-900/10" : "bg-white/[0.08]"
-              }`}
+            className="pointer-events-none absolute top-4 bottom-4 left-1/2 -translate-x-1/2 w-0.5 z-[1] bg-neo-border/30"
           />
         )}
 

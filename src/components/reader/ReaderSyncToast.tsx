@@ -7,7 +7,6 @@ interface ReaderSyncToastProps {
 
 export default function ReaderSyncToast({
   syncNotice,
-  isLight,
   showTtsBar,
   onDismiss,
 }: ReaderSyncToastProps) {
@@ -20,25 +19,15 @@ export default function ReaderSyncToast({
       <div
         role="status"
         aria-live="polite"
-        className={`pointer-events-auto flex items-center gap-3 px-4 py-3 rounded-2xl border shadow-2xl backdrop-blur-md text-xs sm:text-sm font-medium ${
-          isLight
-            ? "bg-[#fdfaf3]/95 text-stone-800 border-stone-900/10"
-            : "bg-[#1c1c21]/95 text-zinc-100 border-white/10"
-        }`}
+        className="pointer-events-auto neo-floating flex items-center gap-3 px-4 py-3 text-xs sm:text-sm font-bold"
       >
-        <span
-          className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 ${
-            isLight
-              ? "bg-emerald-600/15 text-emerald-700"
-              : "bg-emerald-500/20 text-emerald-300"
-          }`}
-        >
+        <span className="w-6 h-6 rounded-neo border-2 border-neo-border bg-neo-success-soft text-neo-success-soft-ink flex items-center justify-center shrink-0">
           <svg
             className="w-3.5 h-3.5"
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
-            strokeWidth="2.5"
+            strokeWidth="2.8"
             strokeLinecap="round"
             strokeLinejoin="round"
           >
@@ -52,18 +41,14 @@ export default function ReaderSyncToast({
           type="button"
           aria-label="Dismiss sync notification"
           onClick={onDismiss}
-          className={`p-1 rounded-lg transition-colors shrink-0 cursor-pointer ${
-            isLight
-              ? "text-stone-500 hover:bg-stone-900/10 hover:text-stone-800"
-              : "text-zinc-400 hover:bg-white/10 hover:text-white"
-          }`}
+          className="neo-btn neo-btn--icon-sm neo-btn--danger-hover shrink-0"
         >
           <svg
             className="w-3.5 h-3.5"
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
-            strokeWidth="2"
+            strokeWidth="2.4"
             strokeLinecap="round"
             strokeLinejoin="round"
           >

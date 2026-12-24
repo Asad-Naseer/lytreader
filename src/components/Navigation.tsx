@@ -36,28 +36,14 @@ interface KeybindEntry {
   description: string;
 }
 
-const renderKeyCombo = (keys: string[], isLight: boolean) => (
+const renderKeyCombo = (keys: string[]) => (
   <div className="flex items-center gap-1.5">
     {keys.map((k, idx) => (
       <span key={`${k}-${idx}`} className="flex items-center gap-1.5">
         {idx > 0 && (
-          <span
-            className={`text-xs font-medium ${
-              isLight ? "text-stone-400" : "text-zinc-500"
-            }`}
-          >
-            +
-          </span>
+          <span className="font-mono text-xs font-bold text-neo-muted">+</span>
         )}
-        <kbd
-          className={`px-1.5 py-1 min-w-6 text-center rounded-md border text-xs leading-none font-mono font-semibold shadow-sm ${
-            isLight
-              ? "bg-white border-stone-900/15 text-stone-700"
-              : "bg-white/[0.08] border-white/15 text-zinc-200"
-          }`}
-        >
-          {k}
-        </kbd>
+        <kbd className="neo-kbd">{k}</kbd>
       </span>
     ))}
   </div>
@@ -117,44 +103,24 @@ export function KeybindsModal({ isOpen, onClose, isLight }: KeybindsModalProps) 
 
   const renderSection = (title: string, items: KeybindEntry[]) => (
     <div className="space-y-2">
-      <p
-        className={`px-0.5 text-[10px] font-semibold uppercase tracking-widest ${
-          isLight ? "text-stone-500" : "text-zinc-400"
-        }`}
-      >
-        {title}
-      </p>
-      <div
-        className={`rounded-xl border divide-y ${
-          isLight
-            ? "bg-stone-900/[0.02] border-stone-900/[0.08] divide-stone-900/[0.06]"
-            : "bg-white/[0.03] border-white/[0.08] divide-white/[0.06]"
-        }`}
-      >
+      <p className="neo-label px-0.5">{title}</p>
+      <div className="overflow-hidden rounded-neo border-2 border-neo-border bg-neo-surface shadow-[3px_3px_0_0_var(--neo-shadow)] divide-y-2 divide-neo-border">
         {items.map((item) => (
           <div
             key={`${title}-${item.description}`}
             className="px-3.5 py-2.5 flex items-center justify-between gap-3"
           >
-            <span
-              className={`text-xs sm:text-sm ${
-                isLight ? "text-stone-700" : "text-zinc-200"
-              }`}
-            >
+            <span className="text-xs sm:text-sm font-medium text-neo-ink">
               {item.description}
             </span>
             <div className="flex flex-col items-end gap-1.5 shrink-0">
-              {renderKeyCombo(item.keys, isLight)}
+              {renderKeyCombo(item.keys)}
               {item.altKeys && (
                 <div className="flex items-center gap-1.5">
-                  <span
-                    className={`text-xs ${
-                      isLight ? "text-stone-500" : "text-zinc-400"
-                    }`}
-                  >
+                  <span className="font-mono text-[10px] font-bold uppercase text-neo-muted">
                     or
                   </span>
-                  {renderKeyCombo(item.altKeys, isLight)}
+                  {renderKeyCombo(item.altKeys)}
                 </div>
               )}
             </div>
@@ -167,41 +133,32 @@ export function KeybindsModal({ isOpen, onClose, isLight }: KeybindsModalProps) 
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-sm p-4 flex items-center justify-center"
+      className={`${
+        isLight ? "theme-light" : "theme-dark"
+      } fixed inset-0 z-[60] neo-overlay p-4 flex items-center justify-center`}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`w-full max-w-md max-h-[82vh] rounded-2xl border shadow-2xl flex flex-col overflow-hidden ${
-          isLight
-            ? "bg-[#fdfaf3] border-stone-900/10 text-stone-800"
-            : "bg-[#18181c] border-white/10 text-zinc-100"
-        }`}
+        className="neo-panel neo-panel--modal w-full max-w-md max-h-[84vh] flex flex-col overflow-hidden"
       >
         {/* Card Header */}
-        <div
-          className={`px-4 py-3.5 border-b flex items-center justify-between ${
-            isLight ? "border-stone-900/[0.08]" : "border-white/[0.08]"
-          }`}
-        >
-          <h2 className="text-sm font-semibold tracking-tight">
+        <div className="px-4 py-3.5 border-b-2 border-neo-border bg-neo-surface-2 flex items-center justify-between gap-2">
+          <h2 className="flex items-center gap-2 text-base font-bold tracking-tight">
+            <span className="inline-block w-3 h-3 bg-neo-accent border-2 border-neo-border" />
             Keyboard Shortcuts
           </h2>
           <button
             type="button"
             aria-label="Close keyboard shortcuts"
             onClick={onClose}
-            className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-              isLight
-                ? "text-stone-500 hover:bg-stone-900/[0.07] hover:text-stone-800"
-                : "text-zinc-400 hover:bg-white/[0.08] hover:text-white"
-            }`}
+            className="neo-btn neo-btn--icon-sm neo-btn--danger-hover"
           >
             <svg
               className="w-4 h-4"
               viewBox="0 0 24 24"
               fill="none"
               stroke="currentColor"
-              strokeWidth="2"
+              strokeWidth="2.4"
               strokeLinecap="round"
               strokeLinejoin="round"
             >
@@ -212,7 +169,7 @@ export function KeybindsModal({ isOpen, onClose, isLight }: KeybindsModalProps) 
         </div>
 
         {/* Card Body */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-5">
+        <div className="neo-scroll flex-1 overflow-y-auto p-4 space-y-5 bg-neo-surface">
           {renderSection("Global", globalKeybinds)}
           {renderSection("Reader", readerKeybinds)}
           {renderSection("Read Aloud (When Active)", readAloudKeybinds)}
@@ -423,31 +380,21 @@ function Navigation({
 
       {/* TOP NAVIGATION BAR */}
       <header className="px-3 pt-3 pb-1 sm:px-5 sm:pt-4">
-        <nav
-          className={`h-14 px-3 sm:px-4 rounded-2xl border backdrop-blur-md flex items-center justify-between gap-3 shadow-sm transition-colors duration-200 ${
-            isLight
-              ? "bg-[#fffdf8]/90 border-stone-900/[0.08] text-stone-800"
-              : "bg-[#18181c]/90 border-white/[0.08] text-zinc-100"
-          }`}
-        >
+        <nav className="neo-panel h-16 px-2.5 sm:px-4 flex items-center justify-between gap-2 sm:gap-3">
           {/* Left: Menu Button & Library Label */}
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0 min-w-0">
             <button
               type="button"
               aria-label="Open menu"
               onClick={() => setShowSidebar(true)}
-              className={`p-2 rounded-xl transition-colors cursor-pointer ${
-                isLight
-                  ? "hover:bg-stone-900/[0.07] text-stone-700"
-                  : "hover:bg-white/[0.08] text-zinc-200"
-              }`}
+              className="neo-btn neo-btn--icon"
             >
               <svg
                 className="w-5 h-5"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="2"
+                strokeWidth="2.4"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               >
@@ -458,16 +405,28 @@ function Navigation({
             </button>
 
             {!showSearchBar && (
-              <span className="text-sm font-semibold tracking-tight select-none">
-                Library
-              </span>
+              <div
+                className="flex items-center gap-1 min-w-0"
+                aria-label="Library"
+              >
+                <span className="neo-brand-mark" aria-hidden="true">
+                  L
+                </span>
+                <span
+                  aria-hidden="true"
+                  className="text-base font-bold tracking-tight uppercase select-none truncate"
+                >
+                  IBRARY
+                </span>
+                <span className="sr-only">Library</span>
+              </div>
             )}
           </div>
 
           {/* Right: Real-time Shelf Search */}
-          <div className="flex items-center justify-end gap-2 flex-1 max-w-md">
+          <div className="flex items-center justify-end gap-2 flex-1 max-w-md min-w-0">
             {(showSearchBar || searchQuery) && (
-              <div className="relative flex-1">
+              <div className="relative flex-1 min-w-0">
                 <input
                   ref={searchInputRef}
                   type="text"
@@ -480,11 +439,7 @@ function Navigation({
                     }
                   }}
                   placeholder="Search books..."
-                  className={`w-full rounded-xl pl-3.5 pr-8 py-1.5 text-sm border focus:outline-none transition-colors ${
-                    isLight
-                      ? "bg-stone-900/[0.04] border-stone-900/10 text-stone-800 placeholder-stone-400 focus:border-blue-600/50 focus:bg-white"
-                      : "bg-white/[0.06] border-white/10 text-zinc-100 placeholder-zinc-500 focus:border-blue-400/50 focus:bg-white/[0.09]"
-                  }`}
+                  className="neo-input neo-input--clear"
                 />
                 {searchQuery && (
                   <button
@@ -494,18 +449,14 @@ function Navigation({
                       onSearchChange("");
                       searchInputRef.current?.focus();
                     }}
-                    className={`absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-md transition-colors cursor-pointer ${
-                      isLight
-                        ? "text-stone-400 hover:text-stone-700"
-                        : "text-zinc-400 hover:text-zinc-100"
-                    }`}
+                    className="neo-input-clear"
                   >
                     <svg
-                      className="w-3.5 h-3.5"
+                      className="w-3 h-3"
                       viewBox="0 0 24 24"
                       fill="none"
                       stroke="currentColor"
-                      strokeWidth="2.2"
+                      strokeWidth="2.6"
                       strokeLinecap="round"
                       strokeLinejoin="round"
                     >
@@ -521,14 +472,8 @@ function Navigation({
               type="button"
               aria-label={showSearchBar ? "Close search" : "Search books"}
               onClick={handleToggleSearch}
-              className={`p-2 rounded-xl transition-colors cursor-pointer shrink-0 ${
-                showSearchBar || searchQuery
-                  ? isLight
-                    ? "bg-blue-600/12 text-blue-700 hover:bg-blue-600/20"
-                    : "bg-blue-500/18 text-blue-300 hover:bg-blue-500/28"
-                  : isLight
-                    ? "hover:bg-stone-900/[0.07] text-stone-700"
-                    : "hover:bg-white/[0.08] text-zinc-200"
+              className={`neo-btn neo-btn--icon shrink-0 ${
+                showSearchBar || searchQuery ? "neo-btn--active" : ""
               }`}
             >
               <svg
@@ -536,7 +481,7 @@ function Navigation({
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="2"
+                strokeWidth="2.2"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               >
@@ -548,45 +493,34 @@ function Navigation({
         </nav>
       </header>
 
-      {/* FLOATING MINIMALIST SIDEBAR (50% width, rounded corners, inset from all edges) */}
+      {/* FLOATING SIDEBAR DRAWER */}
       {showSidebar && (
         <div
           onClick={() => setShowSidebar(false)}
-          className="fixed inset-0 z-40 bg-black/45 backdrop-blur-sm p-3 sm:p-5 flex items-stretch justify-start"
+          className="fixed inset-0 z-40 neo-overlay p-3 sm:p-5 flex items-stretch justify-start"
         >
           <aside
             onClick={(e) => e.stopPropagation()}
-            className={`w-[80%] min-w-[235px] h-full rounded-2xl border shadow-2xl flex flex-col overflow-hidden transition-colors duration-200 ${
-              isLight
-                ? "bg-[#fdfaf3]/95 border-stone-900/10 text-stone-800"
-                : "bg-[#18181c]/95 border-white/10 text-zinc-100"
-            }`}
+            className="neo-panel neo-panel--modal w-[88%] max-w-sm min-w-[260px] h-full flex flex-col overflow-hidden"
           >
             {/* Sidebar Header */}
-            <div
-              className={`px-4 py-3.5 border-b flex items-center justify-between ${
-                isLight ? "border-stone-900/[0.08]" : "border-white/[0.08]"
-              }`}
-            >
-              <span className="text-sm font-semibold tracking-tight">
+            <div className="px-4 py-3.5 border-b-2 border-neo-border bg-neo-surface-2 flex items-center justify-between gap-2">
+              <span className="text-base font-bold uppercase tracking-tight flex items-center gap-2">
+                <span className="inline-block w-3 h-3 bg-neo-accent border-2 border-neo-border" />
                 Menu
               </span>
               <button
                 type="button"
                 aria-label="Close menu"
                 onClick={() => setShowSidebar(false)}
-                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-                  isLight
-                    ? "text-stone-500 hover:bg-stone-900/[0.07] hover:text-stone-800"
-                    : "text-zinc-400 hover:bg-white/[0.08] hover:text-white"
-                }`}
+                className="neo-btn neo-btn--icon-sm neo-btn--danger-hover"
               >
                 <svg
                   className="w-4 h-4"
                   viewBox="0 0 24 24"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="2"
+                  strokeWidth="2.4"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 >
@@ -597,31 +531,21 @@ function Navigation({
             </div>
 
             {/* Sidebar Body */}
-            <div className="flex-1 overflow-y-auto p-3.5 space-y-5">
+            <div className="neo-scroll flex-1 overflow-y-auto p-3.5 space-y-5 bg-neo-surface">
               {/* Library Section */}
               <div className="space-y-2">
-                <p
-                  className={`px-1 text-[10px] font-semibold uppercase tracking-widest ${
-                    isLight ? "text-stone-400" : "text-zinc-500"
-                  }`}
-                >
-                  Library
-                </p>
+                <p className="neo-label px-1">Library</p>
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className={`w-full px-3.5 py-2.5 rounded-xl border text-sm font-medium flex items-center gap-2.5 transition-colors cursor-pointer ${
-                    isLight
-                      ? "bg-stone-900/[0.04] hover:bg-stone-900/[0.08] border-stone-900/[0.08] text-stone-800"
-                      : "bg-white/[0.05] hover:bg-white/[0.1] border-white/[0.08] text-zinc-100"
-                  }`}
+                  className="neo-btn neo-btn--start w-full"
                 >
                   <svg
                     className="w-4 h-4 shrink-0"
                     viewBox="0 0 24 24"
                     fill="none"
                     stroke="currentColor"
-                    strokeWidth="2"
+                    strokeWidth="2.2"
                     strokeLinecap="round"
                     strokeLinejoin="round"
                   >
@@ -636,101 +560,78 @@ function Navigation({
 
               {/* Appearance Section */}
               <div className="space-y-2">
-                <p
-                  className={`px-1 text-[10px] font-semibold uppercase tracking-widest ${
-                    isLight ? "text-stone-400" : "text-zinc-500"
-                  }`}
-                >
-                  Appearance
-                </p>
+                <p className="neo-label px-1">Appearance</p>
                 <button
                   type="button"
                   role="switch"
                   aria-checked={isLight}
                   onClick={onToggleShelfTheme}
-                  className={`w-full px-3.5 py-2.5 rounded-xl border text-sm font-medium flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-                    isLight
-                      ? "bg-stone-900/[0.04] hover:bg-stone-900/[0.08] border-stone-900/[0.08] text-stone-800"
-                      : "bg-white/[0.05] hover:bg-white/[0.1] border-white/[0.08] text-zinc-100"
-                  }`}
+                  className="neo-btn neo-btn--between w-full"
                 >
                   <span className="flex items-center gap-2.5 truncate">
-                    {isLight ? (
-                      <svg
-                        className="w-4 h-4 shrink-0 text-amber-600"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <circle cx="12" cy="12" r="4" />
-                        <path d="M12 2v2" />
-                        <path d="M12 20v2" />
-                        <path d="m4.93 4.93 1.41 1.41" />
-                        <path d="m17.66 17.66 1.41 1.41" />
-                        <path d="M2 12h2" />
-                        <path d="M20 12h2" />
-                        <path d="m6.34 17.66-1.41 1.41" />
-                        <path d="m19.07 4.93-1.41 1.41" />
-                      </svg>
-                    ) : (
-                      <svg
-                        className="w-4 h-4 shrink-0 text-indigo-300"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
-                      </svg>
-                    )}
+                    <span className="w-7 h-7 rounded-neo border-2 border-neo-border bg-neo-accent text-neo-accent-ink flex items-center justify-center shrink-0">
+                      {isLight ? (
+                        <svg
+                          className="w-4 h-4 shrink-0"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        >
+                          <circle cx="12" cy="12" r="4" />
+                          <path d="M12 2v2" />
+                          <path d="M12 20v2" />
+                          <path d="m4.93 4.93 1.41 1.41" />
+                          <path d="m17.66 17.66 1.41 1.41" />
+                          <path d="M2 12h2" />
+                          <path d="M20 12h2" />
+                          <path d="m6.34 17.66-1.41 1.41" />
+                          <path d="m19.07 4.93-1.41 1.41" />
+                        </svg>
+                      ) : (
+                        <svg
+                          className="w-4 h-4 shrink-0"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        >
+                          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+                        </svg>
+                      )}
+                    </span>
                     <span className="truncate">Light Mode</span>
                   </span>
 
                   <span
-                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-                      isLight ? "bg-blue-600" : "bg-white/20"
-                    }`}
+                    className={`neo-switch ${isLight ? "is-on" : ""}`}
+                    aria-hidden="true"
                   >
-                    <span
-                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
-                        isLight ? "translate-x-5" : "translate-x-0.5"
-                      }`}
-                    />
+                    <span className="neo-switch__thumb" />
                   </span>
                 </button>
               </div>
 
               {/* Cloud Sync Section */}
               <div className="space-y-2">
-                <p
-                  className={`px-1 text-[10px] font-semibold uppercase tracking-widest ${
-                    isLight ? "text-stone-400" : "text-zinc-500"
-                  }`}
-                >
-                  Dropbox Sync
-                </p>
+                <p className="neo-label px-1">Dropbox Sync</p>
 
                 {!isLoggedInDropbox ? (
                   <button
                     type="button"
                     onClick={startDropboxAuth}
-                    className={`w-full px-3.5 py-2.5 rounded-xl border text-sm font-medium flex items-center gap-2.5 transition-colors cursor-pointer ${
-                      isLight
-                        ? "bg-blue-600/10 hover:bg-blue-600/18 border-blue-600/20 text-blue-700"
-                        : "bg-blue-500/15 hover:bg-blue-500/25 border-blue-400/25 text-blue-300"
-                    }`}
+                    className="neo-btn neo-btn--start w-full"
                   >
                     <svg
                       className="w-4 h-4 shrink-0"
                       viewBox="0 0 24 24"
                       fill="none"
                       stroke="currentColor"
-                      strokeWidth="2"
+                      strokeWidth="2.2"
                       strokeLinecap="round"
                       strokeLinejoin="round"
                     >
@@ -748,18 +649,14 @@ function Navigation({
                         setShowSidebar(false);
                         onSyncDropbox();
                       }}
-                      className={`w-full px-3.5 py-2.5 rounded-xl border text-sm font-medium flex items-center gap-2.5 transition-colors cursor-pointer disabled:opacity-60 ${
-                        isLight
-                          ? "bg-blue-600/10 hover:bg-blue-600/18 border-blue-600/20 text-blue-700"
-                          : "bg-blue-500/15 hover:bg-blue-500/25 border-blue-400/25 text-blue-300"
-                      }`}
+                      className="neo-btn neo-btn--start w-full"
                     >
                       <svg
                         className={`w-4 h-4 shrink-0 ${isSyncing ? "animate-spin" : ""}`}
                         viewBox="0 0 24 24"
                         fill="none"
                         stroke="currentColor"
-                        strokeWidth="2"
+                        strokeWidth="2.2"
                         strokeLinecap="round"
                         strokeLinejoin="round"
                       >
@@ -777,11 +674,7 @@ function Navigation({
                       type="button"
                       disabled={isSyncing}
                       onClick={handleDisconnectDropbox}
-                      className={`w-full px-3.5 py-2 rounded-xl border text-xs font-medium flex items-center gap-2.5 transition-colors cursor-pointer disabled:opacity-50 ${
-                        isLight
-                          ? "bg-stone-900/[0.04] hover:bg-stone-900/[0.08] border-stone-900/[0.08] text-stone-600"
-                          : "bg-white/[0.04] hover:bg-white/[0.08] border-white/[0.08] text-zinc-400"
-                      }`}
+                      className="neo-btn neo-btn--danger-hover neo-btn--start w-full"
                     >
                       <span className="truncate">Disconnect Dropbox</span>
                     </button>
@@ -791,29 +684,19 @@ function Navigation({
 
               {/* Local Backup Section */}
               <div className="space-y-2">
-                <p
-                  className={`px-1 text-[10px] font-semibold uppercase tracking-widest ${
-                    isLight ? "text-stone-400" : "text-zinc-500"
-                  }`}
-                >
-                  Local Backup
-                </p>
+                <p className="neo-label px-1">Local Backup</p>
                 <div className="flex flex-col gap-2">
                   <button
                     type="button"
                     onClick={handleLocalExport}
-                    className={`w-full px-3.5 py-2.5 rounded-xl border text-sm font-medium flex items-center gap-2.5 transition-colors cursor-pointer ${
-                      isLight
-                        ? "bg-blue-600/10 hover:bg-blue-600/18 border-blue-600/20 text-blue-700"
-                        : "bg-blue-500/15 hover:bg-blue-500/25 border-blue-400/25 text-blue-300"
-                    }`}
+                    className="neo-btn neo-btn--start w-full"
                   >
                     <svg
                       className="w-4 h-4 shrink-0"
                       viewBox="0 0 24 24"
                       fill="none"
                       stroke="currentColor"
-                      strokeWidth="2"
+                      strokeWidth="2.2"
                       strokeLinecap="round"
                       strokeLinejoin="round"
                     >
@@ -827,18 +710,14 @@ function Navigation({
                   <button
                     type="button"
                     onClick={() => restoreInputRef.current?.click()}
-                    className={`w-full px-3.5 py-2.5 rounded-xl border text-sm font-medium flex items-center gap-2.5 transition-colors cursor-pointer ${
-                      isLight
-                        ? "bg-rose-600/10 hover:bg-rose-600/18 border-rose-600/20 text-rose-700"
-                        : "bg-rose-500/15 hover:bg-rose-500/25 border-rose-400/25 text-rose-300"
-                    }`}
+                    className="neo-btn neo-btn--start w-full"
                   >
                     <svg
                       className="w-4 h-4 shrink-0"
                       viewBox="0 0 24 24"
                       fill="none"
                       stroke="currentColor"
-                      strokeWidth="2"
+                      strokeWidth="2.2"
                       strokeLinecap="round"
                       strokeLinejoin="round"
                     >
@@ -853,31 +732,21 @@ function Navigation({
 
               {/* Keyboard Shortcuts Section */}
               <div className="space-y-2">
-                <p
-                  className={`px-1 text-[10px] font-semibold uppercase tracking-widest ${
-                    isLight ? "text-stone-400" : "text-zinc-500"
-                  }`}
-                >
-                  Shortcuts
-                </p>
+                <p className="neo-label px-1">Shortcuts</p>
                 <button
                   type="button"
                   onClick={() => {
                     setShowSidebar(false);
                     onOpenKeybinds();
                   }}
-                  className={`w-full px-3.5 py-2.5 rounded-xl border text-sm font-medium flex items-center gap-2.5 transition-colors cursor-pointer ${
-                    isLight
-                      ? "bg-stone-900/[0.04] hover:bg-stone-900/[0.08] border-stone-900/[0.08] text-stone-800"
-                      : "bg-white/[0.05] hover:bg-white/[0.1] border-white/[0.08] text-zinc-100"
-                  }`}
+                  className="neo-btn neo-btn--start w-full"
                 >
                   <svg
                     className="w-4 h-4 shrink-0"
                     viewBox="0 0 24 24"
                     fill="none"
                     stroke="currentColor"
-                    strokeWidth="2"
+                    strokeWidth="2.2"
                     strokeLinecap="round"
                     strokeLinejoin="round"
                   >

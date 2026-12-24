@@ -125,7 +125,6 @@ const clampCoords = (
 };
 
 export default function ReadAloudPlayer({
-  isLight,
   ttsStage,
   ttsDownloadPercent,
   ttsError,
@@ -397,40 +396,24 @@ export default function ReadAloudPlayer({
           isDragging ? "cursor-grabbing" : "cursor-grab"
         }`}
       >
-        <div
-          className={`rounded-2xl border shadow-2xl backdrop-blur-xl px-2.5 sm:px-3 py-2.5 flex flex-col gap-2 ${
-            isLight
-              ? `bg-[#fdfaf3]/95 text-stone-800 ${
-                  isDragging ? "border-stone-900/25" : "border-stone-900/10"
-                }`
-              : `bg-[#18181c]/95 text-zinc-100 ${
-                  isDragging ? "border-white/25" : "border-white/10"
-                }`
-          }`}
-        >
+        <div className="neo-floating p-2.5 sm:p-3 flex flex-col gap-2.5">
           {(ttsStage === "downloading" || ttsStage === "loading") && (
-            <div className="px-1 flex flex-col gap-1">
-              <div className="flex items-center justify-between text-[11px] font-medium">
-                <span className={isLight ? "text-stone-600" : "text-zinc-300"}>
+            <div className="px-1 flex flex-col gap-1.5">
+              <div className="flex items-center justify-between font-mono text-[11px] font-bold text-neo-muted">
+                <span>
                   {ttsStage === "downloading"
                     ? "Downloading voice..."
                     : "Loading voice..."}
                 </span>
                 {ttsStage === "downloading" && ttsDownloadPercent !== null && (
-                  <span className="tabular-nums opacity-80">
+                  <span className="tabular-nums text-neo-ink">
                     {ttsDownloadPercent}%
                   </span>
                 )}
               </div>
-              <div
-                className={`h-1 w-full rounded-full overflow-hidden ${
-                  isLight ? "bg-stone-900/10" : "bg-white/10"
-                }`}
-              >
+              <div className="neo-progress">
                 <div
-                  className={`h-full rounded-full transition-all duration-150 ${
-                    isLight ? "bg-blue-600" : "bg-blue-400"
-                  } ${
+                  className={`neo-progress__bar ${
                     ttsStage === "loading" || ttsDownloadPercent === null
                       ? "w-full animate-pulse"
                       : ""
@@ -446,21 +429,26 @@ export default function ReadAloudPlayer({
           )}
 
           {ttsError && (
-            <div
-              className={`px-2.5 py-1.5 rounded-xl text-[11px] font-medium flex items-center justify-between gap-2 ${
-                isLight
-                  ? "bg-rose-600/10 text-rose-700"
-                  : "bg-rose-500/15 text-rose-300"
-              }`}
-            >
+            <div className="px-2.5 py-1.5 rounded-neo border-2 border-neo-border bg-neo-danger-soft text-neo-danger-soft-ink text-[11px] font-bold flex items-center justify-between gap-2">
               <span className="leading-snug">{ttsError}</span>
               <button
                 type="button"
                 onClick={onDismissError}
                 aria-label="Dismiss read aloud error"
-                className="opacity-70 hover:opacity-100 cursor-pointer shrink-0 p-1.5 touch-manipulation"
+                className="neo-btn neo-btn--icon-sm neo-btn--danger-hover shrink-0"
               >
-                ×
+                <svg
+                  className="w-3 h-3"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.6"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <line x1="18" y1="6" x2="6" y2="18" />
+                  <line x1="6" y1="6" x2="18" y2="18" />
+                </svg>
               </button>
             </div>
           )}
@@ -470,9 +458,7 @@ export default function ReadAloudPlayer({
             <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
               <div
                 aria-hidden="true"
-                className={`px-0.5 flex items-center justify-center shrink-0 ${
-                  isLight ? "text-stone-400" : "text-zinc-500"
-                }`}
+                className="px-0.5 flex items-center justify-center shrink-0 text-neo-muted"
               >
                 <svg
                   className="w-3.5 h-3.5"
@@ -492,13 +478,7 @@ export default function ReadAloudPlayer({
                 type="button"
                 onClick={onCycleSpeed}
                 aria-label="Playback speed"
-                className={`h-11 min-w-[3rem] sm:min-w-[3.25rem] px-2.5 sm:px-3 rounded-xl text-xs sm:text-sm font-semibold tabular-nums border flex items-center justify-center shrink-0 transition-colors touch-manipulation ${
-                  isDragging ? "cursor-grabbing" : "cursor-pointer"
-                } ${
-                  isLight
-                    ? "bg-stone-900/[0.05] hover:bg-stone-900/[0.1] active:bg-stone-900/15 border-stone-900/10 text-stone-700"
-                    : "bg-white/[0.07] hover:bg-white/[0.14] active:bg-white/20 border-white/10 text-zinc-200"
-                }`}
+                className="neo-btn neo-btn--sm h-11 min-w-[3.25rem] px-2.5 text-xs sm:text-sm tabular-nums shrink-0 touch-manipulation"
               >
                 {ttsSpeed}×
               </button>
@@ -510,20 +490,14 @@ export default function ReadAloudPlayer({
                 type="button"
                 onClick={() => onStepSentence(-1)}
                 aria-label="Previous line"
-                className={`w-[42px] sm:w-11 h-11 rounded-xl border flex items-center justify-center shrink-0 transition-colors touch-manipulation ${
-                  isDragging ? "cursor-grabbing" : "cursor-pointer"
-                } ${
-                  isLight
-                    ? "bg-stone-900/[0.05] hover:bg-stone-900/[0.1] active:bg-stone-900/15 border-stone-900/10 text-stone-700"
-                    : "bg-white/[0.07] hover:bg-white/[0.14] active:bg-white/20 border-white/10 text-zinc-200"
-                }`}
+                className="neo-btn neo-btn--icon-lg h-11 touch-manipulation"
               >
                 <svg
                   className="w-5 h-5"
                   viewBox="0 0 24 24"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="2.2"
+                  strokeWidth="2.4"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 >
@@ -537,16 +511,12 @@ export default function ReadAloudPlayer({
                 aria-label={
                   ttsIsPlaying ? "Pause read aloud" : "Play read aloud"
                 }
-                className={`w-[52px] sm:w-14 h-11 rounded-xl border flex items-center justify-center shrink-0 transition-colors touch-manipulation ${
-                  isDragging ? "cursor-grabbing" : "cursor-pointer"
-                } ${
-                  isLight
-                    ? "bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white border-blue-600"
-                    : "bg-blue-500 hover:bg-blue-600 active:bg-blue-700 text-white border-blue-500"
+                className={`neo-btn neo-btn--icon-lg touch-manipulation ${
+                  ttsIsPlaying ? "neo-btn--active" : ""
                 }`}
               >
                 {isTtsBusy && ttsIsPlaying ? (
-                  <span className="w-5 h-5 rounded-full border-2 border-white border-t-transparent animate-spin" />
+                  <span className="w-5 h-5 rounded-full border-2 border-neo-accent-ink border-t-transparent animate-spin" />
                 ) : ttsIsPlaying ? (
                   <svg
                     className="w-5 h-5"
@@ -571,20 +541,14 @@ export default function ReadAloudPlayer({
                 type="button"
                 onClick={() => onStepSentence(1)}
                 aria-label="Next line"
-                className={`w-[42px] sm:w-11 h-11 rounded-xl border flex items-center justify-center shrink-0 transition-colors touch-manipulation ${
-                  isDragging ? "cursor-grabbing" : "cursor-pointer"
-                } ${
-                  isLight
-                    ? "bg-stone-900/[0.05] hover:bg-stone-900/[0.1] active:bg-stone-900/15 border-stone-900/10 text-stone-700"
-                    : "bg-white/[0.07] hover:bg-white/[0.14] active:bg-white/20 border-white/10 text-zinc-200"
-                }`}
+                className="neo-btn neo-btn--icon-lg touch-manipulation"
               >
                 <svg
                   className="w-5 h-5"
                   viewBox="0 0 24 24"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="2.2"
+                  strokeWidth="2.4"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 >
@@ -598,20 +562,14 @@ export default function ReadAloudPlayer({
               type="button"
               onClick={onClose}
               aria-label="Close read aloud"
-              className={`w-[42px] sm:w-11 h-11 rounded-xl border flex items-center justify-center transition-colors touch-manipulation shrink-0 ${
-                isDragging ? "cursor-grabbing" : "cursor-pointer"
-              } ${
-                isLight
-                  ? "bg-stone-900/[0.04] text-stone-500 hover:bg-stone-900/[0.1] hover:text-stone-800 border-stone-900/10"
-                  : "bg-white/[0.05] text-zinc-400 hover:bg-white/[0.12] hover:text-white border-white/10"
-              }`}
+              className="neo-btn neo-btn--icon-lg neo-btn--danger-hover touch-manipulation shrink-0"
             >
               <svg
                 className="w-5 h-5"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="2"
+                strokeWidth="2.4"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               >
