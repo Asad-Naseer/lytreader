@@ -1,5 +1,3 @@
-import ePub from "epubjs";
-
 interface ZipEntryLike {
   dir?: boolean;
   async(type: "string"): Promise<string>;
@@ -33,6 +31,7 @@ interface ManifestItem {
 interface ResolvedZipMatch {
   key: string;
   entry: ZipEntryLike;
+  decodedLower: string;
 }
 
 interface ExtractedCoverResult {
@@ -94,6 +93,8 @@ const BACK_COVER_TERMS = [
   "cover-back",
   "cover_back",
 ];
+
+const UTF8_DECODER = new TextDecoder("utf-8", { fatal: false });
 
 export const isValidImageDataUrl = (
   cover: string | undefined | null,
@@ -235,13 +236,19 @@ class ZipLookup {
     for (const [rawKey, entry] of Object.entries(zip.files)) {
       if (!entry || entry.dir) continue;
       const normKey = normalizePosixPath(rawKey);
-      const match: ResolvedZipMatch = { key: normKey, entry };
+      const rawDecoded = safeDecodeURIComponent(normKey);
+      const decodedLower = rawDecoded.toLowerCase();
+      const match: ResolvedZipMatch = {
+        key: normKey,
+        entry,
+        decodedLower,
+      };
       this.entries.push(match);
 
       if (!this.exactMap.has(normKey)) {
         this.exactMap.set(normKey, match);
       }
-      const decoded = normalizePosixPath(safeDecodeURIComponent(normKey));
+      const decoded = normalizePosixPath(rawDecoded);
       if (!this.decodedMap.has(decoded)) {
         this.decodedMap.set(decoded, match);
       }
@@ -308,23 +315,20 @@ class ZipLookup {
     ).toLowerCase();
     if (!clean) return null;
 
-    const matches: ResolvedZipMatch[] = [];
+    const pref = preferredDir.toLowerCase();
+    let firstMatch: ResolvedZipMatch | null = null;
     for (const item of this.entries) {
-      const lowerKey = safeDecodeURIComponent(item.key).toLowerCase();
+      const lowerKey = item.decodedLower;
       if (lowerKey === clean || lowerKey.endsWith(`/${clean}`)) {
-        matches.push(item);
+        if (!firstMatch) {
+          firstMatch = item;
+        }
+        if (pref && lowerKey.startsWith(pref)) {
+          return item;
+        }
       }
     }
-    if (matches.length === 0) return null;
-
-    const pref = preferredDir.toLowerCase();
-    if (pref) {
-      const inPref = matches.find((m) =>
-        safeDecodeURIComponent(m.key).toLowerCase().startsWith(pref),
-      );
-      if (inPref) return inPref;
-    }
-    return matches[0];
+    return firstMatch;
   }
 }
 
@@ -398,8 +402,9 @@ const detectImageMime = (
     }
   }
 
-  const head = new TextDecoder("utf-8", { fatal: false })
-    .decode(bytes.subarray(0, Math.min(bytes.length, 2048)))
+  const head = UTF8_DECODER.decode(
+    bytes.subarray(0, Math.min(bytes.length, 2048)),
+  )
     .replace(/^\uFEFF/, "")
     .trimStart();
   const lowerHead = head.toLowerCase();
@@ -446,9 +451,18 @@ const bytesToDataUrl = async (
   bytes: Uint8Array,
   mime: string,
 ): Promise<string> => {
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  const blob = new Blob([copy.buffer], { type: mime });
+  let blob: Blob;
+  if (
+    bytes.buffer instanceof ArrayBuffer &&
+    bytes.byteOffset === 0 &&
+    bytes.byteLength === bytes.buffer.byteLength
+  ) {
+    blob = new Blob([bytes.buffer], { type: mime });
+  } else {
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    blob = new Blob([copy.buffer], { type: mime });
+  }
   return await new Promise<string>((resolve) => {
     const reader = new FileReader();
     reader.onloadend = () =>
@@ -498,14 +512,17 @@ const resolveImageBytesToResult = async (
   opfDir: string,
   manifestByKey: Map<string, ManifestItem>,
   visited: Set<string>,
+  preloadedBytes?: Uint8Array,
+  preloadedMime?: string,
 ): Promise<ExtractedCoverResult | null> => {
-  const bytes = await match.entry.async("uint8array");
+  const bytes = preloadedBytes ?? (await match.entry.async("uint8array"));
   const declaredMime = manifestByKey.get(match.key)?.mediaType;
-  const mime = detectImageMime(bytes, declaredMime, match.key);
+  const mime =
+    preloadedMime ?? detectImageMime(bytes, declaredMime, match.key);
   if (!mime) return null;
 
   if (mime === "image/svg+xml") {
-    const svgText = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+    const svgText = UTF8_DECODER.decode(bytes);
     const linkedHref = extractExternalHrefFromSvg(svgText);
     if (linkedHref) {
       const nestedMatch =
@@ -535,81 +552,128 @@ interface HtmlImageCandidate {
   isSvgImage: boolean;
 }
 
-const collectHtmlImageCandidates = (doc: Document): HtmlImageCandidate[] => {
-  const candidates: HtmlImageCandidate[] = [];
+interface HtmlCoverScan {
+  candidates: HtmlImageCandidate[];
+  titleText: string;
+  bodyEl: Element | null;
+}
 
-  for (const imgEl of getElementsByLocalName(doc, "img")) {
-    const src =
-      getAttrInsensitive(imgEl, "src") ||
-      getAttrInsensitive(imgEl, "data-src");
-    if (!src.trim()) continue;
-    const hint = [
-      src,
-      getAttrInsensitive(imgEl, "id"),
-      getAttrInsensitive(imgEl, "alt"),
-      getAttrInsensitive(imgEl, "class"),
-    ]
-      .join(" ")
-      .toLowerCase();
-    candidates.push({ href: src.trim(), hint, isSvgImage: false });
-  }
-
-  for (const imageEl of getElementsByLocalName(doc, "image")) {
-    const href = getSvgImageHref(imageEl).trim();
-    if (!href) continue;
-    const hint = [
-      href,
-      getAttrInsensitive(imageEl, "id"),
-      getAttrInsensitive(imageEl, "class"),
-    ]
-      .join(" ")
-      .toLowerCase();
-    candidates.push({ href, hint, isSvgImage: true });
-  }
-
-  for (const inputEl of getElementsByLocalName(doc, "input")) {
-    if (getAttrInsensitive(inputEl, "type").toLowerCase() !== "image") continue;
-    const src = getAttrInsensitive(inputEl, "src").trim();
-    if (!src) continue;
-    candidates.push({
-      href: src,
-      hint: src.toLowerCase(),
-      isSvgImage: false,
-    });
-  }
-
-  for (const objEl of getElementsByLocalName(doc, "object")) {
-    const data = getAttrInsensitive(objEl, "data").trim();
-    if (!data) continue;
-    const type = getAttrInsensitive(objEl, "type").toLowerCase();
-    if (type.startsWith("image/") || hasAnyExtension(data, IMAGE_EXTENSIONS)) {
-      candidates.push({
-        href: data,
-        hint: data.toLowerCase(),
-        isSvgImage: false,
-      });
-    }
-  }
+const scanHtmlCoverInfo = (doc: Document): HtmlCoverScan => {
+  const imgCandidates: HtmlImageCandidate[] = [];
+  const svgCandidates: HtmlImageCandidate[] = [];
+  const inputCandidates: HtmlImageCandidate[] = [];
+  const objectCandidates: HtmlImageCandidate[] = [];
+  const styleCandidates: HtmlImageCandidate[] = [];
+  let titleText = "";
+  let hasTitle = false;
+  let bodyEl: Element | null = null;
 
   const allEls = doc.getElementsByTagName("*");
   for (let i = 0; i < allEls.length; i++) {
-    const style = allEls[i].getAttribute("style");
-    if (!style || !style.includes("url(")) continue;
-    const bgMatch = style.match(
-      /background(?:-image)?\s*:[^;]*url\(\s*['"]?([^'")]+)['"]?\s*\)/i,
-    );
-    if (bgMatch?.[1]) {
-      const href = bgMatch[1].trim();
-      candidates.push({
-        href,
-        hint: href.toLowerCase(),
-        isSvgImage: false,
-      });
+    const el = allEls[i];
+    const local = (
+      el.localName || el.tagName.replace(/^.*:/, "")
+    ).toLowerCase();
+
+    if (local === "img") {
+      const src =
+        getAttrInsensitive(el, "src") || getAttrInsensitive(el, "data-src");
+      if (src.trim()) {
+        const hint = [
+          src,
+          getAttrInsensitive(el, "id"),
+          getAttrInsensitive(el, "alt"),
+          getAttrInsensitive(el, "class"),
+        ]
+          .join(" ")
+          .toLowerCase();
+        imgCandidates.push({ href: src.trim(), hint, isSvgImage: false });
+      }
+    } else if (local === "image") {
+      const href = getSvgImageHref(el).trim();
+      if (href) {
+        const hint = [
+          href,
+          getAttrInsensitive(el, "id"),
+          getAttrInsensitive(el, "class"),
+        ]
+          .join(" ")
+          .toLowerCase();
+        svgCandidates.push({ href, hint, isSvgImage: true });
+      }
+    } else if (local === "input") {
+      if (getAttrInsensitive(el, "type").toLowerCase() === "image") {
+        const src = getAttrInsensitive(el, "src").trim();
+        if (src) {
+          inputCandidates.push({
+            href: src,
+            hint: src.toLowerCase(),
+            isSvgImage: false,
+          });
+        }
+      }
+    } else if (local === "object") {
+      const data = getAttrInsensitive(el, "data").trim();
+      if (data) {
+        const type = getAttrInsensitive(el, "type").toLowerCase();
+        if (
+          type.startsWith("image/") ||
+          hasAnyExtension(data, IMAGE_EXTENSIONS)
+        ) {
+          objectCandidates.push({
+            href: data,
+            hint: data.toLowerCase(),
+            isSvgImage: false,
+          });
+        }
+      }
+    } else if (local === "title" && !hasTitle) {
+      hasTitle = true;
+      titleText = (el.textContent ?? "").toLowerCase();
+    } else if (local === "body" && !bodyEl) {
+      bodyEl = el;
+    }
+
+    const style = el.getAttribute("style");
+    if (style && style.includes("url(")) {
+      const bgMatch = style.match(
+        /background(?:-image)?\s*:[^;]*url\(\s*['"]?([^'")]+)['"]?\s*\)/i,
+      );
+      if (bgMatch?.[1]) {
+        const href = bgMatch[1].trim();
+        styleCandidates.push({
+          href,
+          hint: href.toLowerCase(),
+          isSvgImage: false,
+        });
+      }
     }
   }
 
-  return candidates;
+  return {
+    candidates: [
+      ...imgCandidates,
+      ...svgCandidates,
+      ...inputCandidates,
+      ...objectCandidates,
+      ...styleCandidates,
+    ],
+    titleText,
+    bodyEl,
+  };
 };
+
+const collectHtmlImageCandidates = (doc: Document): HtmlImageCandidate[] =>
+  scanHtmlCoverInfo(doc).candidates;
+
+type WinningCandidate =
+  | { kind: "dataUrl"; coverUrl: string }
+  | {
+      kind: "match";
+      match: ResolvedZipMatch;
+      bytes: Uint8Array;
+      mime: string;
+    };
 
 const tryExtractFromHtmlMatch = async (
   lookup: ZipLookup,
@@ -618,19 +682,17 @@ const tryExtractFromHtmlMatch = async (
   manifestByKey: Map<string, ManifestItem>,
   visited: Set<string>,
   requireCoverLikePage: boolean,
+  preloadedHtml?: string,
 ): Promise<ExtractedCoverResult | null> => {
-  const htmlText = await htmlMatch.entry.async("string");
+  const htmlText = preloadedHtml ?? (await htmlMatch.entry.async("string"));
   const doc = parseHtmlSafe(htmlText);
-  const candidates = collectHtmlImageCandidates(doc);
+  const { candidates, titleText, bodyEl } = scanHtmlCoverInfo(doc);
   if (candidates.length === 0) return null;
 
   const htmlDir = getDirname(htmlMatch.key);
   const baseName = getBasenameLower(htmlMatch.key);
-  const titleText = (
-    getElementsByLocalName(doc, "title")[0]?.textContent ?? ""
-  ).toLowerCase();
-  const bodyEl = getElementsByLocalName(doc, "body")[0] ?? doc.documentElement;
-  const bodyTextLen = (bodyEl?.textContent ?? "").replace(/\s+/g, "").length;
+  const bodyRoot = bodyEl ?? doc.documentElement;
+  const bodyTextLen = (bodyRoot?.textContent ?? "").replace(/\s+/g, "").length;
 
   const pageLooksLikeCover =
     baseName.includes("cover") ||
@@ -639,7 +701,8 @@ const tryExtractFromHtmlMatch = async (
     baseName.includes("title_page") ||
     titleText.includes("cover");
 
-  let bestResult: ExtractedCoverResult | null = null;
+  const seenLocal = new Set<string>();
+  let bestWinner: WinningCandidate | null = null;
   let bestScore = -Infinity;
 
   for (const candidate of candidates) {
@@ -656,7 +719,7 @@ const tryExtractFromHtmlMatch = async (
           score > bestScore
         ) {
           bestScore = score;
-          bestResult = { coverUrl: candidate.href, imageKey: "" };
+          bestWinner = { kind: "dataUrl", coverUrl: candidate.href };
         }
       }
       continue;
@@ -665,7 +728,10 @@ const tryExtractFromHtmlMatch = async (
     const imgMatch =
       lookup.resolve(candidate.href, htmlDir, opfDir) ||
       lookup.findBySuffix(candidate.href, htmlDir);
-    if (!imgMatch || visited.has(imgMatch.key)) continue;
+    if (!imgMatch || visited.has(imgMatch.key) || seenLocal.has(imgMatch.key)) {
+      continue;
+    }
+    seenLocal.add(imgMatch.key);
 
     const bytes = await imgMatch.entry.async("uint8array");
     const declaredMime = manifestByKey.get(imgMatch.key)?.mediaType;
@@ -701,22 +767,26 @@ const tryExtractFromHtmlMatch = async (
     if (hasSkipIconHint) score -= 500_000;
 
     if (score > bestScore) {
-      visited.add(imgMatch.key);
-      const res = await resolveImageBytesToResult(
-        lookup,
-        imgMatch,
-        opfDir,
-        manifestByKey,
-        visited,
-      );
-      if (res) {
-        bestScore = score;
-        bestResult = res;
-      }
+      bestScore = score;
+      bestWinner = { kind: "match", match: imgMatch, bytes, mime };
     }
   }
 
-  return bestResult;
+  if (!bestWinner) return null;
+  if (bestWinner.kind === "dataUrl") {
+    return { coverUrl: bestWinner.coverUrl, imageKey: "" };
+  }
+
+  visited.add(bestWinner.match.key);
+  return await resolveImageBytesToResult(
+    lookup,
+    bestWinner.match,
+    opfDir,
+    manifestByKey,
+    visited,
+    bestWinner.bytes,
+    bestWinner.mime,
+  );
 };
 
 const tryExtractFromMatch = async (
@@ -735,7 +805,7 @@ const tryExtractFromMatch = async (
   const imgMime = detectImageMime(bytes, declaredMime, match.key);
   if (imgMime) {
     if (imgMime === "image/svg+xml") {
-      const svgText = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+      const svgText = UTF8_DECODER.decode(bytes);
       const linkedHref = extractExternalHrefFromSvg(svgText);
       if (linkedHref) {
         const nestedMatch =
@@ -758,9 +828,9 @@ const tryExtractFromMatch = async (
     return coverUrl ? { coverUrl, imageKey: match.key } : null;
   }
 
-  const head = new TextDecoder("utf-8", { fatal: false })
-    .decode(bytes.subarray(0, Math.min(bytes.length, 2048)))
-    .toLowerCase();
+  const head = UTF8_DECODER.decode(
+    bytes.subarray(0, Math.min(bytes.length, 2048)),
+  ).toLowerCase();
   if (
     isHtmlCandidatePath(match.key, declaredMime) ||
     head.includes("<html") ||
@@ -774,6 +844,7 @@ const tryExtractFromMatch = async (
       manifestByKey,
       visited,
       requireCoverLikePage,
+      UTF8_DECODER.decode(bytes),
     );
   }
 
@@ -890,60 +961,117 @@ const extractCoverFromZip = async (zip: ZipLike): Promise<string> => {
     }
   }
 
-  const spineHtmlCache = new Map<number, string>();
+  // Only retain raw HTML for early spine items (indices 0..2) reused by getEarlySpineCover
+  const earlySpineHtmlCache = new Map<number, string>();
+  const spinePosCache = new Map<string, number>();
+
   const getSpineHtmlText = async (entry: SpineEntry): Promise<string> => {
-    if (spineHtmlCache.has(entry.index)) {
-      return spineHtmlCache.get(entry.index)!;
+    if (entry.index < 3 && earlySpineHtmlCache.has(entry.index)) {
+      return earlySpineHtmlCache.get(entry.index)!;
     }
     if (!entry.match) {
-      spineHtmlCache.set(entry.index, "");
+      if (entry.index < 3) {
+        earlySpineHtmlCache.set(entry.index, "");
+      }
       return "";
     }
     const text = await entry.match.entry.async("string").catch(() => "");
-    spineHtmlCache.set(entry.index, text);
+    if (entry.index < 3) {
+      earlySpineHtmlCache.set(entry.index, text);
+    }
     return text;
   };
 
-  const findImageSpinePosition = async (
-    imageKey: string,
-  ): Promise<number> => {
-    if (!imageKey || spineEntries.length === 0) return -1;
+  const findImageSpinePositions = async (
+    imageKeys: string[],
+  ): Promise<Map<string, number>> => {
+    const result = new Map<string, number>();
+    const unresolved: Array<{
+      key: string;
+      rawBase: string;
+      decodedBase: string;
+      encodedBase: string;
+    }> = [];
+    const seen = new Set<string>();
 
-    const rawBase = imageKey.slice(imageKey.lastIndexOf("/") + 1).toLowerCase();
-    const decodedBase = safeDecodeURIComponent(rawBase).toLowerCase();
-    const encodedBase = encodeURIComponent(decodedBase).toLowerCase();
+    for (const imageKey of imageKeys) {
+      if (!imageKey || seen.has(imageKey)) continue;
+      seen.add(imageKey);
+      const cached = spinePosCache.get(imageKey);
+      if (cached !== undefined) {
+        result.set(imageKey, cached);
+        continue;
+      }
+      if (spineEntries.length === 0) {
+        spinePosCache.set(imageKey, -1);
+        result.set(imageKey, -1);
+        continue;
+      }
+      const rawBase = imageKey
+        .slice(imageKey.lastIndexOf("/") + 1)
+        .toLowerCase();
+      const decodedBase = safeDecodeURIComponent(rawBase).toLowerCase();
+      const encodedBase = encodeURIComponent(decodedBase).toLowerCase();
+      unresolved.push({ key: imageKey, rawBase, decodedBase, encodedBase });
+    }
+
+    if (unresolved.length === 0) return result;
+
+    const remaining = new Map(unresolved.map((u) => [u.key, u]));
 
     for (const entry of spineEntries) {
+      if (remaining.size === 0) break;
       if (!entry.match) continue;
-      if (entry.match.key === imageKey) return entry.index;
+
+      if (remaining.has(entry.match.key)) {
+        spinePosCache.set(entry.match.key, entry.index);
+        result.set(entry.match.key, entry.index);
+        remaining.delete(entry.match.key);
+        if (remaining.size === 0) break;
+      }
 
       const htmlText = await getSpineHtmlText(entry);
       if (!htmlText) continue;
 
       const lowerText = htmlText.toLowerCase();
-      if (
-        !lowerText.includes(decodedBase) &&
-        !lowerText.includes(rawBase) &&
-        !lowerText.includes(encodedBase)
-      ) {
-        continue;
+      const matchingKeys: string[] = [];
+      for (const item of remaining.values()) {
+        if (
+          lowerText.includes(item.decodedBase) ||
+          lowerText.includes(item.rawBase) ||
+          lowerText.includes(item.encodedBase)
+        ) {
+          matchingKeys.push(item.key);
+        }
       }
+      if (matchingKeys.length === 0) continue;
 
       const htmlDir = getDirname(entry.match.key);
       const doc = parseHtmlSafe(htmlText);
       const candidates = collectHtmlImageCandidates(doc);
+      const matchedInDoc = new Set<string>();
       for (const candidate of candidates) {
         if (candidate.href.startsWith("data:")) continue;
         const resolved =
           lookup.resolve(candidate.href, htmlDir, opfDir) ||
           lookup.findBySuffix(candidate.href, htmlDir);
-        if (resolved?.key === imageKey) {
-          return entry.index;
+        if (resolved && remaining.has(resolved.key)) {
+          matchedInDoc.add(resolved.key);
         }
+      }
+      for (const key of matchedInDoc) {
+        spinePosCache.set(key, entry.index);
+        result.set(key, entry.index);
+        remaining.delete(key);
       }
     }
 
-    return -1;
+    for (const key of remaining.keys()) {
+      spinePosCache.set(key, -1);
+      result.set(key, -1);
+    }
+
+    return result;
   };
 
   let earlySpinePromise: Promise<ExtractedCoverResult | null> | null = null;
@@ -1033,13 +1161,14 @@ const extractCoverFromZip = async (zip: ZipLike): Promise<string> => {
     let chosenSpinePos = -1;
 
     if (extracted.length > 1) {
-      const scored = await Promise.all(
-        extracted.map(async (res, idx) => ({
-          res,
-          idx,
-          pos: await findImageSpinePosition(res.imageKey),
-        })),
+      const posMap = await findImageSpinePositions(
+        extracted.map((res) => res.imageKey),
       );
+      const scored = extracted.map((res, idx) => ({
+        res,
+        idx,
+        pos: posMap.get(res.imageKey) ?? -1,
+      }));
 
       scored.sort((a, b) => {
         const rank = (pos: number) => {
@@ -1059,7 +1188,8 @@ const extractCoverFromZip = async (zip: ZipLike): Promise<string> => {
       chosen = scored[0].res;
       chosenSpinePos = scored[0].pos;
     } else if (allowInteriorGuard && chosen.imageKey) {
-      chosenSpinePos = await findImageSpinePosition(chosen.imageKey);
+      const posMap = await findImageSpinePositions([chosen.imageKey]);
+      chosenSpinePos = posMap.get(chosen.imageKey) ?? -1;
     }
 
     if (allowInteriorGuard && chosen.imageKey) {
@@ -1214,7 +1344,12 @@ const extractCoverFromZip = async (zip: ZipLike): Promise<string> => {
     }
 
     const imageItems = manifestItems.filter(isImageManifestItem);
-    const candidates: ManifestCoverCandidate[] = [];
+    const pendingCandidates: Array<{
+      match: ResolvedZipMatch;
+      tier: number;
+      nameRank: number;
+      order: number;
+    }> = [];
 
     for (let i = 0; i < imageItems.length; i++) {
       const item = imageItems[i];
@@ -1248,15 +1383,21 @@ const extractCoverFromZip = async (zip: ZipLike): Promise<string> => {
         lookup.findBySuffix(item.href, opfDir);
       if (!match) continue;
 
-      const spinePos = await findImageSpinePosition(match.key);
-      candidates.push({
+      pendingCandidates.push({
         match,
         tier,
         nameRank,
         order: i,
-        spinePos,
       });
     }
+
+    const posMap = await findImageSpinePositions(
+      pendingCandidates.map((c) => c.match.key),
+    );
+    const candidates: ManifestCoverCandidate[] = pendingCandidates.map((c) => ({
+      ...c,
+      spinePos: posMap.get(c.match.key) ?? -1,
+    }));
 
     candidates.sort((a, b) => {
       if (a.spinePos >= 0 && b.spinePos >= 0 && a.spinePos !== b.spinePos) {
@@ -1296,18 +1437,19 @@ const extractCoverFromZip = async (zip: ZipLike): Promise<string> => {
   });
 
   if (zipImageMatches.length > 0) {
-    const scoredZip = await Promise.all(
-      zipImageMatches.map(async (match, order) => {
-        const baseNoExt = getBasenameWithoutExtLower(match.key);
-        return {
-          match,
-          order,
-          isExact: EXACT_COVER_NAMES.has(baseNoExt) ? 0 : 1,
-          nameRank: getExplicitNameRank(baseNoExt),
-          spinePos: await findImageSpinePosition(match.key),
-        };
-      }),
+    const posMap = await findImageSpinePositions(
+      zipImageMatches.map((match) => match.key),
     );
+    const scoredZip = zipImageMatches.map((match, order) => {
+      const baseNoExt = getBasenameWithoutExtLower(match.key);
+      return {
+        match,
+        order,
+        isExact: EXACT_COVER_NAMES.has(baseNoExt) ? 0 : 1,
+        nameRank: getExplicitNameRank(baseNoExt),
+        spinePos: posMap.get(match.key) ?? -1,
+      };
+    });
 
     scoredZip.sort((a, b) => {
       if (a.spinePos >= 0 && b.spinePos >= 0 && a.spinePos !== b.spinePos) {
@@ -1360,8 +1502,10 @@ const extractViaEpubJsFallback = async (
 export const extractEpubDetails = async (
   arrayBuffer: ArrayBuffer,
   fallbackName: string,
+  skipMetadata = false,
 ): Promise<{ cover: string; title: string }> => {
   const safeBuffer = toArrayBuffer(arrayBuffer);
+  const { default: ePub } = await import("epubjs");
   const epubBook = ePub(safeBuffer) as unknown as EpubBookInternal;
   let cover = "";
   let title = fallbackName;
@@ -1384,9 +1528,11 @@ export const extractEpubDetails = async (
       if (!cover) {
         cover = await extractViaEpubJsFallback(epubBook).catch(() => "");
       }
-      const metadata = await epubBook.loaded.metadata.catch(() => null);
-      if (metadata?.title) {
-        title = metadata.title;
+      if (!skipMetadata) {
+        const metadata = await epubBook.loaded.metadata.catch(() => null);
+        if (metadata?.title) {
+          title = metadata.title;
+        }
       }
     }
   } catch (err) {
@@ -1405,6 +1551,6 @@ export const extractEpubDetails = async (
 export const extractEpubCover = async (
   arrayBuffer: ArrayBuffer,
 ): Promise<string> => {
-  const { cover } = await extractEpubDetails(arrayBuffer, "");
+  const { cover } = await extractEpubDetails(arrayBuffer, "", true);
   return cover;
 };

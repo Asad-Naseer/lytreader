@@ -238,8 +238,10 @@ export function useReadAloud({
       audio.onended = null;
       audio.onerror = null;
       audio.pause();
-      audio.removeAttribute("src");
-      audio.load();
+      if (audio.hasAttribute("src")) {
+        audio.removeAttribute("src");
+        audio.load();
+      }
     }
     revokeTtsActiveBlobUrl();
   };
@@ -675,7 +677,7 @@ export function useReadAloud({
     }
 
     if (index + 1 < ttsSentencesRef.current.length) {
-      void getOrPrefetchSentenceAudio(chapterRunId, index + 1);
+      void getOrPrefetchSentenceAudio(chapterRunId, index + 1)?.catch(() => {});
     }
 
     if (readingModeRef.current === "paginated") {

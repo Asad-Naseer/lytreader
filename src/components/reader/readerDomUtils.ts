@@ -1,5 +1,22 @@
 import type { ContextCardAnchor } from "./readerUtils";
 
+const epubContainerCache = new WeakMap<HTMLElement, HTMLElement>();
+
+export const getEpubContainer = (
+  viewerEl: HTMLElement | null | undefined,
+): HTMLElement | null => {
+  if (!viewerEl) return null;
+  const cached = epubContainerCache.get(viewerEl);
+  if (cached && cached.isConnected && viewerEl.contains(cached)) {
+    return cached;
+  }
+  const found = viewerEl.querySelector(".epub-container") as HTMLElement | null;
+  if (found) {
+    epubContainerCache.set(viewerEl, found);
+  }
+  return found;
+};
+
 export type HeldImageScrollLock = {
   targets: Array<{
     el: HTMLElement;
@@ -195,7 +212,7 @@ export const getScrollOffsets = (
   viewerEl: HTMLElement | null,
   doc?: Document | null,
 ) => {
-  const epubContainer = viewerEl?.querySelector(".epub-container");
+  const epubContainer = getEpubContainer(viewerEl);
   const docWin = doc?.defaultView;
   return {
     top:
@@ -213,9 +230,7 @@ export const applyVerticalScrollDelta = (
   doc: Document,
   dy: number,
 ) => {
-  const epubContainer = viewerEl?.querySelector(
-    ".epub-container",
-  ) as HTMLElement | null;
+  const epubContainer = getEpubContainer(viewerEl);
 
   if (isEpubContainerVerticallyScrollable(epubContainer)) {
     const prevTop = epubContainer.scrollTop;
@@ -293,9 +308,7 @@ export const lockScrollForHeldImage = (
     el.style.overscrollBehaviorY = "none";
   };
 
-  const epubContainer = viewerEl?.querySelector(
-    ".epub-container",
-  ) as HTMLElement | null;
+  const epubContainer = getEpubContainer(viewerEl);
   if (isEpubContainerVerticallyScrollable(epubContainer)) {
     lockEl(epubContainer, true);
   }
@@ -395,9 +408,7 @@ export const getActiveScrollInfo = (
   viewerEl: HTMLElement | null,
   activeContents: any,
 ) => {
-  const epubContainer = viewerEl?.querySelector(
-    ".epub-container",
-  ) as HTMLElement | null;
+  const epubContainer = getEpubContainer(viewerEl);
   const iframe = getActiveViewerIframe(viewerEl, activeContents);
   const doc = iframe?.contentDocument;
   const docWin = iframe?.contentWindow;
@@ -849,8 +860,8 @@ export const adjustDomRangeWithTarget = (
         trimmed.setStart(targetRange.startContainer, targetRange.startOffset);
         trimmed.setEnd(anchorRange.endContainer, anchorRange.endOffset);
       } else {
-        trimmed.setStart(anchorRange.startContainer, anchorRange.startOffset);
-        trimmed.setEnd(targetRange.endContainer, targetRange.endOffset);
+        trimmed.setStart(anchorRange.startContainer, targetRange.startOffset);
+        trimmed.setEnd(anchorRange.endContainer, anchorRange.endOffset);
       }
       return trimmed;
     }

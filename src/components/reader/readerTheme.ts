@@ -12,6 +12,12 @@ const PSEUDO_COLOR_ATTRS: Record<PseudoKind, string> = {
   after: "data-lyt-after-color",
 };
 
+const PSEUDO_ELEMENT_RE = /::?(first-letter|first-line|before|after)\b/gi;
+const DYNAMIC_PSEUDO_CLASS_RE =
+  /:(?:link|visited|hover|active|focus|focus-visible|focus-within)\b/gi;
+const BASE_ELEMENT_COLOR_SELECTOR =
+  'a[href], [color], [style*="color" i], button, input, select, textarea, mark';
+
 const THEME_SKIP_TAGS = new Set([
   "style",
   "script",
@@ -40,6 +46,7 @@ interface DocThemeColorCache {
 }
 
 const docThemeColorCache = new WeakMap<Document, DocThemeColorCache>();
+const docAppliedTheme = new WeakMap<Document, "dark" | "light">();
 
 const parseCssColor = (value: string | null | undefined): RgbaColor | null => {
   if (!value) return null;
@@ -299,6 +306,28 @@ const stripImportantInlineThemeProps = (el: HTMLElement) => {
   }
 };
 
+const querySelectorSet = (
+  root: Element,
+  selectors: string[],
+): Set<Element> => {
+  const matched = new Set<Element>();
+  if (selectors.length === 0) return matched;
+  try {
+    root.querySelectorAll(selectors.join(", ")).forEach((el) => {
+      matched.add(el);
+    });
+  } catch {
+    for (const s of selectors) {
+      try {
+        root.querySelectorAll(s).forEach((el) => matched.add(el));
+      } catch {
+        // Ignore unsupported selector syntax
+      }
+    }
+  }
+  return matched;
+};
+
 const buildDocThemeColorCache = (doc: Document): DocThemeColorCache => {
   const win = doc.defaultView;
   const cache: DocThemeColorCache = {
@@ -307,6 +336,74 @@ const buildDocThemeColorCache = (doc: Document): DocThemeColorCache => {
     fgPseudos: new Set<PseudoKind>(),
   };
   if (!win || !doc.body) return cache;
+
+  // Collect element and pseudo-element selectors declaring color in one stylesheet pass
+  const elementColorSelectors = new Set<string>();
+  const pseudoSelectors: Record<PseudoKind, Set<string>> = {
+    "first-letter": new Set<string>(),
+    "first-line": new Set<string>(),
+    before: new Set<string>(),
+    after: new Set<string>(),
+  };
+  let hasInaccessibleSheet = false;
+
+  const inspectRuleList = (rules: CSSRuleList | undefined) => {
+    if (!rules) return;
+    for (let i = 0; i < rules.length; i++) {
+      const rule = rules[i];
+      if ("selectorText" in rule && "style" in rule) {
+        const styleRule = rule as CSSStyleRule;
+        const hasColor = Boolean(
+          styleRule.style.getPropertyValue("color") ||
+            styleRule.style.getPropertyValue("-webkit-text-fill-color"),
+        );
+        if (!hasColor) continue;
+        for (const sel of splitCssSelectors(styleRule.selectorText)) {
+          PSEUDO_ELEMENT_RE.lastIndex = 0;
+          const matches = sel.match(PSEUDO_ELEMENT_RE);
+          if (matches) {
+            const baseSel =
+              sel.replace(PSEUDO_ELEMENT_RE, "").trim() || "*";
+            for (const m of matches) {
+              const kind = m.replace(/^:+/, "").toLowerCase() as PseudoKind;
+              pseudoSelectors[kind].add(baseSel);
+            }
+            continue;
+          }
+          const normalizedSel = sel.replace(DYNAMIC_PSEUDO_CLASS_RE, "").trim();
+          if (
+            normalizedSel === "html" ||
+            normalizedSel === "body" ||
+            normalizedSel === ":root"
+          ) {
+            continue;
+          }
+          elementColorSelectors.add(normalizedSel || "*");
+        }
+      } else if ("cssRules" in rule) {
+        try {
+          inspectRuleList((rule as CSSGroupingRule).cssRules);
+        } catch {
+          hasInaccessibleSheet = true;
+        }
+      }
+    }
+  };
+
+  for (let i = 0; i < doc.styleSheets.length; i++) {
+    const sheet = doc.styleSheets[i];
+    if (
+      sheet.ownerNode instanceof Element &&
+      sheet.ownerNode.id?.startsWith("lyt-reader-")
+    ) {
+      continue;
+    }
+    try {
+      inspectRuleList(sheet.cssRules);
+    } catch {
+      hasInaccessibleSheet = true;
+    }
+  }
 
   stripImportantInlineThemeProps(doc.documentElement as HTMLElement);
   stripImportantInlineThemeProps(doc.body);
@@ -350,89 +447,50 @@ const buildDocThemeColorCache = (doc: Document): DocThemeColorCache => {
 
   const pendingAttrs: Array<{ el: Element; attr: string; value: string }> = [];
 
-  const walk = (el: Element) => {
-    const tag = el.tagName.toLowerCase();
-    if (THEME_SKIP_TAGS.has(tag)) return;
-
-    if (el !== doc.body) {
-      const cs = win.getComputedStyle(el);
-      const effective =
-        parseCssColor(cs.webkitTextFillColor) ?? parseCssColor(cs.color);
-      if (effective && effective.a > 0) {
-        if (isChromaticColor(effective)) {
-          const id = getOrCreateBucket(effective);
-          pendingAttrs.push({ el, attr: READER_COLOR_ATTR, value: id });
-        } else {
-          cache.hasFgElement = true;
-          pendingAttrs.push({ el, attr: READER_COLOR_ATTR, value: "fg" });
-        }
-      }
-    }
-
-    for (let i = 0; i < el.children.length; i++) {
-      walk(el.children[i]);
-    }
-  };
-
-  walk(doc.body);
-
-  // Inspect pseudo-elements (::first-letter, ::first-line, ::before, ::after) only where EPUB CSS sets color
-  const pseudoSelectors: Record<PseudoKind, Set<string>> = {
-    "first-letter": new Set<string>(),
-    "first-line": new Set<string>(),
-    before: new Set<string>(),
-    after: new Set<string>(),
-  };
-  let hasInaccessibleSheet = false;
-
-  const inspectRuleList = (rules: CSSRuleList | undefined) => {
-    if (!rules) return;
-    for (let i = 0; i < rules.length; i++) {
-      const rule = rules[i];
-      if ("selectorText" in rule && "style" in rule) {
-        const styleRule = rule as CSSStyleRule;
-        const hasColor = Boolean(
-          styleRule.style.getPropertyValue("color") ||
-            styleRule.style.getPropertyValue("-webkit-text-fill-color"),
-        );
-        if (!hasColor) continue;
-        for (const sel of splitCssSelectors(styleRule.selectorText)) {
-          const matches = sel.match(
-            /::?(first-letter|first-line|before|after)\b/gi,
-          );
-          if (!matches) continue;
-          const baseSel =
-            sel
-              .replace(/::?(first-letter|first-line|before|after)\b/gi, "")
-              .trim() || "*";
-          for (const m of matches) {
-            const kind = m.replace(/^:+/, "").toLowerCase() as PseudoKind;
-            pseudoSelectors[kind].add(baseSel);
-          }
-        }
-      } else if ("cssRules" in rule) {
-        try {
-          inspectRuleList((rule as CSSGroupingRule).cssRules);
-        } catch {
-          hasInaccessibleSheet = true;
-        }
+  const recordElementColor = (el: Element) => {
+    const cs = win.getComputedStyle(el);
+    const effective =
+      parseCssColor(cs.webkitTextFillColor) ?? parseCssColor(cs.color);
+    if (effective && effective.a > 0) {
+      if (isChromaticColor(effective)) {
+        const id = getOrCreateBucket(effective);
+        pendingAttrs.push({ el, attr: READER_COLOR_ATTR, value: id });
+      } else {
+        cache.hasFgElement = true;
+        pendingAttrs.push({ el, attr: READER_COLOR_ATTR, value: "fg" });
       }
     }
   };
 
-  for (let i = 0; i < doc.styleSheets.length; i++) {
-    const sheet = doc.styleSheets[i];
-    if (
-      sheet.ownerNode instanceof Element &&
-      sheet.ownerNode.id === READER_THEME_STYLE_ID
-    ) {
-      continue;
-    }
-    try {
-      inspectRuleList(sheet.cssRules);
-    } catch {
-      hasInaccessibleSheet = true;
-    }
+  if (hasInaccessibleSheet || elementColorSelectors.has("*")) {
+    const walk = (el: Element) => {
+      const tag = el.tagName.toLowerCase();
+      if (THEME_SKIP_TAGS.has(tag)) return;
+      if (el !== doc.body) {
+        recordElementColor(el);
+      }
+      for (let i = 0; i < el.children.length; i++) {
+        walk(el.children[i]);
+      }
+    };
+    walk(doc.body);
+  } else {
+    const candidateSelectors = [
+      BASE_ELEMENT_COLOR_SELECTOR,
+      ...elementColorSelectors,
+    ];
+    const matchedElements = querySelectorSet(doc.body, candidateSelectors);
+    matchedElements.forEach((el) => {
+      if (
+        el === doc.body ||
+        el === doc.documentElement ||
+        THEME_SKIP_TAGS.has(el.tagName.toLowerCase()) ||
+        el.closest("svg")
+      ) {
+        return;
+      }
+      recordElementColor(el);
+    });
   }
 
   const recordPseudoColor = (el: Element, kind: PseudoKind) => {
@@ -460,20 +518,7 @@ const buildDocThemeColorCache = (doc: Document): DocThemeColorCache => {
   (Object.keys(pseudoSelectors) as PseudoKind[]).forEach((kind) => {
     const selectors = Array.from(pseudoSelectors[kind]);
     if (selectors.length === 0) return;
-    const matched = new Set<Element>();
-    try {
-      doc.body.querySelectorAll(selectors.join(", ")).forEach((el) => {
-        matched.add(el);
-      });
-    } catch {
-      for (const s of selectors) {
-        try {
-          doc.body.querySelectorAll(s).forEach((el) => matched.add(el));
-        } catch {
-          // Ignore unsupported selector syntax
-        }
-      }
-    }
+    const matched = querySelectorSet(doc.body, selectors);
     matched.forEach((el) => {
       if (THEME_SKIP_TAGS.has(el.tagName.toLowerCase()) || el.closest("svg")) {
         return;
@@ -529,6 +574,14 @@ export const applyThemeToDocument = (
     styleEl = doc.createElement("style");
     styleEl.id = READER_THEME_STYLE_ID;
     (doc.head || doc.documentElement).appendChild(styleEl);
+  }
+  if (
+    docAppliedTheme.get(doc) === activeTheme &&
+    styleEl.isConnected &&
+    !styleEl.disabled &&
+    styleEl.textContent
+  ) {
+    return;
   }
   styleEl.disabled = false;
 
@@ -588,4 +641,5 @@ ${READER_THEME_SELECTOR} body *:not(img):not(picture):not(video):not(canvas):not
   background-color: transparent !important;
 }
 `.trim();
+  docAppliedTheme.set(doc, activeTheme);
 };

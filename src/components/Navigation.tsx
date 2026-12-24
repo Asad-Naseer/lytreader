@@ -1,17 +1,21 @@
-import { useRef, useState, useEffect } from "react";
+import { useRef, useState, useEffect, memo } from "react";
 import localforage from "localforage";
 import { extractEpubCover } from "../utils/cover";
 import { bufferToBase64, base64ToBuffer } from "../utils/backup";
 import { startDropboxAuth, disconnectDropbox } from "../utils/dropbox";
 import {
+  BOOK_META_PREFIX,
+  getBookMetaKey,
+  getBookSummaries,
+  toBookSummary,
   touchBookAddedMeta,
   getBookSortTimestamps,
   sortBooksList,
 } from "../utils/sync";
-import type { Book, ShelfTheme } from "../App";
+import type { Book, BookSummary, ShelfTheme } from "../App";
 
 interface NavigationProps {
-  setBooks: React.Dispatch<React.SetStateAction<Book[]>>;
+  setBooks: React.Dispatch<React.SetStateAction<BookSummary[]>>;
   pinnedIds: Set<string>;
   searchQuery: string;
   onSearchChange: (query: string) => void;
@@ -234,19 +238,42 @@ function Navigation({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [showSidebar]);
 
-  const gatherAllData = async () => {
+  const buildBackupBlob = async (): Promise<Blob> => {
     const keys = await localforage.keys();
-    const fullData: Record<string, any> = {};
+    const parts: BlobPart[] = ["{"];
+    let isFirst = true;
+
     for (const key of keys) {
+      if (key.startsWith(BOOK_META_PREFIX)) continue;
       const value = await localforage.getItem(key);
+
       if (key.startsWith("book-") && value && typeof value === "object") {
-        const bookValue = value as any;
-        fullData[key] = { ...bookValue, data: bufferToBase64(bookValue.data) };
-      } else {
-        fullData[key] = value;
+        const bookValue = value as Book;
+        if (bookValue.data instanceof ArrayBuffer) {
+          const { data, ...rest } = bookValue;
+          const restJson = JSON.stringify(rest);
+          if (!isFirst) parts.push(",");
+          isFirst = false;
+          parts.push(
+            `${JSON.stringify(key)}:${restJson.slice(0, -1)}${
+              restJson.length > 2 ? ',"data":"' : '"data":"'
+            }`,
+            bufferToBase64(data),
+            '"}',
+          );
+          continue;
+        }
       }
+
+      const serialized = JSON.stringify(value);
+      if (serialized === undefined) continue;
+      if (!isFirst) parts.push(",");
+      isFirst = false;
+      parts.push(`${JSON.stringify(key)}:${serialized}`);
     }
-    return fullData;
+
+    parts.push("}");
+    return new Blob(parts, { type: "application/json" });
   };
 
   const handleFileChange = async (
@@ -255,16 +282,9 @@ function Navigation({
     const files = event.target.files;
     if (!files) return;
 
-    const existingKeys = await localforage.keys();
-    const existingBooks = (
-      await Promise.all(
-        existingKeys
-          .filter((k) => k.startsWith("book-"))
-          .map((k) => localforage.getItem<Book>(k)),
-      )
-    ).filter(Boolean) as Book[];
+    const existingSummaries = await getBookSummaries();
 
-    const newBooks: Book[] = [];
+    const newBooks: BookSummary[] = [];
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
       if (!file.name.toLowerCase().endsWith(".epub")) continue;
@@ -272,13 +292,27 @@ function Navigation({
         const arrayBuffer = await file.arrayBuffer();
         const bookId = await computeBookId(file, arrayBuffer);
 
-        const alreadyExists =
-          existingBooks.some(
-            (b) =>
-              b.id === bookId ||
-              (b.name === file.name &&
-                b.data?.byteLength === arrayBuffer.byteLength),
-          ) || newBooks.some((b) => b.id === bookId);
+        let alreadyExists =
+          existingSummaries.some((b) => b.id === bookId) ||
+          newBooks.some((b) => b.id === bookId);
+
+        if (!alreadyExists) {
+          for (const existing of existingSummaries) {
+            if (existing.name !== file.name) continue;
+            if (existing.byteLength !== undefined) {
+              if (existing.byteLength === arrayBuffer.byteLength) {
+                alreadyExists = true;
+                break;
+              }
+            } else {
+              const legacy = await localforage.getItem<Book>(existing.id);
+              if (legacy?.data?.byteLength === arrayBuffer.byteLength) {
+                alreadyExists = true;
+                break;
+              }
+            }
+          }
+        }
 
         if (alreadyExists) continue;
 
@@ -290,16 +324,20 @@ function Navigation({
           cover: permanentCover || "",
           data: arrayBuffer,
         };
-        await localforage.setItem(bookId, newBookObj);
+        const summary = toBookSummary(newBookObj);
+        await Promise.all([
+          localforage.setItem(bookId, newBookObj),
+          localforage.setItem(getBookMetaKey(bookId), summary),
+        ]);
         await touchBookAddedMeta(bookId);
-        newBooks.push(newBookObj);
+        newBooks.push(summary);
       } catch (error) {
         console.error(error);
       }
     }
     if (newBooks.length > 0) {
       const timestamps = await getBookSortTimestamps();
-      setBooks((prev: Book[]) =>
+      setBooks((prev: BookSummary[]) =>
         sortBooksList([...prev, ...newBooks], timestamps, pinnedIds),
       );
       setShowSidebar(false);
@@ -308,8 +346,7 @@ function Navigation({
   };
 
   const handleLocalExport = async () => {
-    const data = await gatherAllData();
-    const blob = new Blob([JSON.stringify(data)], { type: "application/json" });
+    const blob = await buildBackupBlob();
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
@@ -326,15 +363,29 @@ function Navigation({
     const reader = new FileReader();
     reader.onload = async (e) => {
       try {
-        const json = JSON.parse(e.target?.result as string);
+        const json = JSON.parse(e.target?.result as string) as Record<
+          string,
+          unknown
+        >;
         await localforage.clear();
         for (const [key, value] of Object.entries(json)) {
-          let dataToSave = value;
+          if (key.startsWith(BOOK_META_PREFIX)) continue;
           if (key.startsWith("book-") && value && typeof value === "object") {
-            const bookValue = value as any;
-            dataToSave = { ...bookValue, data: base64ToBuffer(bookValue.data) };
+            const bookValue = value as Omit<Book, "data"> & { data: string };
+            const restoredBook: Book = {
+              ...bookValue,
+              data: base64ToBuffer(bookValue.data),
+            };
+            await Promise.all([
+              localforage.setItem(key, restoredBook),
+              localforage.setItem(
+                getBookMetaKey(key),
+                toBookSummary(restoredBook),
+              ),
+            ]);
+          } else {
+            await localforage.setItem(key, value);
           }
-          await localforage.setItem(key, dataToSave);
         }
         window.location.reload();
       } catch {
@@ -771,4 +822,4 @@ function Navigation({
   );
 }
 
-export default Navigation;
+export default memo(Navigation);

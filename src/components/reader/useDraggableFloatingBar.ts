@@ -439,6 +439,39 @@ export function useDraggableFloatingBar({
 
     cleanupWindowListenersRef.current?.();
 
+    let pendingMoveEvent: PointerEvent | null = null;
+    let moveRafId: number | null = null;
+
+    const applyMoveEvent = (ev: PointerEvent) => {
+      const currentDrag = dragRef.current;
+      if (!currentDrag || currentDrag.pointerId !== ev.pointerId) return;
+      const currBarEl = barRef.current;
+      const currContainerEl = currBarEl?.parentElement;
+      if (!currBarEl || !currContainerEl) return;
+
+      setPosition(
+        clampBarPosition(
+          currentDrag.startBarX + (ev.clientX - currentDrag.startClientX),
+          currentDrag.startBarY + (ev.clientY - currentDrag.startClientY),
+          currBarEl,
+          currContainerEl,
+          bottomMarginRef.current,
+        ),
+      );
+    };
+
+    const flushPendingMove = () => {
+      if (moveRafId !== null) {
+        cancelAnimationFrame(moveRafId);
+        moveRafId = null;
+      }
+      const ev = pendingMoveEvent;
+      pendingMoveEvent = null;
+      if (ev) {
+        applyMoveEvent(ev);
+      }
+    };
+
     const handleWindowPointerMove = (moveEvent: PointerEvent) => {
       const drag = dragRef.current;
       if (!drag || drag.pointerId !== moveEvent.pointerId) return;
@@ -463,22 +496,20 @@ export function useDraggableFloatingBar({
         setIsDragging(true);
       }
 
-      const currBarEl = barRef.current;
-      const currContainerEl = currBarEl?.parentElement;
-      if (!currBarEl || !currContainerEl) return;
-
-      setPosition(
-        clampBarPosition(
-          drag.startBarX + dx,
-          drag.startBarY + dy,
-          currBarEl,
-          currContainerEl,
-          bottomMarginRef.current,
-        ),
-      );
+      pendingMoveEvent = moveEvent;
+      if (moveRafId !== null) return;
+      moveRafId = requestAnimationFrame(() => {
+        moveRafId = null;
+        const ev = pendingMoveEvent;
+        pendingMoveEvent = null;
+        if (ev) {
+          applyMoveEvent(ev);
+        }
+      });
     };
 
     const handleWindowPointerUp = (upEvent: PointerEvent) => {
+      flushPendingMove();
       endDrag(upEvent.pointerId, true);
     };
 
@@ -496,6 +527,11 @@ export function useDraggableFloatingBar({
     window.addEventListener("blur", handleWindowBlur);
 
     cleanupWindowListenersRef.current = () => {
+      if (moveRafId !== null) {
+        cancelAnimationFrame(moveRafId);
+        moveRafId = null;
+      }
+      pendingMoveEvent = null;
       window.removeEventListener("pointermove", handleWindowPointerMove, true);
       window.removeEventListener("pointerup", handleWindowPointerUp, true);
       window.removeEventListener(

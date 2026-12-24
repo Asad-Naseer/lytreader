@@ -1,6 +1,6 @@
 import localforage from "localforage";
 import type { Dropbox, files } from "dropbox";
-import type { Book } from "../App";
+import type { Book, BookSummary } from "../App";
 import { extractEpubDetails } from "./cover";
 import {
   getDropboxClient,
@@ -11,9 +11,20 @@ import {
 const DROPBOX_BOOKS_DIR = "/lytreader/books";
 const DROPBOX_DATA_PATH = "/lytreader/data.json";
 const SYNC_META_KEY = "lytreader-sync-meta";
+export const BOOK_META_PREFIX = "bookmeta-";
 
 const CHUNK_SIZE = 8 * 1024 * 1024; // 8 MB chunks for >140 MB EPUBs
 const SINGLE_UPLOAD_LIMIT = 140 * 1024 * 1024;
+
+export const getBookMetaKey = (bookId: string): string =>
+  `${BOOK_META_PREFIX}${bookId}`;
+
+export const toBookSummary = (book: Book): BookSummary => ({
+  id: book.id,
+  name: book.name,
+  cover: book.cover,
+  byteLength: book.data?.byteLength ?? book.byteLength ?? 0,
+});
 
 export type HighlightColor = "blue" | "yellow" | "orange" | "pink";
 
@@ -107,7 +118,7 @@ export interface SyncAppliedChanges {
 
 export interface SyncResult {
   uploadedBooksCount: number;
-  downloadedBooks: Book[];
+  downloadedBooks: BookSummary[];
   deletedFromCloudCount: number;
   deletedBookIds: string[];
   metadataChanged: boolean;
@@ -170,6 +181,60 @@ const updateSyncMeta = (updater: (meta: LocalSyncMeta) => void): Promise<void> =
   return metaWriteQueue;
 };
 
+export const getBookSummaries = async (
+  existingKeys?: string[],
+): Promise<BookSummary[]> => {
+  const keys = existingKeys ?? (await localforage.keys());
+  const keySet = new Set(keys);
+  const bookKeys = keys.filter((key) => key.startsWith("book-"));
+
+  for (const key of keys) {
+    if (key.startsWith(BOOK_META_PREFIX)) {
+      const bookId = key.slice(BOOK_META_PREFIX.length);
+      if (!keySet.has(bookId)) {
+        void localforage.removeItem(key);
+      }
+    }
+  }
+
+  const cachedIds: string[] = [];
+  const legacyIds: string[] = [];
+  for (const bookId of bookKeys) {
+    if (keySet.has(getBookMetaKey(bookId))) {
+      cachedIds.push(bookId);
+    } else {
+      legacyIds.push(bookId);
+    }
+  }
+
+  const summaries: BookSummary[] = [];
+  if (cachedIds.length > 0) {
+    const loadedMetas = await Promise.all(
+      cachedIds.map((bookId) =>
+        localforage.getItem<BookSummary>(getBookMetaKey(bookId)),
+      ),
+    );
+    loadedMetas.forEach((meta, idx) => {
+      if (meta && typeof meta.id === "string") {
+        summaries.push(meta);
+      } else {
+        legacyIds.push(cachedIds[idx]);
+      }
+    });
+  }
+
+  // Migrate legacy records sequentially so at most one EPUB ArrayBuffer sits in RAM at a time
+  for (const bookId of legacyIds) {
+    const full = await localforage.getItem<Book>(bookId);
+    if (!full) continue;
+    const summary = toBookSummary(full);
+    await localforage.setItem(getBookMetaKey(bookId), summary);
+    summaries.push(summary);
+  }
+
+  return summaries;
+};
+
 export const touchBookAddedMeta = (bookId: string): Promise<void> => {
   const now = Date.now();
   return updateSyncMeta((meta) => {
@@ -195,23 +260,18 @@ export const setBookPinnedMeta = (
   });
 };
 
-export const getPinnedBookIds = async (): Promise<Set<string>> => {
+export const getLibraryOrderMeta = async (): Promise<{
+  pinnedIds: Set<string>;
+  timestamps: Record<string, number>;
+}> => {
   await metaWriteQueue;
   const meta = await getSyncMeta();
-  const pinned = new Set<string>();
+  const pinnedIds = new Set<string>();
   for (const [bookId, state] of Object.entries(meta.pinnedBooks)) {
     if (state?.pinned) {
-      pinned.add(bookId);
+      pinnedIds.add(bookId);
     }
   }
-  return pinned;
-};
-
-export const getBookSortTimestamps = async (): Promise<
-  Record<string, number>
-> => {
-  await metaWriteQueue;
-  const meta = await getSyncMeta();
   const timestamps: Record<string, number> = {};
   const ids = new Set([
     ...Object.keys(meta.bookAddedAt),
@@ -220,14 +280,26 @@ export const getBookSortTimestamps = async (): Promise<
   for (const id of ids) {
     timestamps[id] = meta.bookLastOpenedAt[id] || meta.bookAddedAt[id] || 0;
   }
+  return { pinnedIds, timestamps };
+};
+
+export const getPinnedBookIds = async (): Promise<Set<string>> => {
+  const { pinnedIds } = await getLibraryOrderMeta();
+  return pinnedIds;
+};
+
+export const getBookSortTimestamps = async (): Promise<
+  Record<string, number>
+> => {
+  const { timestamps } = await getLibraryOrderMeta();
   return timestamps;
 };
 
-export const sortBooksList = (
-  books: Book[],
+export const sortBooksList = <T extends BookSummary>(
+  books: T[],
   timestamps: Record<string, number>,
   pinnedIds?: Set<string>,
-): Book[] => {
+): T[] => {
   return [...books].sort((a, b) => {
     const aPinned = pinnedIds?.has(a.id) ? 1 : 0;
     const bPinned = pinnedIds?.has(b.id) ? 1 : 0;
@@ -346,11 +418,11 @@ export const getBookDailyStats = async (
   return [...saved].sort((a, b) => b.date.localeCompare(a.date));
 };
 
-export const getAllBookDailyStats = async (): Promise<
-  Record<string, BookDailyStat[]>
-> => {
+export const getAllBookDailyStats = async (
+  existingKeys?: string[],
+): Promise<Record<string, BookDailyStat[]>> => {
   await statsWriteQueue;
-  const keys = await localforage.keys();
+  const keys = existingKeys ?? (await localforage.keys());
   const statKeys = keys.filter((k) => k.startsWith("stats-"));
   const result: Record<string, BookDailyStat[]> = {};
 
@@ -371,6 +443,7 @@ export const deleteBookLocally = async (bookId: string): Promise<void> => {
   await statsWriteQueue;
   await Promise.all([
     localforage.removeItem(bookId),
+    localforage.removeItem(getBookMetaKey(bookId)),
     localforage.removeItem(`progress-${bookId}`),
     localforage.removeItem(`highlights-${bookId}`),
     localforage.removeItem(`locations-${bookId}`),
@@ -534,7 +607,7 @@ const normalizeStoredHighlights = (
 
 const buildLocalCloudData = async (): Promise<{
   localData: CloudData;
-  localBooks: Record<string, Book>;
+  localBookSummaries: Record<string, BookSummary>;
   localProgress: Record<string, string>;
   localHighlights: Record<string, StoredHighlightItem[]>;
   localStats: Record<string, BookDailyStat[]>;
@@ -546,39 +619,43 @@ const buildLocalCloudData = async (): Promise<{
   const meta = await getSyncMeta();
   const keys = await localforage.keys();
 
-  const localBooks: Record<string, Book> = {};
+  const localBookSummaries: Record<string, BookSummary> = {};
   const localProgress: Record<string, string> = {};
   const localHighlights: Record<string, StoredHighlightItem[]> = {};
   const localStats: Record<string, BookDailyStat[]> = {};
   let localTheme: "dark" | "light" | null = null;
 
-  await Promise.all(
-    keys.map(async (key) => {
-      if (key.startsWith("book-")) {
-        const book = await localforage.getItem<Book>(key);
-        if (book) localBooks[key] = book;
-      } else if (key.startsWith("progress-")) {
-        const cfi = await localforage.getItem<string>(key);
-        if (cfi) localProgress[key.slice("progress-".length)] = cfi;
-      } else if (key.startsWith("highlights-")) {
-        const list = await localforage.getItem<StoredHighlightItem[]>(key);
-        if (Array.isArray(list)) {
-          localHighlights[key.slice("highlights-".length)] = list;
+  const [summaries] = await Promise.all([
+    getBookSummaries(keys),
+    Promise.all(
+      keys.map(async (key) => {
+        if (key.startsWith("progress-")) {
+          const cfi = await localforage.getItem<string>(key);
+          if (cfi) localProgress[key.slice("progress-".length)] = cfi;
+        } else if (key.startsWith("highlights-")) {
+          const list = await localforage.getItem<StoredHighlightItem[]>(key);
+          if (Array.isArray(list)) {
+            localHighlights[key.slice("highlights-".length)] = list;
+          }
+        } else if (key.startsWith("stats-")) {
+          const stats = await localforage.getItem<BookDailyStat[]>(key);
+          if (Array.isArray(stats)) {
+            localStats[key.slice("stats-".length)] = normalizeStatsList(stats);
+          }
+        } else if (key === "reader-theme") {
+          const th = await localforage.getItem<"dark" | "light">(key);
+          if (th === "dark" || th === "light") localTheme = th;
         }
-      } else if (key.startsWith("stats-")) {
-        const stats = await localforage.getItem<BookDailyStat[]>(key);
-        if (Array.isArray(stats)) {
-          localStats[key.slice("stats-".length)] = normalizeStatsList(stats);
-        }
-      } else if (key === "reader-theme") {
-        const th = await localforage.getItem<"dark" | "light">(key);
-        if (th === "dark" || th === "light") localTheme = th;
-      }
-    }),
-  );
+      }),
+    ),
+  ]);
+
+  for (const summary of summaries) {
+    localBookSummaries[summary.id] = summary;
+  }
 
   const bookIds = new Set<string>([
-    ...Object.keys(localBooks),
+    ...Object.keys(localBookSummaries),
     ...Object.keys(localProgress),
     ...Object.keys(localHighlights),
     ...Object.keys(localStats),
@@ -595,7 +672,10 @@ const buildLocalCloudData = async (): Promise<{
     const lastOpenedAt = meta.bookLastOpenedAt[id] ?? 0;
     const deletedAt = meta.deletedBooks[id];
 
-    if (deletedAt !== undefined && (!localBooks[id] || deletedAt >= addedAt)) {
+    if (
+      deletedAt !== undefined &&
+      (!localBookSummaries[id] || deletedAt >= addedAt)
+    ) {
       deletedBooks[id] = deletedAt;
       continue;
     }
@@ -647,7 +727,7 @@ const buildLocalCloudData = async (): Promise<{
     const dailyStats = localStats[id] ?? [];
     const pinMeta = meta.pinnedBooks[id];
     const progressCfi = localProgress[id];
-    const bookName = localBooks[id]?.name;
+    const bookName = localBookSummaries[id]?.name;
 
     books[id] = {
       ...(bookName ? { name: bookName } : {}),
@@ -689,7 +769,7 @@ const buildLocalCloudData = async (): Promise<{
       books,
       ...(Object.keys(deletedBooks).length > 0 ? { deletedBooks } : {}),
     },
-    localBooks,
+    localBookSummaries,
     localProgress,
     localHighlights,
     localStats,
@@ -982,10 +1062,12 @@ const applyMergedStateLocally = (
   appliedChanges: SyncAppliedChanges;
 }> =>
   runSerializedForSyncApply(async () => {
-    const freshMeta = await getSyncMeta();
-    const freshTheme = await localforage.getItem<"dark" | "light">(
-      "reader-theme",
-    );
+    const [freshMeta, freshTheme, existingKeysList] = await Promise.all([
+      getSyncMeta(),
+      localforage.getItem<"dark" | "light">("reader-theme"),
+      localforage.keys(),
+    ]);
+    const existingKeys = new Set(existingKeysList);
 
     const newMeta: LocalSyncMeta = {
       bookAddedAt: {},
@@ -1025,17 +1107,20 @@ const applyMergedStateLocally = (
       }
 
       newMeta.deletedBooks[bookId] = deletedAt;
-      const [freshBook, freshProg, freshHl, freshSt] = await Promise.all([
-        localforage.getItem<Book>(bookId),
-        localforage.getItem<string>(`progress-${bookId}`),
-        localforage.getItem<StoredHighlightItem[]>(`highlights-${bookId}`),
-        localforage.getItem<BookDailyStat[]>(`stats-${bookId}`),
-      ]);
-      const hadBook = Boolean(freshBook);
+      const metaKey = getBookMetaKey(bookId);
+      const hadBook = existingKeys.has(bookId);
+      const hasAnyData =
+        hadBook ||
+        existingKeys.has(metaKey) ||
+        existingKeys.has(`progress-${bookId}`) ||
+        existingKeys.has(`highlights-${bookId}`) ||
+        existingKeys.has(`locations-${bookId}`) ||
+        existingKeys.has(`stats-${bookId}`);
 
-      if (freshBook || freshProg || freshHl || freshSt) {
+      if (hasAnyData) {
         await Promise.all([
           localforage.removeItem(bookId),
+          localforage.removeItem(metaKey),
           localforage.removeItem(`progress-${bookId}`),
           localforage.removeItem(`highlights-${bookId}`),
           localforage.removeItem(`locations-${bookId}`),
@@ -1315,7 +1400,7 @@ const mergeAppliedChanges = (
 
 const syncMetadataFile = async (dbx: Dropbox): Promise<{
   mergedData: CloudData;
-  localBooks: Record<string, Book>;
+  localBookSummaries: Record<string, BookSummary>;
   deletedBookIds: string[];
   metadataChanged: boolean;
   appliedChanges: SyncAppliedChanges;
@@ -1349,7 +1434,7 @@ const syncMetadataFile = async (dbx: Dropbox): Promise<{
     if (!cloudNeedsUpdate) {
       return {
         mergedData,
-        localBooks: localState.localBooks,
+        localBookSummaries: localState.localBookSummaries,
         deletedBookIds: Array.from(combinedDeletedBookIds),
         metadataChanged:
           hasAppliedLocalChanges ||
@@ -1373,7 +1458,7 @@ const syncMetadataFile = async (dbx: Dropbox): Promise<{
 
       return {
         mergedData,
-        localBooks: localState.localBooks,
+        localBookSummaries: localState.localBookSummaries,
         deletedBookIds: Array.from(combinedDeletedBookIds),
         metadataChanged: true,
         appliedChanges: combinedAppliedChanges,
@@ -1499,7 +1584,7 @@ export const syncWithDropbox = async (): Promise<SyncResult> => {
   // 1. Merge tiny data.json first (highlights, reading positions, order, pins, stats, settings, deletions)
   const {
     mergedData,
-    localBooks,
+    localBookSummaries,
     deletedBookIds,
     metadataChanged,
     appliedChanges,
@@ -1528,25 +1613,27 @@ export const syncWithDropbox = async (): Promise<SyncResult> => {
     }
   }
 
-  // 2b. Upload any local books missing from Dropbox (skipping deleted ones)
+  // 2b. Upload any local books missing from Dropbox (loading one ArrayBuffer at a time)
   let uploadedBooksCount = 0;
-  for (const [bookId, book] of Object.entries(localBooks)) {
+  for (const bookId of Object.keys(localBookSummaries)) {
     if (mergedData.deletedBooks?.[bookId]) continue;
     if (!remoteByBookId.has(bookId)) {
+      const fullBook = await localforage.getItem<Book>(bookId);
+      if (!fullBook?.data) continue;
       await uploadBookBinary(
         dbx,
         `${DROPBOX_BOOKS_DIR}/${bookId}.epub`,
-        book.data,
+        fullBook.data,
       );
       uploadedBooksCount++;
     }
   }
 
   // 2c. Download any Dropbox books missing locally
-  const downloadedBooks: Book[] = [];
+  const downloadedBooks: BookSummary[] = [];
   for (const [bookId, entry] of remoteByBookId.entries()) {
     if (mergedData.deletedBooks?.[bookId]) continue;
-    if (!localBooks[bookId]) {
+    if (!localBookSummaries[bookId]) {
       try {
         const res = await dbx.filesDownload({
           path: entry.path_lower || `${DROPBOX_BOOKS_DIR}/${entry.name}`,
@@ -1562,9 +1649,13 @@ export const syncWithDropbox = async (): Promise<SyncResult> => {
           cover,
           data: arrayBuffer,
         };
+        const summary = toBookSummary(newBookObj);
 
-        await localforage.setItem(bookId, newBookObj);
-        downloadedBooks.push(newBookObj);
+        await Promise.all([
+          localforage.setItem(bookId, newBookObj),
+          localforage.setItem(getBookMetaKey(bookId), summary),
+        ]);
+        downloadedBooks.push(summary);
       } catch (err) {
         handleAuthFailureIfAny(err);
       }

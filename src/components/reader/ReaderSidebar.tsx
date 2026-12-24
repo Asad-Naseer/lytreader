@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   HIGHLIGHT_COLOR_CONFIG,
   normalizeHighlightColor,
@@ -22,6 +22,8 @@ interface ReaderSidebarProps {
   onOpenPhoto: (url: string) => void;
   onClose: () => void;
 }
+
+const PHOTO_BATCH_SIZE = 6;
 
 export default function ReaderSidebar({
   book,
@@ -66,6 +68,7 @@ export default function ReaderSidebar({
     const loadPhotos = async () => {
       try {
         await book.ready;
+        if (cancelled) return;
         const manifest = book.packaging.manifest;
 
         const imageItems = (Object.values(manifest) as any[])
@@ -80,13 +83,7 @@ export default function ReaderSidebar({
             }),
           );
 
-        console.log(`[Photos] ${imageItems.length} images sorted by href`);
-
-        const urls: string[] = [];
-
-        for (const item of imageItems as any[]) {
-          if (cancelled) break;
-
+        const loadSinglePhoto = async (item: any): Promise<string | null> => {
           let url: string | null = null;
 
           try {
@@ -105,6 +102,10 @@ export default function ReaderSidebar({
               const blob = await book.load(item.href);
               if (blob instanceof Blob) {
                 url = URL.createObjectURL(blob);
+                if (cancelled) {
+                  URL.revokeObjectURL(url);
+                  return null;
+                }
                 photoBlobUrlsRef.current.push(url);
               }
             } catch (e) {
@@ -112,11 +113,25 @@ export default function ReaderSidebar({
             }
           }
 
-          if (url) urls.push(url);
-        }
+          return url;
+        };
 
-        if (!cancelled) {
-          setPhotosList(urls);
+        let hasShownAny = false;
+        for (let i = 0; i < imageItems.length; i += PHOTO_BATCH_SIZE) {
+          if (cancelled) break;
+          const batch = imageItems.slice(i, i + PHOTO_BATCH_SIZE);
+          const batchUrls = (
+            await Promise.all(batch.map(loadSinglePhoto))
+          ).filter((u): u is string => Boolean(u));
+          if (cancelled) break;
+
+          if (batchUrls.length > 0) {
+            setPhotosList((prev) => [...prev, ...batchUrls]);
+            if (!hasShownAny) {
+              hasShownAny = true;
+              setPhotosLoading(false);
+            }
+          }
         }
       } catch (err) {
         if (!cancelled) {
@@ -140,14 +155,15 @@ export default function ReaderSidebar({
   }, [sidebarTab, book]);
 
   const normalizedHighlightsSearch = highlightsSearch.trim().toLowerCase();
-  const filteredHighlights = normalizedHighlightsSearch
-    ? highlightsList.filter((hl) => {
-        return (
-          hl.text.toLowerCase().includes(normalizedHighlightsSearch) ||
-          (hl.note ?? "").toLowerCase().includes(normalizedHighlightsSearch)
-        );
-      })
-    : highlightsList;
+  const filteredHighlights = useMemo(() => {
+    if (!normalizedHighlightsSearch) return highlightsList;
+    return highlightsList.filter((hl) => {
+      return (
+        hl.text.toLowerCase().includes(normalizedHighlightsSearch) ||
+        (hl.note ?? "").toLowerCase().includes(normalizedHighlightsSearch)
+      );
+    });
+  }, [highlightsList, normalizedHighlightsSearch]);
 
   const renderHighlights = () => {
     if (filteredHighlights.length === 0) {
@@ -363,6 +379,8 @@ export default function ReaderSidebar({
                         <img
                           src={url}
                           alt={`Book image ${index + 1}`}
+                          loading="lazy"
+                          decoding="async"
                           className="w-full h-full object-cover"
                           onError={(e) => {
                             const btn = (e.target as HTMLImageElement).closest(

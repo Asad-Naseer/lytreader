@@ -2,6 +2,7 @@ import { EpubCFI } from "epubjs";
 import { applyMediaFixToDocument } from "./readerDocLayout";
 import {
   getActiveViewerIframe,
+  getEpubContainer,
   isEpubContainerVerticallyScrollable,
   isIframeDocVerticallyScrollable,
 } from "./readerDomUtils";
@@ -62,7 +63,7 @@ const getTokenStartOffsets = (text: string): number[] => {
 };
 
 const getCharRectAtOffset = (
-  doc: Document,
+  charRange: Range,
   node: Text,
   offset: number,
 ): DOMRect | null => {
@@ -70,16 +71,15 @@ const getCharRectAtOffset = (
   if (len === 0) return null;
   const start = Math.max(0, Math.min(offset, len - 1));
   const end = Math.min(len, start + 1);
-  const range = doc.createRange();
-  range.setStart(node, start);
-  range.setEnd(node, end);
+  charRange.setStart(node, start);
+  charRange.setEnd(node, end);
 
-  const rects = range.getClientRects();
+  const rects = charRange.getClientRects();
   for (let i = 0; i < rects.length; i++) {
     const r = rects[i];
     if (r.width > 0 || r.height > 0) return r;
   }
-  const br = range.getBoundingClientRect();
+  const br = charRange.getBoundingClientRect();
   return br.width > 0 || br.height > 0 ? br : null;
 };
 
@@ -144,19 +144,34 @@ const buildCollapsedCfiFromOffset = (
   }
 };
 
-const isElementHidden = (el: Element | null, win: Window): boolean => {
-  let curr: Element | null = el;
-  while (curr && curr !== curr.ownerDocument?.body) {
-    const tag = curr.tagName.toUpperCase();
-    if (SKIP_ANCHOR_TAGS.has(tag)) return true;
-    if (curr.getAttribute("aria-hidden") === "true") return true;
-    const style = win.getComputedStyle(curr);
-    if (style.display === "none" || style.visibility === "hidden") {
-      return true;
+const isElementHidden = (
+  el: Element | null,
+  win: Window,
+  cache?: Map<Element, boolean>,
+): boolean => {
+  const check = (node: Element | null): boolean => {
+    if (!node || node === node.ownerDocument?.body) return false;
+    const cached = cache?.get(node);
+    if (cached !== undefined) return cached;
+    let result = false;
+    const tag = node.tagName.toUpperCase();
+    if (
+      SKIP_ANCHOR_TAGS.has(tag) ||
+      node.getAttribute("aria-hidden") === "true"
+    ) {
+      result = true;
+    } else {
+      const style = win.getComputedStyle(node);
+      if (style.display === "none" || style.visibility === "hidden") {
+        result = true;
+      } else {
+        result = check(node.parentElement);
+      }
     }
-    curr = curr.parentElement;
-  }
-  return false;
+    cache?.set(node, result);
+    return result;
+  };
+  return check(el);
 };
 
 export const captureReadingAnchor = (
@@ -170,9 +185,7 @@ export const captureReadingAnchor = (
 
   const { contents, iframe, doc } = resolved;
   const win = doc.defaultView!;
-  const epubContainer = viewerEl.querySelector(
-    ".epub-container",
-  ) as HTMLElement | null;
+  const epubContainer = getEpubContainer(viewerEl);
   const viewportEl = epubContainer || viewerEl;
   const viewportRect = viewportEl.getBoundingClientRect();
   const iframeRect = iframe.getBoundingClientRect();
@@ -214,6 +227,8 @@ export const captureReadingAnchor = (
 
   const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
   const probeRange = doc.createRange();
+  const charRange = doc.createRange();
+  const hiddenCache = new Map<Element, boolean>();
   let current = walker.nextNode();
 
   while (current) {
@@ -222,8 +237,8 @@ export const captureReadingAnchor = (
 
     const value = textNode.nodeValue;
     if (!value || !/\S/.test(value)) continue;
-    if (isElementHidden(textNode.parentElement, win)) continue;
 
+    // Bounding-box check first so off-screen / display:none nodes skip getComputedStyle
     probeRange.selectNodeContents(textNode);
     const nodeRect = probeRange.getBoundingClientRect();
     if (nodeRect.width <= 0 && nodeRect.height <= 0) continue;
@@ -247,17 +262,26 @@ export const captureReadingAnchor = (
         continue;
       }
 
+      if (
+        bestFirstColCandidate &&
+        nodeTop - paginatedTargetY >= bestFirstColCandidate.distY
+      ) {
+        continue;
+      }
+
+      if (isElementHidden(textNode.parentElement, win, hiddenCache)) continue;
+
       const tokens = getTokenStartOffsets(value);
       if (tokens.length === 0) continue;
 
       let startSearchIdx = 0;
-      if (nodeLeft < 4 && tokens.length > 16) {
+      if (nodeLeft < 4 && tokens.length > 8) {
         let lo = 0;
         let hi = tokens.length - 1;
         let found = 0;
         while (lo <= hi) {
           const mid = (lo + hi) >> 1;
-          const tr = getCharRectAtOffset(doc, textNode, tokens[mid]);
+          const tr = getCharRectAtOffset(charRange, textNode, tokens[mid]);
           if (!tr) {
             lo = mid + 1;
             continue;
@@ -275,7 +299,7 @@ export const captureReadingAnchor = (
 
       for (let i = startSearchIdx; i < tokens.length; i++) {
         const off = tokens[i];
-        const tr = getCharRectAtOffset(doc, textNode, off);
+        const tr = getCharRectAtOffset(charRange, textNode, off);
         if (!tr) continue;
 
         const rLeft = offsetLeft + tr.left;
@@ -302,6 +326,8 @@ export const captureReadingAnchor = (
                 distY,
                 topInView: rTop,
               };
+            } else if (rTop - paginatedTargetY >= bestFirstColCandidate.distY) {
+              break;
             }
           } else if (bestFirstColCandidate) {
             break;
@@ -328,17 +354,19 @@ export const captureReadingAnchor = (
       continue;
     }
 
+    if (isElementHidden(textNode.parentElement, win, hiddenCache)) continue;
+
     const tokens = getTokenStartOffsets(value);
     if (tokens.length === 0) continue;
 
     let searchStart = 0;
-    if (nodeTop < 6 && tokens.length > 16) {
+    if (nodeTop < 6 && tokens.length > 8) {
       let lo = 0;
       let hi = tokens.length - 1;
       let found = 0;
       while (lo <= hi) {
         const mid = (lo + hi) >> 1;
-        const tr = getCharRectAtOffset(doc, textNode, tokens[mid]);
+        const tr = getCharRectAtOffset(charRange, textNode, tokens[mid]);
         if (!tr) {
           lo = mid + 1;
           continue;
@@ -356,7 +384,7 @@ export const captureReadingAnchor = (
 
     for (let i = searchStart; i < tokens.length; i++) {
       const off = tokens[i];
-      const tr = getCharRectAtOffset(doc, textNode, off);
+      const tr = getCharRectAtOffset(charRange, textNode, off);
       if (!tr) continue;
 
       const rTop = offsetTop + tr.top;
@@ -527,9 +555,7 @@ export const settleReaderLayout = async (
   if (isCancelled?.()) return;
 
   if (readingMode === "paginated") {
-    const epubContainer = viewerEl?.querySelector(
-      ".epub-container",
-    ) as HTMLElement | null;
+    const epubContainer = getEpubContainer(viewerEl);
     if (epubContainer && rendition?.manager?.layout?.delta) {
       await nextAnimationFrame();
     }
@@ -581,9 +607,7 @@ export const restoreReadingAnchor = async (
   const { contents, iframe, doc } = resolved;
   const docWin = doc.defaultView!;
   const docEl = doc.documentElement;
-  const epubContainer = viewerEl.querySelector(
-    ".epub-container",
-  ) as HTMLElement | null;
+  const epubContainer = getEpubContainer(viewerEl);
 
   let range: Range | null = null;
   try {

@@ -1,5 +1,5 @@
 import type { Book, ReaderSyncUpdate } from "../App";
-import { useRef, useState, useEffect } from "react";
+import { useRef, useState, useEffect, useCallback } from "react";
 import ePub from "epubjs";
 import localforage from "localforage";
 import { touchProgressMeta, touchSettingsMeta } from "../utils/sync";
@@ -16,6 +16,7 @@ import {
   createInitialImageJsScrollState,
   createInitialViewerGestureState,
   dataUrlToBlobUrl,
+  getEpubContainer,
   getPercentageForCfi,
   isImageOnlyInternalLink,
   getScrollOffsets,
@@ -76,6 +77,27 @@ const PAGINATED_BASE_MAX_WIDTH = 1440;
 const PAGINATED_LARGE_MAX_WIDTH = 1760;
 const PAGINATED_MIN_SIDE_MARGIN = 48;
 
+const buildTocLookup = (items: TocItem[]): Map<string, TocItem> => {
+  const map = new Map<string, TocItem>();
+  const walk = (list: TocItem[]) => {
+    for (const item of list) {
+      const href = item.href || "";
+      if (href && !map.has(href)) {
+        map.set(href, item);
+      }
+      const root = href.split("#")[0];
+      if (root && !map.has(root)) {
+        map.set(root, item);
+      }
+      if (item.subitems && item.subitems.length > 0) {
+        walk(item.subitems);
+      }
+    }
+  };
+  walk(items);
+  return map;
+};
+
 export default function Reader({
   bookData,
   onClose,
@@ -108,6 +130,10 @@ export default function Reader({
   const readerContainerRef = useRef<HTMLDivElement>(null);
   const readerViewportRef = useRef<HTMLDivElement>(null);
   const locationsPromiseRef = useRef<Promise<any> | null>(null);
+  const locationsReadyRef = useRef<boolean>(false);
+  const tocLookupRef = useRef<Map<string, TocItem>>(new Map());
+  const tocLookupBuiltRef = useRef<boolean>(false);
+  const lastWrittenProgressCfiRef = useRef<string | null>(null);
   const activeContentsRef = useRef<any>(null);
   const pendingBarToggleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
@@ -240,9 +266,7 @@ export default function Reader({
     null;
 
   const getEpubContainerScrollLeft = (): number | null => {
-    const epubContainer = viewerRef.current?.querySelector(
-      ".epub-container",
-    ) as HTMLElement | null;
+    const epubContainer = getEpubContainer(viewerRef.current);
     return epubContainer ? epubContainer.scrollLeft : null;
   };
 
@@ -295,7 +319,7 @@ export default function Reader({
 
     if (relocatedCountRef.current > startRelocatedCount) {
       awaitingPostNavRelocateRef.current = false;
-      scheduleLiveAnchorCapture(80);
+      scheduleLiveAnchorCapture(200);
       return;
     }
 
@@ -304,7 +328,7 @@ export default function Reader({
       postNavRelocateFallbackTimerRef.current = null;
       if (explicitNavigationDepthRef.current === 0) {
         awaitingPostNavRelocateRef.current = false;
-        scheduleLiveAnchorCapture(80);
+        scheduleLiveAnchorCapture(200);
       }
     }, 500);
   };
@@ -321,12 +345,12 @@ export default function Reader({
       postNavRelocateFallbackTimerRef.current = null;
       if (explicitNavigationDepthRef.current === 0) {
         awaitingPostNavRelocateRef.current = false;
-        scheduleLiveAnchorCapture(80);
+        scheduleLiveAnchorCapture(200);
       }
     }, 500);
   };
 
-  const scheduleLiveAnchorCapture = (delayMs = 120) => {
+  const scheduleLiveAnchorCapture = (delayMs = 240) => {
     if (
       isClosingRef.current ||
       !hasCompletedInitialDisplayRef.current ||
@@ -515,9 +539,7 @@ export default function Reader({
           currentScrollLeft !== null &&
           Math.abs(currentScrollLeft - savedScrollLeft) > 2
         ) {
-          const epubContainer = viewerRef.current?.querySelector(
-            ".epub-container",
-          ) as HTMLElement | null;
+          const epubContainer = getEpubContainer(viewerRef.current);
           if (epubContainer) {
             if (typeof rendition.manager?.scrollTo === "function") {
               rendition.manager.scrollTo(
@@ -630,6 +652,12 @@ export default function Reader({
       setTtsBarRect(null);
     }
   }, [ttsBarOpen, showSidebar, showSearch, noteModal]);
+
+  const handleOpenNoteModalRef = useRef(handleOpenNoteModal);
+  handleOpenNoteModalRef.current = handleOpenNoteModal;
+  const openHighlightNoteModal = useCallback((cfi: string) => {
+    void handleOpenNoteModalRef.current(cfi);
+  }, []);
 
   const handlePickExtendPointRef = useRef(handlePickExtendPoint);
   handlePickExtendPointRef.current = handlePickExtendPoint;
@@ -804,7 +832,6 @@ export default function Reader({
       if (!cancelled && savedFontSize) {
         fontSizeRef.current = savedFontSize;
         setFontSize(savedFontSize);
-        console.log("saved font size applied", savedFontSize);
       }
       if (
         !cancelled &&
@@ -1146,6 +1173,10 @@ export default function Reader({
     resetSyncForNewBook();
     resetHighlightsForNewBook(() => isDestroyed);
     resetReadingAnchors();
+    tocLookupRef.current = new Map();
+    tocLookupBuiltRef.current = false;
+    locationsReadyRef.current = false;
+    lastWrittenProgressCfiRef.current = null;
     explicitNavigationDepthRef.current = 0;
     awaitingPostNavRelocateRef.current = false;
     relocatedCountRef.current = 0;
@@ -1272,7 +1303,7 @@ export default function Reader({
         return;
       }
       sessionAnchorRef.current = null;
-      scheduleLiveAnchorCapture(120);
+      scheduleLiveAnchorCapture(240);
     };
 
     const bindDocWindowScroll = (doc: Document | null | undefined) => {
@@ -1550,11 +1581,17 @@ export default function Reader({
       }
     };
 
+    let resizeObserverRafId: number | null = null;
     let viewerResizeObserver: ResizeObserver | null = null;
     if (typeof ResizeObserver !== "undefined") {
       viewerResizeObserver = new ResizeObserver(() => {
-        syncMediaLayoutAcrossViews();
-        handleViewportOrZoomChange();
+        if (resizeObserverRafId !== null) return;
+        resizeObserverRafId = requestAnimationFrame(() => {
+          resizeObserverRafId = null;
+          if (isDestroyed) return;
+          syncMediaLayoutAcrossViews();
+          handleViewportOrZoomChange();
+        });
       });
       viewerResizeObserver.observe(viewerEl);
     }
@@ -1626,7 +1663,12 @@ export default function Reader({
     appliedRenditionFontSizeRef.current = fontSizeRef.current;
 
     newBook.loaded.navigation.then((nav: any) => {
-      if (!isDestroyed) setToc(nav.toc);
+      if (!isDestroyed) {
+        const tocItems: TocItem[] = Array.isArray(nav.toc) ? nav.toc : [];
+        tocLookupRef.current = buildTocLookup(tocItems);
+        tocLookupBuiltRef.current = true;
+        setToc(tocItems);
+      }
     });
 
     const loadSavedPositions = async () => {
@@ -1691,7 +1733,6 @@ export default function Reader({
         if (!isDestroyed) {
           await newRendition.display(initialCfi);
         }
-        console.log("Saved cfi displayed,", initialCfi);
       } else {
         await newRendition.display();
       }
@@ -1741,7 +1782,8 @@ export default function Reader({
 
     void loadSavedPositions();
 
-    locationsPromiseRef.current = newBook.ready
+    let trackedLocations: Promise<any>;
+    trackedLocations = newBook.ready
       .then(async () => {
         if (isDestroyed) return null;
         const savedLocations =
@@ -1749,19 +1791,14 @@ export default function Reader({
         if (isDestroyed) return null;
 
         if (savedLocations) {
-          console.log("Found cached locations, loading instantly...");
           newBook.locations.load(savedLocations);
         } else {
-          console.log(
-            "No cached locations found. Generating (this might take a while)...",
-          );
           await newBook.locations.generate(100);
           if (!isDestroyed) {
             await localforage.setItem(
               bookLocationsKey,
               newBook.locations.save(),
             );
-            console.log("Locations generated and cached.");
           }
         }
 
@@ -1781,7 +1818,13 @@ export default function Reader({
           console.error("Error preparing book locations:", err);
         }
         return null;
+      })
+      .finally(() => {
+        if (locationsPromiseRef.current === trackedLocations) {
+          locationsReadyRef.current = true;
+        }
       });
+    locationsPromiseRef.current = trackedLocations;
 
     newRendition.on("relocated", async (location: any) => {
       if (isDestroyed) return;
@@ -1805,19 +1848,23 @@ export default function Reader({
         hasUserInputRef.current;
 
       if (canTrackUserMove) {
-        void localforage.setItem(`progress-${bookData.id}`, newCfi);
-        console.log("cfi saved", newCfi);
-        if (newCfi !== lastKnownCfiRef.current) {
+        const cfiChanged = newCfi !== lastKnownCfiRef.current;
+        if (newCfi !== lastWrittenProgressCfiRef.current) {
+          lastWrittenProgressCfiRef.current = newCfi;
+          void localforage.setItem(`progress-${bookData.id}`, newCfi);
+        }
+        if (cfiChanged) {
           lastKnownCfiRef.current = newCfi;
           void touchProgressMeta(bookData.id);
         }
       } else if (!captured.isCompletedInitial) {
         if (
           !hasInitialSavedProgressRef.current &&
-          !pendingSyncUpdateRef.current?.progressCfi
+          !pendingSyncUpdateRef.current?.progressCfi &&
+          newCfi !== lastWrittenProgressCfiRef.current
         ) {
+          lastWrittenProgressCfiRef.current = newCfi;
           void localforage.setItem(`progress-${bookData.id}`, newCfi);
-          console.log("cfi saved", newCfi);
         }
         if (!lastKnownCfiRef.current) {
           lastKnownCfiRef.current = newCfi;
@@ -1841,7 +1888,7 @@ export default function Reader({
         Date.now() >= suppressAnchorCaptureUntilRef.current
       ) {
         sessionAnchorRef.current = null;
-        scheduleLiveAnchorCapture(80);
+        scheduleLiveAnchorCapture(200);
       }
 
       const formatted = formatPageInfo(location, readingMode);
@@ -1855,26 +1902,16 @@ export default function Reader({
       try {
         const spineItem = newBook.spine.get(newCfi);
         if (spineItem) {
-          const nav = await newBook.loaded.navigation;
-          if (isDestroyed) return;
-          const bookToc = nav.toc;
-
-          const searchToc = (
-            items: TocItem[],
-            href: string,
-          ): TocItem | null => {
-            for (const item of items) {
-              if (item.href === href || item.href.split("#")[0] === href)
-                return item;
-              if (item.subitems && item.subitems.length > 0) {
-                const found = searchToc(item.subitems, href);
-                if (found) return found;
-              }
-            }
-            return null;
-          };
-
-          const foundItem = searchToc(bookToc, spineItem.href);
+          let foundItem = tocLookupRef.current.get(spineItem.href) ?? null;
+          if (!foundItem && !tocLookupBuiltRef.current) {
+            const nav = await newBook.loaded.navigation;
+            if (isDestroyed) return;
+            tocLookupRef.current = buildTocLookup(
+              Array.isArray(nav.toc) ? nav.toc : [],
+            );
+            tocLookupBuiltRef.current = true;
+            foundItem = tocLookupRef.current.get(spineItem.href) ?? null;
+          }
           if (foundItem) {
             chapter = foundItem.label.trim();
             activeHref = foundItem.href;
@@ -1891,7 +1928,7 @@ export default function Reader({
       let percent = 0;
       let validPercent: number | null = null;
       try {
-        if (locationsPromiseRef.current) {
+        if (locationsPromiseRef.current && !locationsReadyRef.current) {
           await locationsPromiseRef.current;
         }
         if (!isDestroyed) {
@@ -1929,6 +1966,10 @@ export default function Reader({
       if (pendingResizeRenderFallbackTimer) {
         clearTimeout(pendingResizeRenderFallbackTimer);
         pendingResizeRenderFallbackTimer = null;
+      }
+      if (resizeObserverRafId !== null) {
+        cancelAnimationFrame(resizeObserverRafId);
+        resizeObserverRafId = null;
       }
       window.removeEventListener("resize", handleViewportOrZoomChange);
       window.visualViewport?.removeEventListener(
@@ -2005,7 +2046,6 @@ export default function Reader({
     }
 
     rendition.themes.fontSize(`${fontSize}%`);
-    console.log("Font size applied", fontSize);
 
     const anchorToRestore = pendingRestoreAnchorRef.current;
     if (!hasCompletedInitialDisplayRef.current || !anchorToRestore) {
@@ -2137,9 +2177,7 @@ export default function Reader({
           readingModeRef.current === "paginated" &&
           savedScrollLeft !== null
         ) {
-          const epubContainer = viewerRef.current?.querySelector(
-            ".epub-container",
-          ) as HTMLElement | null;
+          const epubContainer = getEpubContainer(viewerRef.current);
           if (
             epubContainer &&
             Math.abs(epubContainer.scrollLeft - savedScrollLeft) > 2
@@ -2571,7 +2609,7 @@ export default function Reader({
             contextCardAnchor && (selectionText || deleteMenu),
           )}
           suppressDismissClickRef={suppressNoteDismissClickRef}
-          onOpenNoteModal={(cfi) => void handleOpenNoteModal(cfi)}
+          onOpenNoteModal={openHighlightNoteModal}
         />
 
         {/* CHAPTER BOUNDARY COMPLETING LINE-CIRCLE INDICATOR */}
@@ -2608,7 +2646,7 @@ export default function Reader({
               deleteMenu={deleteMenu}
               isLight={isLight}
               isExtendingExisting={isExtendingExisting}
-              onOpenNote={(cfi) => void handleOpenNoteModal(cfi)}
+              onOpenNote={openHighlightNoteModal}
               onToggleColors={() =>
                 setDeleteMenu((prev) =>
                   prev ? { ...prev, showColors: !prev.showColors } : prev,

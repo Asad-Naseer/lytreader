@@ -6,13 +6,20 @@ const PATCHED_VIEW_FLAG = "__lytViewLocationPatched";
 const PATCHED_MANAGER_MOVETO_FLAG = "__lytManagerMoveToPatched";
 
 const getFirstNonEmptyClientRect = (range: Range): DOMRect | null => {
-  const rects = Array.from(range.getClientRects?.() ?? []).filter(
-    (r) => r.width > 0 || r.height > 0,
-  );
-  if (rects.length > 0) {
-    const sized = rects.filter((r) => r.width > 0 && r.height > 0);
-    return sized[0] ?? rects[0];
+  const rects = range.getClientRects?.();
+  let firstNonEmpty: DOMRect | null = null;
+  if (rects) {
+    for (let i = 0; i < rects.length; i++) {
+      const rect = rects[i];
+      if (rect.width > 0 && rect.height > 0) {
+        return rect;
+      }
+      if (!firstNonEmpty && (rect.width > 0 || rect.height > 0)) {
+        firstNonEmpty = rect;
+      }
+    }
   }
+  if (firstNonEmpty) return firstNonEmpty;
   const br = range.getBoundingClientRect?.();
   if (br && (br.width > 0 || br.height > 0)) {
     return br;
@@ -43,9 +50,14 @@ const findBoundaryCrossingCharRange = (
   end: number,
 ): Range | null => {
   if (range.startContainer.nodeType !== Node.TEXT_NODE) return null;
-  const rects = Array.from(range.getClientRects?.() ?? []).filter(
-    (r) => r.width > 0 && r.height > 0,
-  );
+  const rawRects = range.getClientRects?.();
+  const rects: DOMRect[] = [];
+  if (rawRects) {
+    for (let i = 0; i < rawRects.length; i++) {
+      const rect = rawRects[i];
+      if (rect.width > 0 && rect.height > 0) rects.push(rect);
+    }
+  }
   if (rects.length <= 1) return null;
 
   const isRectOnPage = (r: DOMRect): boolean => {

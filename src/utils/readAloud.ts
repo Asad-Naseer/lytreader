@@ -19,12 +19,6 @@ export interface ViewportRect {
   bottom: number;
 }
 
-interface CharLocation {
-  node: Text;
-  startOffset: number;
-  endOffset: number;
-}
-
 interface SegmenterCtor {
   new (
     locales?: string | string[],
@@ -224,9 +218,14 @@ export const extractChapterSentences = (
     const nodes = currentTextNodes;
     currentTextNodes = [];
 
-    let normalized = "";
-    const charMap: CharLocation[] = [];
-    let pendingSpace: CharLocation | null = null;
+    const normChars: string[] = [];
+    const charNodes: Text[] = [];
+    const charStarts: number[] = [];
+    const charEnds: number[] = [];
+    let pendingSpaceNode: Text | null = null;
+    let pendingSpaceStart = -1;
+    let pendingSpaceEnd = -1;
+    const whitespaceRe = /\s|\u00A0/;
 
     for (const textNode of nodes) {
       const raw = textNode.nodeValue || "";
@@ -246,36 +245,38 @@ export const extractChapterSentences = (
           continue;
         }
 
-        if (/\s|\u00A0/.test(ch)) {
+        if (whitespaceRe.test(ch)) {
           const wsStart = i;
-          while (i < raw.length && /\s|\u00A0/.test(raw[i])) {
+          while (i < raw.length && whitespaceRe.test(raw[i])) {
             i++;
           }
-          if (normalized.length > 0 && !pendingSpace) {
-            pendingSpace = {
-              node: textNode,
-              startOffset: wsStart,
-              endOffset: i,
-            };
+          if (normChars.length > 0 && pendingSpaceNode === null) {
+            pendingSpaceNode = textNode;
+            pendingSpaceStart = wsStart;
+            pendingSpaceEnd = i;
           }
         } else {
-          if (pendingSpace) {
-            normalized += " ";
-            charMap.push(pendingSpace);
-            pendingSpace = null;
+          if (pendingSpaceNode !== null) {
+            normChars.push(" ");
+            charNodes.push(pendingSpaceNode);
+            charStarts.push(pendingSpaceStart);
+            charEnds.push(pendingSpaceEnd);
+            pendingSpaceNode = null;
           }
-          normalized += ch;
-          charMap.push({
-            node: textNode,
-            startOffset: i,
-            endOffset: i + 1,
-          });
+          normChars.push(ch);
+          charNodes.push(textNode);
+          charStarts.push(i);
+          charEnds.push(i + 1);
           i++;
         }
       }
     }
 
-    if (!normalized || !SPEAKABLE_RE.test(normalized)) {
+    if (normChars.length === 0) {
+      return;
+    }
+    const normalized = normChars.join("");
+    if (!SPEAKABLE_RE.test(normalized)) {
       return;
     }
 
@@ -300,14 +301,14 @@ export const extractChapterSentences = (
         const speechText = cleanTextForSpeech(slice);
         if (!speechText || !SPEAKABLE_RE.test(speechText)) continue;
 
-        const startRef = charMap[start];
-        const endRef = charMap[end - 1];
-        if (!startRef || !endRef) continue;
+        const startRefNode = charNodes[start];
+        const endRefNode = charNodes[end - 1];
+        if (!startRefNode || !endRefNode) continue;
 
         try {
           const range = doc.createRange();
-          range.setStart(startRef.node, startRef.startOffset);
-          range.setEnd(endRef.node, endRef.endOffset);
+          range.setStart(startRefNode, charStarts[start]);
+          range.setEnd(endRefNode, charEnds[end - 1]);
 
           sentences.push({
             index: sentences.length,

@@ -97,6 +97,8 @@ export function useHighlights({
     new Map(),
   );
   const highlightsByCfiRef = useRef<Map<string, HighlightItem>>(new Map());
+  const highlightsLoadedRef = useRef<boolean>(false);
+  const highlightsLoadGenRef = useRef<number>(0);
   const lastTapViewportRef = useRef<{ x: number; y: number } | null>(null);
   const highlightGestureRef = useRef<HighlightGestureState>(
     createInitialHighlightGestureState(),
@@ -508,6 +510,7 @@ export function useHighlights({
         map.set(h.cfi, h);
       }
       highlightsByCfiRef.current = map;
+      highlightsLoadedRef.current = true;
       syncNotedHighlightsFromMap(map);
       existing = map.get(cfi);
     }
@@ -833,13 +836,17 @@ export function useHighlights({
 
   const syncHighlightsOnRendition = async (targetRendition: any) => {
     if (!targetRendition) return;
+    const loadGen = ++highlightsLoadGenRef.current;
     const savedHighlights: HighlightItem[] =
       (await localforage.getItem(bookHighlightsKey)) || [];
+    if (highlightsLoadGenRef.current !== loadGen) return;
+
     const nextMap = new Map<string, HighlightItem>();
     for (const hl of savedHighlights) {
       nextMap.set(hl.cfi, hl);
     }
     highlightsByCfiRef.current = nextMap;
+    highlightsLoadedRef.current = true;
     syncNotedHighlightsFromMap(nextMap);
     const nextCfis = new Set(savedHighlights.map((h) => h.cfi));
 
@@ -1006,6 +1013,7 @@ export function useHighlights({
       map.set(h.cfi, h);
     }
     highlightsByCfiRef.current = map;
+    highlightsLoadedRef.current = true;
     syncNotedHighlightsFromMap(map);
     setHighlightsList(sortHighlightsDescending(filtered));
   };
@@ -1048,20 +1056,31 @@ export function useHighlights({
     if (!rendition) return;
 
     const applySavedHighlights = async () => {
-      const savedHighlights: HighlightItem[] =
-        (await localforage.getItem(bookHighlightsKey)) || [];
-      const nextMap = new Map<string, HighlightItem>();
-      for (const hl of savedHighlights) {
-        nextMap.set(hl.cfi, hl);
+      if (!highlightsLoadedRef.current) {
+        const loadGen = highlightsLoadGenRef.current;
+        const savedHighlights: HighlightItem[] =
+          (await localforage.getItem(bookHighlightsKey)) || [];
+        if (highlightsLoadGenRef.current !== loadGen) return;
+        if (!highlightsLoadedRef.current) {
+          const nextMap = new Map<string, HighlightItem>();
+          for (const hl of savedHighlights) {
+            nextMap.set(hl.cfi, hl);
+          }
+          highlightsByCfiRef.current = nextMap;
+          highlightsLoadedRef.current = true;
+          syncNotedHighlightsFromMap(nextMap);
+        }
       }
-      highlightsByCfiRef.current = nextMap;
-      syncNotedHighlightsFromMap(nextMap);
-      const nextCfis = new Set(savedHighlights.map((h) => h.cfi));
+
+      const activeMap = highlightsByCfiRef.current;
 
       for (const existingCfi of Array.from(
         renderedHighlightColorsRef.current.keys(),
       )) {
-        if (!nextCfis.has(existingCfi)) {
+        if (
+          !activeMap.has(existingCfi) &&
+          !pendingHighlightSaveRef.current.has(existingCfi)
+        ) {
           try {
             rendition.annotations.remove(existingCfi, "highlight");
           } catch {
@@ -1071,20 +1090,17 @@ export function useHighlights({
         }
       }
 
-      savedHighlights.forEach((hl) => {
+      activeMap.forEach((hl) => {
         if (hiddenExistingForPreviewRef.current?.cfi === hl.cfi) return;
-        attachHighlightAnnotation(
-          rendition,
-          hl.cfi,
-          normalizeHighlightColor(hl.color),
-        );
+        const nextColor = normalizeHighlightColor(hl.color);
+        if (renderedHighlightColorsRef.current.get(hl.cfi) !== nextColor) {
+          attachHighlightAnnotation(rendition, hl.cfi, nextColor);
+        }
       });
 
       if (previewHighlightCfiRef.current) {
         attachPreviewAnnotation(rendition, previewHighlightCfiRef.current);
       }
-
-      console.log(`Applied ${savedHighlights.length} highlights`);
     };
 
     rendition.on("rendered", applySavedHighlights);
@@ -1097,8 +1113,23 @@ export function useHighlights({
   useEffect(() => {
     if (showSidebar && sidebarTab === "highlights") {
       const load = async () => {
+        if (pendingHighlightSaveRef.current.size > 0) {
+          await Promise.all(pendingHighlightSaveRef.current.values());
+        }
+
+        if (highlightsLoadedRef.current) {
+          setHighlightsList(
+            sortHighlightsDescending(
+              Array.from(highlightsByCfiRef.current.values()),
+            ),
+          );
+          return;
+        }
+
+        const loadGen = highlightsLoadGenRef.current;
         const data =
           await localforage.getItem<HighlightItem[]>(bookHighlightsKey);
+        if (highlightsLoadGenRef.current !== loadGen) return;
 
         if (data) {
           const nextMap = new Map<string, HighlightItem>();
@@ -1106,12 +1137,14 @@ export function useHighlights({
             nextMap.set(hl.cfi, hl);
           }
           highlightsByCfiRef.current = nextMap;
+          highlightsLoadedRef.current = true;
           syncNotedHighlightsFromMap(nextMap);
 
           const sortedData = sortHighlightsDescending(data);
           setHighlightsList(sortedData);
         } else {
           highlightsByCfiRef.current = new Map();
+          highlightsLoadedRef.current = true;
           syncNotedHighlightsFromMap(highlightsByCfiRef.current);
           setHighlightsList([]);
         }
@@ -1177,6 +1210,7 @@ export function useHighlights({
       map.set(h.cfi, h);
     }
     highlightsByCfiRef.current = map;
+    highlightsLoadedRef.current = true;
     syncNotedHighlightsFromMap(map);
     setHighlightsList(sortHighlightsDescending(updatedHighlights));
   };
@@ -1202,6 +1236,7 @@ export function useHighlights({
         map.set(h.cfi, h);
       }
       highlightsByCfiRef.current = map;
+      highlightsLoadedRef.current = true;
       syncNotedHighlightsFromMap(map);
       existing = map.get(cfi);
     }
@@ -1249,6 +1284,7 @@ export function useHighlights({
       map.set(h.cfi, h);
     }
     highlightsByCfiRef.current = map;
+    highlightsLoadedRef.current = true;
     syncNotedHighlightsFromMap(map);
 
     const sortedData = sortHighlightsDescending(updatedHighlights);
@@ -1380,6 +1416,8 @@ export function useHighlights({
     setExtendSelection(null);
     renderedHighlightColorsRef.current = new Map();
     highlightsByCfiRef.current = new Map();
+    highlightsLoadedRef.current = false;
+    const loadGen = ++highlightsLoadGenRef.current;
     setNotedHighlights([]);
     pendingHighlightSaveRef.current = new Map();
     highlightGestureRef.current = createInitialHighlightGestureState();
@@ -1399,12 +1437,21 @@ export function useHighlights({
     localforage
       .getItem<HighlightItem[]>(bookHighlightsKey)
       .then((saved) => {
-        if (isCancelled() || !Array.isArray(saved)) return;
+        if (
+          isCancelled() ||
+          highlightsLoadGenRef.current !== loadGen ||
+          highlightsLoadedRef.current
+        ) {
+          return;
+        }
         const map = new Map<string, HighlightItem>();
-        for (const h of saved) {
-          map.set(h.cfi, h);
+        if (Array.isArray(saved)) {
+          for (const h of saved) {
+            map.set(h.cfi, h);
+          }
         }
         highlightsByCfiRef.current = map;
+        highlightsLoadedRef.current = true;
         syncNotedHighlightsFromMap(map);
       })
       .catch(() => {});

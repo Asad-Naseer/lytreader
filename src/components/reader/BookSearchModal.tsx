@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EpubCFI } from "epubjs";
 import type { SearchResult, TocItem } from "./readerUtils";
 import {
   buildHighlightRegex,
+  buildSearchMatchRegex,
   normalizeSearchText,
   searchSectionForMatches,
 } from "./readerSearch";
@@ -21,6 +22,53 @@ interface BookSearchModalProps {
   onSelectResult: (cfi: string) => void | Promise<void>;
   onClose: () => void;
 }
+
+const PROGRESS_FLUSH_MS = 120;
+const YIELD_INTERVAL_MS = 16;
+
+interface SearchResultItemProps {
+  result: SearchResult;
+  safeRegex: RegExp | null;
+  normalizedHighlightQuery: string;
+  onSelectResult: (cfi: string) => void | Promise<void>;
+}
+
+const SearchResultItem = memo(function SearchResultItem({
+  result,
+  safeRegex,
+  normalizedHighlightQuery,
+  onSelectResult,
+}: SearchResultItemProps) {
+  return (
+    <button
+      onClick={() => void onSelectResult(result.cfi)}
+      className="neo-lift w-full text-left p-3.5 rounded-neo border-2 border-neo-border bg-neo-surface cursor-pointer"
+    >
+      <div className="flex justify-between items-start gap-2 font-mono text-[10px] uppercase tracking-widest font-bold text-neo-muted mb-1.5">
+        <span className="truncate pr-2">{result.chapter}</span>
+        <span className="shrink-0">{result.percentage}%</span>
+      </div>
+
+      <p className="text-xs sm:text-sm italic leading-relaxed text-neo-ink">
+        {safeRegex
+          ? (result.excerpt || "").split(safeRegex).map((part, index) =>
+              part &&
+              normalizeSearchText(part) === normalizedHighlightQuery ? (
+                <mark
+                  key={index}
+                  className="bg-neo-accent text-neo-accent-ink border border-neo-border rounded-[2px] px-1 font-medium"
+                >
+                  {part}
+                </mark>
+              ) : (
+                part
+              ),
+            )
+          : result.excerpt}
+      </p>
+    </button>
+  );
+});
 
 export default function BookSearchModal({
   book,
@@ -41,10 +89,23 @@ export default function BookSearchModal({
   const [executedSearchKey, setExecutedSearchKey] = useState<string>("");
   const searchIdRef = useRef<number>(0);
   const prevSearchQueryRef = useRef<string>(searchQuery);
+  const onSelectResultRef = useRef(onSelectResult);
+  onSelectResultRef.current = onSelectResult;
+
+  const handleSelectResult = useCallback(
+    (cfi: string) => onSelectResultRef.current(cfi),
+    [],
+  );
 
   const highlightQuery = searchQuery.trim();
-  const normalizedHighlightQuery = normalizeSearchText(highlightQuery);
-  const safeRegex = buildHighlightRegex(highlightQuery);
+  const normalizedHighlightQuery = useMemo(
+    () => normalizeSearchText(highlightQuery),
+    [highlightQuery],
+  );
+  const safeRegex = useMemo(
+    () => buildHighlightRegex(highlightQuery),
+    [highlightQuery],
+  );
   const currentSearchKey = normalizedHighlightQuery
     ? `${normalizedHighlightQuery}::${backwardsOnly ? "1" : "0"}`
     : "";
@@ -59,6 +120,8 @@ export default function BookSearchModal({
 
     const currentSearchId = ++searchIdRef.current;
     const searchKey = `${normalizedQuery}::${modeBackwardsOnly ? "1" : "0"}`;
+    const precheckRegex = buildSearchMatchRegex(query);
+    const bookLoader = book.load.bind(book);
 
     setExecutedSearchKey(searchKey);
     setIsSearching(true);
@@ -95,7 +158,28 @@ export default function BookSearchModal({
 
       const results: SearchResult[] = [];
       let totalOccurrences = 0;
+      let lastFlushedCount = 0;
+      let lastFlushedOccurrences = 0;
+      let lastFlushAt = 0;
+      let lastYieldAt = performance.now();
       const spineItems = book.spine.spineItems;
+      const chapterLabelByHref = new Map<string, string>();
+      const indexToc = (items: TocItem[]) => {
+        for (const t of items) {
+          const href = t.href || "";
+          if (href && !chapterLabelByHref.has(href)) {
+            chapterLabelByHref.set(href, t.label);
+          }
+          const root = href.split("#")[0];
+          if (root && !chapterLabelByHref.has(root)) {
+            chapterLabelByHref.set(root, t.label);
+          }
+          if (t.subitems && t.subitems.length > 0) {
+            indexToc(t.subitems);
+          }
+        }
+      };
+      indexToc(toc);
 
       for (let i = 0; i < spineItems.length; i++) {
         if (currentSearchId !== searchIdRef.current) return;
@@ -108,7 +192,7 @@ export default function BookSearchModal({
         ) {
           break;
         }
-        await item.load(book.load.bind(book));
+        await item.load(bookLoader);
 
         let matches: { cfi: string; excerpt: string }[] = [];
         let sectionOccurrences = 0;
@@ -120,6 +204,7 @@ export default function BookSearchModal({
             item,
             query,
             isBeforeCutoff,
+            precheckRegex,
           );
           matches = sectionResult.matches;
           sectionOccurrences = sectionResult.totalOccurrences;
@@ -131,26 +216,11 @@ export default function BookSearchModal({
 
         if (sectionOccurrences > 0) {
           totalOccurrences += sectionOccurrences;
-          setOccurrenceCount(totalOccurrences);
         }
 
         if (matches.length > 0) {
-          const searchToc = (
-            items: TocItem[],
-            targetHref: string,
-          ): string | null => {
-            for (const t of items) {
-              if (t.href === targetHref || t.href.split("#")[0] === targetHref)
-                return t.label;
-              if (t.subitems && t.subitems.length > 0) {
-                const found = searchToc(t.subitems, targetHref);
-                if (found) return found;
-              }
-            }
-            return null;
-          };
-
-          const chapterName = searchToc(toc, item.href) || "Unknown Chapter";
+          const chapterName =
+            chapterLabelByHref.get(item.href) || "Unknown Chapter";
 
           for (const match of matches) {
             let percentage = 0;
@@ -168,14 +238,41 @@ export default function BookSearchModal({
               percentage,
             });
           }
+        }
 
-          if (currentSearchId === searchIdRef.current) {
-            setSearchResults([...results]);
+        const now = performance.now();
+        const hasNewData =
+          totalOccurrences !== lastFlushedOccurrences ||
+          results.length !== lastFlushedCount;
+        const shouldFlush =
+          hasNewData &&
+          (lastFlushAt === 0 || now - lastFlushAt >= PROGRESS_FLUSH_MS);
+
+        if (shouldFlush) {
+          lastFlushAt = now;
+          if (totalOccurrences !== lastFlushedOccurrences) {
+            lastFlushedOccurrences = totalOccurrences;
+            setOccurrenceCount(totalOccurrences);
           }
+          if (results.length !== lastFlushedCount) {
+            lastFlushedCount = results.length;
+            setSearchResults(results.slice());
+          }
+        }
+
+        if (now - lastYieldAt >= YIELD_INTERVAL_MS) {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          lastYieldAt = performance.now();
         }
       }
 
       if (currentSearchId === searchIdRef.current) {
+        if (totalOccurrences !== lastFlushedOccurrences) {
+          setOccurrenceCount(totalOccurrences);
+        }
+        if (results.length !== lastFlushedCount) {
+          setSearchResults(results.slice());
+        }
         setIsSearching(false);
       }
     } catch (error) {
@@ -337,37 +434,13 @@ export default function BookSearchModal({
           {searchResults.length > 0 ? (
             <div className="space-y-2">
               {searchResults.map((res, i) => (
-                <button
-                  key={i}
-                  onClick={() => void onSelectResult(res.cfi)}
-                  className="neo-lift w-full text-left p-3.5 rounded-neo border-2 border-neo-border bg-neo-surface cursor-pointer"
-                >
-                  <div className="flex justify-between items-start gap-2 font-mono text-[10px] uppercase tracking-widest font-bold text-neo-muted mb-1.5">
-                    <span className="truncate pr-2">{res.chapter}</span>
-                    <span className="shrink-0">{res.percentage}%</span>
-                  </div>
-
-                  <p className="text-xs sm:text-sm italic leading-relaxed text-neo-ink">
-                    {safeRegex
-                      ? (res.excerpt || "")
-                          .split(safeRegex)
-                          .map((part, index) =>
-                            part &&
-                            normalizeSearchText(part) ===
-                              normalizedHighlightQuery ? (
-                              <mark
-                                key={index}
-                                className="bg-neo-accent text-neo-accent-ink border border-neo-border rounded-[2px] px-1 font-medium"
-                              >
-                                {part}
-                              </mark>
-                            ) : (
-                              part
-                            ),
-                          )
-                      : res.excerpt}
-                  </p>
-                </button>
+                <SearchResultItem
+                  key={`${res.cfi}-${i}`}
+                  result={res}
+                  safeRegex={safeRegex}
+                  normalizedHighlightQuery={normalizedHighlightQuery}
+                  onSelectResult={handleSelectResult}
+                />
               ))}
 
               {isSearching && (

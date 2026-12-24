@@ -1,6 +1,7 @@
 import {
   applyDefaultAlignmentToDocument,
   applyMediaFixToDocument,
+  invalidateDocLayoutCache,
   stripEpubjsMediaConstraints,
 } from "./readerDocLayout";
 import {
@@ -134,6 +135,19 @@ const getPaginatedState = (
     paginatedStateMap.set(viewerEl, state);
   }
   return state;
+};
+
+const findTouchById = (
+  touches: TouchList | null | undefined,
+  id: number | null,
+): Touch | null => {
+  if (!touches) return null;
+  if (id === null) return touches[0] ?? null;
+  for (let i = 0; i < touches.length; i++) {
+    const item = touches[i];
+    if (item.identifier === id) return item;
+  }
+  return null;
 };
 
 const enforcePin = (
@@ -639,8 +653,9 @@ export const registerDocContentHooks = (
     const pState = getPaginatedState(ctx.viewerEl);
     ctx.activeContentsRef.current = contents;
     ctx.lastTapDocRef.current = doc;
-    applyThemeToDocument(doc, ctx.themeRef.current);
+    // Measure alignment before theme mutates attributes and injects styles
     applyDefaultAlignmentToDocument(doc);
+    applyThemeToDocument(doc, ctx.themeRef.current);
     suppressImageOnlyLinkNavigation(doc);
 
     let lastExpandedHeight = 0;
@@ -695,6 +710,7 @@ export const registerDocContentHooks = (
       contents.__lytPatchedAddStylesheetRules = true;
       contents.addStylesheetRules = (...args: any[]) => {
         const result = origAddStylesheetRules(...args);
+        invalidateDocLayoutCache(doc);
         if (
           ctx.readingModeRef.current === "scrolled" &&
           stripEpubjsMediaConstraints(doc)
@@ -713,6 +729,9 @@ export const registerDocContentHooks = (
         targetName === "link" ||
         targetName === "svg"
       ) {
+        if (targetName === "link" || targetName === "svg") {
+          invalidateDocLayoutCache(doc);
+        }
         applyMediaFixToDocument(
           doc,
           ctx.getViewerViewportHeight(),
@@ -723,9 +742,24 @@ export const registerDocContentHooks = (
     };
     doc.addEventListener("load", handleMediaResourceLoad, true);
 
+    const isOwnReaderStyleNode = (node: Node): boolean =>
+      node.nodeType === 1 &&
+      ((node as Element).id?.startsWith("lyt-reader-") ?? false);
+
     let headObserver: MutationObserver | null = null;
     if (doc.head && typeof MutationObserver !== "undefined") {
-      headObserver = new MutationObserver(() => {
+      headObserver = new MutationObserver((mutations) => {
+        const hasRelevantMutation = mutations.some((m) => {
+          for (let i = 0; i < m.addedNodes.length; i++) {
+            if (!isOwnReaderStyleNode(m.addedNodes[i])) return true;
+          }
+          for (let i = 0; i < m.removedNodes.length; i++) {
+            if (!isOwnReaderStyleNode(m.removedNodes[i])) return true;
+          }
+          return false;
+        });
+        if (!hasRelevantMutation) return;
+        invalidateDocLayoutCache(doc);
         applyMediaFixToDocument(
           doc,
           ctx.getViewerViewportHeight(),
@@ -991,9 +1025,7 @@ export const registerDocContentHooks = (
           } else if (docSwipe.active) {
             const swTouch =
               (docSwipe.touchId !== null
-                ? Array.from(e.touches).find(
-                    (item) => item.identifier === docSwipe.touchId,
-                  )
+                ? findTouchById(e.touches, docSwipe.touchId)
                 : null) || e.touches[0];
             if (
               swTouch &&
@@ -1016,9 +1048,7 @@ export const registerDocContentHooks = (
 
       const jsScroll = ctx.imageJsScrollRef.current;
       if (jsScroll.active && jsScroll.touchId !== null) {
-        const touch = Array.from(e.touches).find(
-          (item) => item.identifier === jsScroll.touchId,
-        );
+        const touch = findTouchById(e.touches, jsScroll.touchId);
         if (!touch) return;
         if (e.cancelable) {
           e.preventDefault();
@@ -1074,9 +1104,7 @@ export const registerDocContentHooks = (
         } else {
           const t =
             (held
-              ? Array.from(e.touches).find(
-                  (item) => item.identifier === held.touchId,
-                )
+              ? findTouchById(e.touches, held.touchId)
               : null) ||
             e.touches[0] ||
             e.changedTouches?.[0];
@@ -1163,9 +1191,7 @@ export const registerDocContentHooks = (
       const heldTouchEnded =
         !heldAtEnd ||
         e.touches.length === 0 ||
-        Array.from(e.changedTouches).some(
-          (item) => item.identifier === heldAtEnd.touchId,
-        );
+        findTouchById(e.changedTouches, heldAtEnd.touchId) !== null;
 
       if (isHeldImageReady && !heldTouchEnded) {
         if (e.cancelable) {
@@ -1178,9 +1204,7 @@ export const registerDocContentHooks = (
       if (jsScroll.active) {
         const jsScrollEnded =
           e.touches.length === 0 ||
-          Array.from(e.changedTouches).some(
-            (item) => item.identifier === jsScroll.touchId,
-          );
+          findTouchById(e.changedTouches, jsScroll.touchId) !== null;
         if (jsScrollEnded) {
           const now = Date.now();
           const recent = jsScroll.samples.filter((s) => now - s.t <= 110);
@@ -1242,9 +1266,7 @@ export const registerDocContentHooks = (
       if (!isHeldImageReady) {
         const t =
           (heldAtEnd
-            ? Array.from(e.changedTouches).find(
-                (item) => item.identifier === heldAtEnd.touchId,
-              )
+            ? findTouchById(e.changedTouches, heldAtEnd.touchId)
             : null) || e.changedTouches?.[0];
         const moveSlop = heldAtEnd ? 16 : 10;
         if (
@@ -1310,9 +1332,7 @@ export const registerDocContentHooks = (
 
           const swipeTouch =
             (docSwipe.touchId !== null
-              ? Array.from(e.changedTouches).find(
-                  (item) => item.identifier === docSwipe.touchId,
-                )
+              ? findTouchById(e.changedTouches, docSwipe.touchId)
               : null) || e.changedTouches?.[0];
 
           const holdBeforeMove =
@@ -1360,9 +1380,8 @@ export const registerDocContentHooks = (
     const handleTouchCancel = (e: TouchEvent) => {
       const held = ctx.heldImageRef.current;
       if (held?.ready) {
-        const canceledHeldTouch = Array.from(e.changedTouches).some(
-          (item) => item.identifier === held.touchId,
-        );
+        const canceledHeldTouch =
+          findTouchById(e.changedTouches, held.touchId) !== null;
         if (!canceledHeldTouch && e.touches.length > 0) {
           return;
         }

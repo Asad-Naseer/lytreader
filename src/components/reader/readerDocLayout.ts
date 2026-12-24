@@ -45,6 +45,22 @@ const ALIGN_EXCLUDED_TAGS = new Set([
   "label",
 ]);
 
+const ALIGN_VOID_OR_MEDIA_TAGS = new Set([
+  "br",
+  "wbr",
+  "img",
+  "picture",
+  "source",
+  "video",
+  "audio",
+  "canvas",
+  "track",
+  "area",
+  "param",
+  "map",
+  "embed",
+]);
+
 const ALIGN_BLOCK_CHILD_TAGS = new Set([
   "p",
   "div",
@@ -146,6 +162,7 @@ export const applyDefaultAlignmentToDocument = (
     inExcludedAncestor: boolean,
     hasJustifiedAncestor: boolean,
   ) => {
+    if (ALIGN_VOID_OR_MEDIA_TAGS.has(el.tagName.toLowerCase())) return;
     const excluded = inExcludedAncestor || isExcludedAlignElement(el);
     const style = win.getComputedStyle(el);
     const align = style.textAlign;
@@ -402,18 +419,50 @@ const rewriteViewportVhInDocument = (doc: Document) => {
   });
 };
 
+interface DocLayoutCache {
+  vhRewritten: boolean;
+  mediaConstraintsStripped: boolean;
+  svgTouchActionApplied: boolean;
+}
+
+const docLayoutCache = new WeakMap<Document, DocLayoutCache>();
+
+const getDocLayoutCache = (doc: Document): DocLayoutCache => {
+  let cache = docLayoutCache.get(doc);
+  if (!cache) {
+    cache = {
+      vhRewritten: false,
+      mediaConstraintsStripped: false,
+      svgTouchActionApplied: false,
+    };
+    docLayoutCache.set(doc, cache);
+  }
+  return cache;
+};
+
+export const invalidateDocLayoutCache = (
+  doc: Document | null | undefined,
+): void => {
+  if (doc) {
+    docLayoutCache.delete(doc);
+  }
+};
+
 export const applyMediaFixToDocument = (
   doc: Document | null | undefined,
   viewportHeight: number,
   readingMode: ReadingMode = "scrolled",
 ) => {
   if (!doc?.documentElement) return;
+  const layoutCache = getDocLayoutCache(doc);
 
   if (Number.isFinite(viewportHeight) && viewportHeight > 0) {
-    doc.documentElement.style.setProperty(
-      "--lyt-vh",
-      `${(viewportHeight / 100).toFixed(4)}px`,
-    );
+    const vhValue = `${(viewportHeight / 100).toFixed(4)}px`;
+    if (
+      doc.documentElement.style.getPropertyValue("--lyt-vh") !== vhValue
+    ) {
+      doc.documentElement.style.setProperty("--lyt-vh", vhValue);
+    }
   }
 
   let styleEl = doc.getElementById(
@@ -465,18 +514,25 @@ ${READER_THEME_SELECTOR} image {
 `.trim();
   }
 
-  doc.body?.querySelectorAll("svg").forEach((svg) => {
-    if (svg.querySelector("image")) {
-      const svgEl = svg as SVGElement;
-      svgEl.style.setProperty("touch-action", "none", "important");
-      svgEl.style.setProperty("-webkit-touch-callout", "none", "important");
-      svgEl.style.setProperty("-webkit-user-select", "none", "important");
-      svgEl.style.setProperty("user-select", "none", "important");
-    }
-  });
-
-  if (readingMode === "scrolled") {
-    stripEpubjsMediaConstraints(doc);
+  if (!layoutCache.svgTouchActionApplied) {
+    doc.body?.querySelectorAll("svg").forEach((svg) => {
+      if (svg.querySelector("image")) {
+        const svgEl = svg as SVGElement;
+        svgEl.style.setProperty("touch-action", "none", "important");
+        svgEl.style.setProperty("-webkit-touch-callout", "none", "important");
+        svgEl.style.setProperty("-webkit-user-select", "none", "important");
+        svgEl.style.setProperty("user-select", "none", "important");
+      }
+    });
+    layoutCache.svgTouchActionApplied = true;
   }
-  rewriteViewportVhInDocument(doc);
+
+  if (readingMode === "scrolled" && !layoutCache.mediaConstraintsStripped) {
+    stripEpubjsMediaConstraints(doc);
+    layoutCache.mediaConstraintsStripped = true;
+  }
+  if (!layoutCache.vhRewritten) {
+    rewriteViewportVhInDocument(doc);
+    layoutCache.vhRewritten = true;
+  }
 };

@@ -1,8 +1,15 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import {
+  lazy,
+  Suspense,
+  useState,
+  useEffect,
+  useCallback,
+  useMemo,
+  useRef,
+} from "react";
 import "./App.css";
 import Navigation, { KeybindsModal } from "./components/Navigation.tsx";
 import Shelf from "./components/Shelf.tsx";
-import Reader from "./components/Reader.tsx";
 import localforage from "localforage";
 import { initDropboxAuth, DropboxAuthError } from "./utils/dropbox";
 import { extractEpubCover, isValidImageDataUrl } from "./utils/cover";
@@ -11,19 +18,26 @@ import {
   deleteBookLocally,
   touchBookLastOpenedMeta,
   setBookPinnedMeta,
-  getPinnedBookIds,
   getBookSortTimestamps,
+  getLibraryOrderMeta,
   sortBooksList,
   getAllBookDailyStats,
+  getBookSummaries,
+  getBookMetaKey,
+  toBookSummary,
   touchSettingsMeta,
   type BookDailyStat,
 } from "./utils/sync";
 
-export type Book = {
+export type BookSummary = {
   id: string;
   name: string;
-  data: ArrayBuffer;
   cover: string;
+  byteLength?: number;
+};
+
+export type Book = BookSummary & {
+  data: ArrayBuffer;
 };
 
 export type ShelfTheme = "dark" | "light";
@@ -45,6 +59,7 @@ const THEME_KEY = "reader-theme";
 const LEGACY_SHELF_THEME_KEY = "shelf-theme";
 const COVER_CHECKED_KEY = "lytreader-cover-checked-v2";
 const PAGE_SESSION_ID = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+const Reader = lazy(() => import("./components/Reader.tsx"));
 
 const getCleanLibraryUrl = (): string =>
   `${window.location.pathname}${window.location.search}`;
@@ -83,7 +98,7 @@ const canNavigateBackFromReader = (pendingToken: number | null): boolean => {
 };
 
 const recoverMissingBookCovers = async (
-  initialBooks: Book[],
+  initialBooks: BookSummary[],
   isActive: () => boolean,
   onCoverRecovered: (bookId: string, cover: string) => void,
 ): Promise<void> => {
@@ -91,7 +106,7 @@ const recoverMissingBookCovers = async (
     (await localforage.getItem<Record<string, boolean>>(COVER_CHECKED_KEY)) ??
     {};
   const candidates = initialBooks.filter(
-    (b) => b.data && (!isValidImageDataUrl(b.cover) || !checked[b.id]),
+    (b) => !isValidImageDataUrl(b.cover) || !checked[b.id],
   );
   if (candidates.length === 0) return;
 
@@ -101,15 +116,30 @@ const recoverMissingBookCovers = async (
   try {
     for (const book of candidates) {
       if (!isActive()) return;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (!isActive()) return;
 
       try {
-        const recovered = await extractEpubCover(book.data);
+        const latest = await localforage.getItem<Book>(book.id);
+        if (!isActive()) return;
+        if (!latest?.data) continue;
+
+        const recovered = await extractEpubCover(latest.data);
         if (!isActive()) return;
 
         if (isValidImageDataUrl(recovered)) {
-          const latest = await localforage.getItem<Book>(book.id);
-          if (latest && latest.cover !== recovered) {
-            await localforage.setItem(book.id, { ...latest, cover: recovered });
+          const updatedBook: Book =
+            latest.cover === recovered
+              ? latest
+              : { ...latest, cover: recovered };
+          if (latest.cover !== recovered) {
+            await localforage.setItem(book.id, updatedBook);
+          }
+          if (book.cover !== recovered || latest.cover !== recovered) {
+            await localforage.setItem(
+              getBookMetaKey(book.id),
+              toBookSummary(updatedBook),
+            );
             if (!isActive()) return;
             onCoverRecovered(book.id, recovered);
           }
@@ -131,8 +161,9 @@ const recoverMissingBookCovers = async (
 };
 
 function App() {
-  const [books, setBooks] = useState<Book[]>([]);
+  const [books, setBooks] = useState<BookSummary[]>([]);
   const [activeBook, setActiveBook] = useState<Book | null>(null);
+  const [isOpeningBook, setIsOpeningBook] = useState<boolean>(false);
   const [readerSyncUpdate, setReaderSyncUpdate] =
     useState<ReaderSyncUpdate | null>(null);
   const [pinnedIds, setPinnedIds] = useState<Set<string>>(new Set());
@@ -151,7 +182,9 @@ function App() {
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pinnedIdsRef = useRef<Set<string>>(pinnedIds);
   const activeBookRef = useRef<Book | null>(activeBook);
-  const booksRef = useRef<Book[]>(books);
+  const openingBookIdRef = useRef<string | null>(null);
+  const openRequestIdRef = useRef<number>(0);
+  const booksRef = useRef<BookSummary[]>(books);
   const showKeybindsRef = useRef<boolean>(showKeybinds);
   const readerSyncIdRef = useRef<number>(0);
   const readerCloseFnRef = useRef<(() => Promise<void> | void) | null>(null);
@@ -161,6 +194,8 @@ function App() {
   const programmaticBackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
+
+  const isInReaderView = Boolean(activeBook) || isOpeningBook;
 
   useEffect(() => {
     pinnedIdsRef.current = pinnedIds;
@@ -208,6 +243,7 @@ function App() {
   useEffect(() => {
     if (
       !activeBookRef.current &&
+      !openingBookIdRef.current &&
       ((window.history.state?.lytreaderView === "reader" &&
         window.history.state?.sessionId !== PAGE_SESSION_ID) ||
         isReaderHash(window.location.hash))
@@ -256,10 +292,87 @@ function App() {
     [],
   );
 
+  const leaveReaderHistory = useCallback((pendingToken: number | null) => {
+    if (canNavigateBackFromReader(pendingToken)) {
+      isProgrammaticBackRef.current = true;
+      if (programmaticBackTimerRef.current) {
+        clearTimeout(programmaticBackTimerRef.current);
+      }
+      programmaticBackTimerRef.current = setTimeout(() => {
+        programmaticBackTimerRef.current = null;
+        isProgrammaticBackRef.current = false;
+      }, 500);
+      try {
+        window.history.back();
+      } catch {
+        isProgrammaticBackRef.current = false;
+        if (programmaticBackTimerRef.current) {
+          clearTimeout(programmaticBackTimerRef.current);
+          programmaticBackTimerRef.current = null;
+        }
+      }
+    } else if (
+      window.history.state?.lytreaderView === "reader" ||
+      isReaderHash(window.location.hash)
+    ) {
+      try {
+        window.history.replaceState(
+          { lytreaderView: "library", sessionId: PAGE_SESSION_ID },
+          "",
+          getCleanLibraryUrl(),
+        );
+      } catch {
+        // Ignore history restrictions if any
+      }
+    }
+  }, []);
+
+  const loadAndActivateBook = useCallback(
+    async (book: BookSummary, requestId: number) => {
+      openingBookIdRef.current = book.id;
+      setIsOpeningBook(true);
+
+      let fullBook: Book | null = null;
+      try {
+        fullBook = await localforage.getItem<Book>(book.id);
+      } catch (error) {
+        console.error("Failed to open book:", error);
+      }
+
+      if (openRequestIdRef.current !== requestId) {
+        return;
+      }
+
+      openingBookIdRef.current = null;
+      if (!fullBook?.data) {
+        const pendingToken = activeHistoryTokenRef.current;
+        activeHistoryTokenRef.current = null;
+        setIsOpeningBook(false);
+        leaveReaderHistory(pendingToken);
+        showToast(
+          {
+            status: "error",
+            message: `Could not open "${book.name.replace(/\.epub$/i, "")}".`,
+          },
+          5000,
+        );
+        return;
+      }
+
+      activeBookRef.current = fullBook;
+      setIsOpeningBook(false);
+      setReaderSyncUpdate(null);
+      setActiveBook(fullBook);
+    },
+    [leaveReaderHistory, showToast],
+  );
+
+  const loadAndActivateBookRef = useRef(loadAndActivateBook);
+  loadAndActivateBookRef.current = loadAndActivateBook;
+
   const loadLibraryMetadata = useCallback(async () => {
-    const [timestamps, pinned, stats] = await Promise.all([
-      getBookSortTimestamps(),
-      getPinnedBookIds(),
+    const [{ timestamps, pinnedIds: pinned }, stats] = await Promise.all([
+      getLibraryOrderMeta(),
       getAllBookDailyStats(),
     ]);
     setPinnedIds(pinned);
@@ -279,9 +392,8 @@ function App() {
 
     try {
       const result = await syncWithDropbox();
-      const [timestamps, pinned, stats] = await Promise.all([
-        getBookSortTimestamps(),
-        getPinnedBookIds(),
+      const [{ timestamps, pinnedIds: pinned }, stats] = await Promise.all([
+        getLibraryOrderMeta(),
         getAllBookDailyStats(),
       ]);
 
@@ -306,48 +418,25 @@ function App() {
       });
 
       const currentActive = activeBookRef.current;
-      if (currentActive && deletedSet.has(currentActive.id)) {
+      const currentOpenId = currentActive?.id ?? openingBookIdRef.current;
+      if (currentOpenId && deletedSet.has(currentOpenId)) {
+        const removedTitle =
+          currentActive?.name ??
+          booksRef.current.find((b) => b.id === currentOpenId)?.name ??
+          "Book";
+        openRequestIdRef.current += 1;
+        openingBookIdRef.current = null;
         const pendingToken = activeHistoryTokenRef.current;
         activeHistoryTokenRef.current = null;
         activeBookRef.current = null;
+        setIsOpeningBook(false);
         setActiveBook(null);
         setReaderSyncUpdate(null);
-        if (canNavigateBackFromReader(pendingToken)) {
-          isProgrammaticBackRef.current = true;
-          if (programmaticBackTimerRef.current) {
-            clearTimeout(programmaticBackTimerRef.current);
-          }
-          programmaticBackTimerRef.current = setTimeout(() => {
-            programmaticBackTimerRef.current = null;
-            isProgrammaticBackRef.current = false;
-          }, 500);
-          try {
-            window.history.back();
-          } catch {
-            isProgrammaticBackRef.current = false;
-            if (programmaticBackTimerRef.current) {
-              clearTimeout(programmaticBackTimerRef.current);
-              programmaticBackTimerRef.current = null;
-            }
-          }
-        } else if (
-          window.history.state?.lytreaderView === "reader" ||
-          isReaderHash(window.location.hash)
-        ) {
-          try {
-            window.history.replaceState(
-              { lytreaderView: "library", sessionId: PAGE_SESSION_ID },
-              "",
-              getCleanLibraryUrl(),
-            );
-          } catch {
-            // Ignore history restrictions if any
-          }
-        }
+        leaveReaderHistory(pendingToken);
         showToast(
           {
             status: "success",
-            message: `"${currentActive.name}" was removed by Dropbox sync`,
+            message: `"${removedTitle}" was removed by Dropbox sync`,
           },
           5000,
         );
@@ -431,9 +520,9 @@ function App() {
       syncInFlightRef.current = false;
       setIsSyncing(false);
     }
-  }, [showToast]);
+  }, [leaveReaderHistory, showToast]);
 
-  // Initial load: books, theme, pins, reading stats, Dropbox auth + auto-sync
+  // Initial load: lightweight book summaries, theme, pins, reading stats, Dropbox auth + auto-sync
   useEffect(() => {
     let active = true;
 
@@ -460,23 +549,18 @@ function App() {
         if (!active) return;
         setTheme(resolvedTheme);
 
-        const bookKeys = keys.filter((key) => key.startsWith("book-"));
-        const [savedBooks, timestamps, pinned, stats] = await Promise.all([
-          Promise.all(bookKeys.map((key) => localforage.getItem<Book>(key))),
-          getBookSortTimestamps(),
-          getPinnedBookIds(),
-          getAllBookDailyStats(),
-        ]);
+        const [savedSummaries, { timestamps, pinnedIds: pinned }, stats] =
+          await Promise.all([
+            getBookSummaries(keys),
+            getLibraryOrderMeta(),
+            getAllBookDailyStats(keys),
+          ]);
 
         if (!active) return;
 
         setPinnedIds(pinned);
         setBookStats(stats);
-        const loadedBooks = sortBooksList(
-          savedBooks.filter(Boolean) as Book[],
-          timestamps,
-          pinned,
-        );
+        const loadedBooks = sortBooksList(savedSummaries, timestamps, pinned);
         setBooks(loadedBooks);
         void recoverMissingBookCovers(
           loadedBooks,
@@ -513,11 +597,11 @@ function App() {
 
   // Keep root page background synced with the shared app theme
   useEffect(() => {
-    if (activeBook) return;
+    if (isInReaderView) return;
     const bg = theme === "light" ? "#f4ecd8" : "#121212";
     document.documentElement.style.backgroundColor = bg;
     document.body.style.backgroundColor = bg;
-  }, [theme, activeBook]);
+  }, [theme, isInReaderView]);
 
   const handleToggleTheme = useCallback(() => {
     setTheme((prev) => {
@@ -551,7 +635,7 @@ function App() {
         return;
       }
 
-      if (activeBook || showKeybindsRef.current) return;
+      if (isInReaderView || showKeybindsRef.current) return;
 
       const isToggleThemeKey =
         e.key === "T" ||
@@ -573,104 +657,82 @@ function App() {
 
     window.addEventListener("keydown", handleGlobalKeyDown);
     return () => window.removeEventListener("keydown", handleGlobalKeyDown);
-  }, [activeBook, isLoggedInDropbox, handleToggleTheme, runSync]);
+  }, [isInReaderView, isLoggedInDropbox, handleToggleTheme, runSync]);
 
-  const handleOpenBook = (book: Book) => {
-    isProgrammaticBackRef.current = false;
-    if (programmaticBackTimerRef.current) {
-      clearTimeout(programmaticBackTimerRef.current);
-      programmaticBackTimerRef.current = null;
-    }
-
-    activeBookRef.current = book;
-    setReaderSyncUpdate(null);
-    setActiveBook(book);
-
-    const token = ++historyTokenRef.current;
-    activeHistoryTokenRef.current = token;
-    const baseUrl = getCleanLibraryUrl();
-    const targetHash =
-      window.location.hash === "#reader" ? `#reader-${token}` : "#reader";
-    try {
-      if (window.history.state?.lytreaderView === "reader") {
-        window.history.replaceState(
-          { lytreaderView: "library", sessionId: PAGE_SESSION_ID },
-          "",
-        );
-      }
-      window.history.pushState(
-        {
-          lytreaderView: "reader",
-          bookId: book.id,
-          token,
-          sessionId: PAGE_SESSION_ID,
-        },
-        "",
-        `${baseUrl}${targetHash}`,
-      );
-    } catch {
-      // Ignore history restrictions if any
-    }
-
-    void touchBookLastOpenedMeta(book.id);
-    setBooks((prev) => {
-      const reordered = [book, ...prev.filter((b) => b.id !== book.id)];
-      const pinnedGroup = reordered.filter((b) =>
-        pinnedIdsRef.current.has(b.id),
-      );
-      const unpinnedGroup = reordered.filter(
-        (b) => !pinnedIdsRef.current.has(b.id),
-      );
-      return [...pinnedGroup, ...unpinnedGroup];
-    });
-  };
-
-  const handleCloseBook = async () => {
-    const pendingToken = activeHistoryTokenRef.current;
-    activeHistoryTokenRef.current = null;
-    activeBookRef.current = null;
-    setActiveBook(null);
-    setReaderSyncUpdate(null);
-    setShowKeybinds(false);
-
-    if (canNavigateBackFromReader(pendingToken)) {
-      isProgrammaticBackRef.current = true;
+  const handleOpenBook = useCallback(
+    (book: BookSummary) => {
+      isProgrammaticBackRef.current = false;
       if (programmaticBackTimerRef.current) {
         clearTimeout(programmaticBackTimerRef.current);
-      }
-      programmaticBackTimerRef.current = setTimeout(() => {
         programmaticBackTimerRef.current = null;
-        isProgrammaticBackRef.current = false;
-      }, 500);
-      try {
-        window.history.back();
-      } catch {
-        isProgrammaticBackRef.current = false;
-        if (programmaticBackTimerRef.current) {
-          clearTimeout(programmaticBackTimerRef.current);
-          programmaticBackTimerRef.current = null;
-        }
       }
-    } else if (
-      window.history.state?.lytreaderView === "reader" ||
-      isReaderHash(window.location.hash)
-    ) {
+
+      const requestId = ++openRequestIdRef.current;
+      activeBookRef.current = null;
+      setActiveBook(null);
+      setReaderSyncUpdate(null);
+
+      const token = ++historyTokenRef.current;
+      activeHistoryTokenRef.current = token;
+      const baseUrl = getCleanLibraryUrl();
+      const targetHash =
+        window.location.hash === "#reader" ? `#reader-${token}` : "#reader";
       try {
-        window.history.replaceState(
-          { lytreaderView: "library", sessionId: PAGE_SESSION_ID },
+        if (window.history.state?.lytreaderView === "reader") {
+          window.history.replaceState(
+            { lytreaderView: "library", sessionId: PAGE_SESSION_ID },
+            "",
+          );
+        }
+        window.history.pushState(
+          {
+            lytreaderView: "reader",
+            bookId: book.id,
+            token,
+            sessionId: PAGE_SESSION_ID,
+          },
           "",
-          getCleanLibraryUrl(),
+          `${baseUrl}${targetHash}`,
         );
       } catch {
         // Ignore history restrictions if any
       }
-    }
+
+      void touchBookLastOpenedMeta(book.id);
+      setBooks((prev) => {
+        const reordered = [book, ...prev.filter((b) => b.id !== book.id)];
+        const pinnedGroup = reordered.filter((b) =>
+          pinnedIdsRef.current.has(b.id),
+        );
+        const unpinnedGroup = reordered.filter(
+          (b) => !pinnedIdsRef.current.has(b.id),
+        );
+        return [...pinnedGroup, ...unpinnedGroup];
+      });
+
+      void loadAndActivateBook(book, requestId);
+    },
+    [loadAndActivateBook],
+  );
+
+  const handleCloseBook = useCallback(async () => {
+    openRequestIdRef.current += 1;
+    openingBookIdRef.current = null;
+    const pendingToken = activeHistoryTokenRef.current;
+    activeHistoryTokenRef.current = null;
+    activeBookRef.current = null;
+    setIsOpeningBook(false);
+    setActiveBook(null);
+    setReaderSyncUpdate(null);
+    setShowKeybinds(false);
+
+    leaveReaderHistory(pendingToken);
 
     await loadLibraryMetadata();
     if (isLoggedInDropbox) {
       void runSync();
     }
-  };
+  }, [isLoggedInDropbox, leaveReaderHistory, loadLibraryMetadata, runSync]);
 
   const handleCloseBookRef = useRef(handleCloseBook);
   handleCloseBookRef.current = handleCloseBook;
@@ -687,7 +749,10 @@ function App() {
         }
       }
 
-      if (activeBookRef.current && activeHistoryTokenRef.current !== null) {
+      if (
+        (activeBookRef.current || openingBookIdRef.current) &&
+        activeHistoryTokenRef.current !== null
+      ) {
         if (
           e.state?.lytreaderView === "reader" &&
           e.state?.sessionId === PAGE_SESSION_ID &&
@@ -711,7 +776,7 @@ function App() {
             // Ignore history restrictions if any
           }
         }
-        if (readerCloseFnRef.current) {
+        if (activeBookRef.current && readerCloseFnRef.current) {
           void readerCloseFnRef.current();
         } else {
           void handleCloseBookRef.current();
@@ -738,14 +803,17 @@ function App() {
           return;
         }
 
-        if (!activeBookRef.current && typeof e.state?.bookId === "string") {
+        if (
+          !activeBookRef.current &&
+          !openingBookIdRef.current &&
+          typeof e.state?.bookId === "string"
+        ) {
           const target = booksRef.current.find((b) => b.id === e.state.bookId);
           if (target) {
-            activeBookRef.current = target;
             activeHistoryTokenRef.current =
               typeof e.state.token === "number" ? e.state.token : null;
-            setReaderSyncUpdate(null);
-            setActiveBook(target);
+            const requestId = ++openRequestIdRef.current;
+            void loadAndActivateBookRef.current(target, requestId);
           } else {
             const nav = (window as any).navigation;
             if (!nav || nav.canGoBack) {
@@ -780,13 +848,14 @@ function App() {
     };
   }, []);
 
-  const handleDeleteBook = async (book: Book) => {
+  const handleDeleteBook = useCallback(async (book: BookSummary) => {
     if (!confirm(`Delete "${book.name}" from your library?`)) return;
     await deleteBookLocally(book.id);
     setBooks((prev) => prev.filter((b) => b.id !== book.id));
     setPinnedIds((prev) => {
       const next = new Set(prev);
       next.delete(book.id);
+      pinnedIdsRef.current = next;
       return next;
     });
     setBookStats((prev) => {
@@ -794,44 +863,59 @@ function App() {
       delete next[book.id];
       return next;
     });
-  };
+  }, []);
 
-  const handleTogglePin = async (book: Book) => {
-    const nextPinned = !pinnedIds.has(book.id);
-    const nextSet = new Set(pinnedIds);
-    if (nextPinned) {
-      nextSet.add(book.id);
-    } else {
-      nextSet.delete(book.id);
-    }
-    setPinnedIds(nextSet);
-    await setBookPinnedMeta(book.id, nextPinned);
-    const timestamps = await getBookSortTimestamps();
-    setBooks((prev) => sortBooksList(prev, timestamps, nextSet));
-    const title = book.name.replace(/\.epub$/i, "");
-    showToast(
-      {
-        status: "success",
-        message: nextPinned ? `Pinned "${title}"` : `Unpinned "${title}"`,
-      },
-      2500,
-    );
-  };
+  const handleTogglePin = useCallback(
+    async (book: BookSummary) => {
+      const nextPinned = !pinnedIdsRef.current.has(book.id);
+      const nextSet = new Set(pinnedIdsRef.current);
+      if (nextPinned) {
+        nextSet.add(book.id);
+      } else {
+        nextSet.delete(book.id);
+      }
+      pinnedIdsRef.current = nextSet;
+      setPinnedIds(nextSet);
+      await setBookPinnedMeta(book.id, nextPinned);
+      const timestamps = await getBookSortTimestamps();
+      setBooks((prev) => sortBooksList(prev, timestamps, nextSet));
+      const title = book.name.replace(/\.epub$/i, "");
+      showToast(
+        {
+          status: "success",
+          message: nextPinned ? `Pinned "${title}"` : `Unpinned "${title}"`,
+        },
+        2500,
+      );
+    },
+    [showToast],
+  );
 
-  const normalizedQuery = searchQuery.trim().toLowerCase();
-  const filteredBooks = normalizedQuery
-    ? books.filter((b) => {
-        const cleanName = b.name.replace(/\.epub$/i, "").toLowerCase();
-        return (
-          cleanName.includes(normalizedQuery) ||
-          b.name.toLowerCase().includes(normalizedQuery)
-        );
-      })
-    : books;
+  const filteredBooks = useMemo(() => {
+    const normalizedQuery = searchQuery.trim().toLowerCase();
+    if (!normalizedQuery) return books;
+    return books.filter((b) => {
+      const cleanName = b.name.replace(/\.epub$/i, "").toLowerCase();
+      return (
+        cleanName.includes(normalizedQuery) ||
+        b.name.toLowerCase().includes(normalizedQuery)
+      );
+    });
+  }, [books, searchQuery]);
+
+  const openingFallback = (
+    <div
+      className={`theme-${theme} neo-reader-paper flex items-center justify-center absolute w-full h-full top-0`}
+      role="status"
+      aria-live="polite"
+    >
+      <span className="text-sm font-bold">Opening book…</span>
+    </div>
+  );
 
   return (
     <>
-      {!activeBook ? (
+      {!isInReaderView ? (
         <div className={`theme-${theme} neo-app min-h-screen flex flex-col transition-colors duration-200`}>
           <Navigation
             setBooks={setBooks}
@@ -930,18 +1014,22 @@ function App() {
             </div>
           )}
         </div>
+      ) : activeBook ? (
+        <Suspense fallback={openingFallback}>
+          <Reader
+            onClose={handleCloseBook}
+            onRegisterClose={handleRegisterReaderClose}
+            bookData={activeBook}
+            syncUpdate={readerSyncUpdate}
+            showKeybinds={showKeybinds}
+            onOpenKeybinds={handleOpenKeybinds}
+            onCloseKeybinds={handleCloseKeybinds}
+            initialTheme={theme}
+            onThemeChange={setTheme}
+          />
+        </Suspense>
       ) : (
-        <Reader
-          onClose={handleCloseBook}
-          onRegisterClose={handleRegisterReaderClose}
-          bookData={activeBook}
-          syncUpdate={readerSyncUpdate}
-          showKeybinds={showKeybinds}
-          onOpenKeybinds={handleOpenKeybinds}
-          onCloseKeybinds={handleCloseKeybinds}
-          initialTheme={theme}
-          onThemeChange={setTheme}
-        />
+        openingFallback
       )}
 
       <KeybindsModal

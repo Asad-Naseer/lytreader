@@ -327,10 +327,12 @@ const comparePointCfis = (a: ParsedPointCfi, b: ParsedPointCfi): number => {
   return 0;
 };
 
-export const compareCfis = (aCfi: string, bCfi: string): number => {
-  const parsedA = parseCfiRange(aCfi);
-  const parsedB = parseCfiRange(bCfi);
-
+const compareParsedCfis = (
+  aCfi: string,
+  parsedA: ParsedCfiRange | null,
+  bCfi: string,
+  parsedB: ParsedCfiRange | null,
+): number => {
   if (!parsedA && !parsedB) {
     return aCfi.localeCompare(bCfi, undefined, {
       numeric: true,
@@ -346,6 +348,17 @@ export const compareCfis = (aCfi: string, bCfi: string): number => {
   return comparePointCfis(parsedA.end, parsedB.end);
 };
 
+export const compareCfis = (aCfi: string, bCfi: string): number =>
+  compareParsedCfis(aCfi, parseCfiRange(aCfi), bCfi, parseCfiRange(bCfi));
+
 export const sortHighlightsDescending = (
   items: HighlightItem[],
-): HighlightItem[] => [...items].sort((a, b) => compareCfis(b.cfi, a.cfi));
+): HighlightItem[] => {
+  if (items.length <= 1) return [...items];
+  return items
+    .map((item) => ({ item, parsed: parseCfiRange(item.cfi) }))
+    .sort((a, b) =>
+      compareParsedCfis(b.item.cfi, b.parsed, a.item.cfi, a.parsed),
+    )
+    .map((entry) => entry.item);
+};

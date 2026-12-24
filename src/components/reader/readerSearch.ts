@@ -13,16 +13,11 @@ export interface SearchableSection {
   cfiFromRange: (range: Range) => string;
 }
 
-interface TextCharPos {
-  node: Text;
-  offset: number;
-}
-
 interface BlockSegment {
   displayText: string;
   normalizedText: string;
-  charStarts: (TextCharPos | null)[];
-  charEnds: (TextCharPos | null)[];
+  charNodes: (Text | null)[];
+  charOffsets: number[];
 }
 
 const LONG_SEGMENT_THRESHOLD = 1200;
@@ -105,9 +100,19 @@ const IGNORABLE_CHARS = new Set([
   "\uFEFF",
 ]);
 
+const IGNORABLE_RE = /[\u00AD\u200B\u200C\u200D\uFEFF]/;
+const SPECIAL_UNICODE_FOLD_RE = /[\u0130\u017F\u212A]/;
+const NON_ASCII_RE = /[^\x00-\x7F]/;
+
 const WHITESPACE_RE = /[\s\u00A0]/;
 
 function normalizeSearchChar(ch: string): string {
+  const code = ch.charCodeAt(0);
+  if (code < 128) {
+    if (code === 32 || (code >= 9 && code <= 13)) return " ";
+    if (code >= 65 && code <= 90) return String.fromCharCode(code + 32);
+    return ch;
+  }
   if (WHITESPACE_RE.test(ch)) return " ";
   if (APOSTROPHE_CHARS.has(ch)) return "'";
   if (DOUBLE_QUOTE_CHARS.has(ch)) return '"';
@@ -140,7 +145,7 @@ export function normalizeSearchText(input: string): string {
   return result.endsWith(" ") ? result.slice(0, -1) : result;
 }
 
-export function buildHighlightRegex(query: string): RegExp | null {
+function buildQueryPattern(query: string): string | null {
   const normalized = normalizeSearchText(query);
   if (!normalized) return null;
 
@@ -160,19 +165,25 @@ export function buildHighlightRegex(query: string): RegExp | null {
     }
   }
 
-  return new RegExp(`(${pattern})`, "gi");
+  return pattern;
 }
 
-function collectBlockSegments(doc: Document): BlockSegment[] {
-  const root =
-    doc.body || doc.querySelector("body") || doc.documentElement || null;
-  if (!root) return [];
+export function buildHighlightRegex(query: string): RegExp | null {
+  const pattern = buildQueryPattern(query);
+  return pattern ? new RegExp(`(${pattern})`, "gi") : null;
+}
 
+export function buildSearchMatchRegex(query: string): RegExp | null {
+  const pattern = buildQueryPattern(query);
+  return pattern ? new RegExp(pattern, "i") : null;
+}
+
+function collectBlockSegments(root: Element): BlockSegment[] {
   const segments: BlockSegment[] = [];
   let displayChars: string[] = [];
   let normChars: string[] = [];
-  let charStarts: (TextCharPos | null)[] = [];
-  let charEnds: (TextCharPos | null)[] = [];
+  let charNodes: (Text | null)[] = [];
+  let charOffsets: number[] = [];
 
   const flushSegment = () => {
     while (
@@ -181,23 +192,23 @@ function collectBlockSegments(doc: Document): BlockSegment[] {
     ) {
       displayChars.pop();
       normChars.pop();
-      charStarts.pop();
-      charEnds.pop();
+      charNodes.pop();
+      charOffsets.pop();
     }
 
     if (displayChars.length > 0) {
       segments.push({
         displayText: displayChars.join(""),
         normalizedText: normChars.join(""),
-        charStarts,
-        charEnds,
+        charNodes,
+        charOffsets,
       });
     }
 
     displayChars = [];
     normChars = [];
-    charStarts = [];
-    charEnds = [];
+    charNodes = [];
+    charOffsets = [];
   };
 
   const appendSyntheticSpace = () => {
@@ -209,8 +220,8 @@ function collectBlockSegments(doc: Document): BlockSegment[] {
     }
     displayChars.push(" ");
     normChars.push(" ");
-    charStarts.push(null);
-    charEnds.push(null);
+    charNodes.push(null);
+    charOffsets.push(-1);
   };
 
   const appendTextNode = (textNode: Text) => {
@@ -229,15 +240,15 @@ function collectBlockSegments(doc: Document): BlockSegment[] {
         }
         displayChars.push(" ");
         normChars.push(" ");
-        charStarts.push({ node: textNode, offset: i });
-        charEnds.push({ node: textNode, offset: i + 1 });
+        charNodes.push(textNode);
+        charOffsets.push(i);
         continue;
       }
 
       displayChars.push(ch);
       normChars.push(norm);
-      charStarts.push({ node: textNode, offset: i });
-      charEnds.push({ node: textNode, offset: i + 1 });
+      charNodes.push(textNode);
+      charOffsets.push(i);
     }
   };
 
@@ -280,18 +291,20 @@ function collectBlockSegments(doc: Document): BlockSegment[] {
 function createCfiForMatch(
   doc: Document,
   section: SearchableSection,
-  startPos: TextCharPos,
-  endPos: TextCharPos,
+  startNode: Text,
+  startOffset: number,
+  endNode: Text,
+  endOffset: number,
 ): string | null {
   try {
     const range = doc.createRange();
-    range.setStart(startPos.node, startPos.offset);
-    range.setEnd(endPos.node, endPos.offset);
+    range.setStart(startNode, startOffset);
+    range.setEnd(endNode, endOffset);
     return section.cfiFromRange(range);
   } catch {
     try {
       const fallbackRange = doc.createRange();
-      fallbackRange.setStart(startPos.node, startPos.offset);
+      fallbackRange.setStart(startNode, startOffset);
       fallbackRange.collapse(true);
       return section.cfiFromRange(fallbackRange);
     } catch {
@@ -333,6 +346,7 @@ export function searchSectionForMatches(
   section: SearchableSection,
   query: string,
   isBeforeCutoff?: (cfi: string) => boolean,
+  precheckRegex?: RegExp | null,
 ): SectionSearchResult {
   const doc = section.document;
   const normalizedQuery = normalizeSearchText(query);
@@ -340,7 +354,28 @@ export function searchSectionForMatches(
     return { matches: [], totalOccurrences: 0 };
   }
 
-  const segments = collectBlockSegments(doc);
+  const root =
+    doc.body || doc.querySelector("body") || doc.documentElement || null;
+  if (!root) {
+    return { matches: [], totalOccurrences: 0 };
+  }
+
+  // Fast textContent pre-check skips DOM walking and char-array mapping on non-matching chapters
+  const quickRegex =
+    precheckRegex === undefined ? buildSearchMatchRegex(query) : precheckRegex;
+  if (quickRegex && !NON_ASCII_RE.test(normalizedQuery)) {
+    const rawText = root.textContent || "";
+    const canPrecheck =
+      !IGNORABLE_RE.test(rawText) &&
+      !SPECIAL_UNICODE_FOLD_RE.test(rawText) &&
+      (!normalizedQuery.includes(" ") ||
+        root.getElementsByTagName("br").length === 0);
+    if (canPrecheck && !quickRegex.test(rawText)) {
+      return { matches: [], totalOccurrences: 0 };
+    }
+  }
+
+  const segments = collectBlockSegments(root);
   const matches: SectionSearchMatch[] = [];
   let totalOccurrences = 0;
   const queryLen = normalizedQuery.length;
@@ -358,9 +393,11 @@ export function searchSectionForMatches(
       const matchEnd = pos + queryLen;
       searchFrom = matchEnd;
 
-      const startPos = segment.charStarts[pos];
-      const endPos = segment.charEnds[matchEnd - 1];
-      if (!startPos || !endPos) continue;
+      const startNode = segment.charNodes[pos];
+      const endNode = segment.charNodes[matchEnd - 1];
+      if (!startNode || !endNode) continue;
+      const startOffset = segment.charOffsets[pos];
+      const endOffset = segment.charOffsets[matchEnd - 1] + 1;
 
       const needsCard = isLongSegment
         ? pos >= lastWindowEnd
@@ -368,12 +405,26 @@ export function searchSectionForMatches(
 
       let cfi: string | null = null;
       if (isBeforeCutoff) {
-        cfi = createCfiForMatch(doc, section, startPos, endPos);
+        cfi = createCfiForMatch(
+          doc,
+          section,
+          startNode,
+          startOffset,
+          endNode,
+          endOffset,
+        );
         if (!cfi || !isBeforeCutoff(cfi)) {
           continue;
         }
       } else if (needsCard) {
-        cfi = createCfiForMatch(doc, section, startPos, endPos);
+        cfi = createCfiForMatch(
+          doc,
+          section,
+          startNode,
+          startOffset,
+          endNode,
+          endOffset,
+        );
         if (!cfi) continue;
       }
 

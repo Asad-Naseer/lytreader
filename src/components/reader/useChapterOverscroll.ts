@@ -10,6 +10,7 @@ import type { ChapterOverscrollState } from "./ChapterOverscrollIndicator";
 const WHEEL_OVERSCROLL_THRESHOLD = 360;
 const TOUCH_OVERSCROLL_THRESHOLD = 115;
 const WHEEL_BOUNDARY_SETTLE_MS = 160;
+const OVERSCROLL_PROGRESS_STEP = 0.02;
 
 interface UseChapterOverscrollParams {
   book: any;
@@ -52,6 +53,7 @@ export function useChapterOverscroll({
 }: UseChapterOverscrollParams) {
   const [chapterOverscroll, setChapterOverscroll] =
     useState<ChapterOverscrollState | null>(null);
+  const lastEmittedRef = useRef<ChapterOverscrollState | null>(null);
 
   const chapterOverscrollRef = useRef<{
     direction: "prev" | "next" | null;
@@ -85,6 +87,25 @@ export function useChapterOverscroll({
     touchReadyToTrigger: false,
   });
 
+  const emitChapterOverscroll = (
+    direction: "prev" | "next",
+    progress: number,
+  ) => {
+    const prev = lastEmittedRef.current;
+    if (prev && prev.direction === direction) {
+      if (prev.progress >= 1 && progress >= 1) return;
+      if (
+        progress > 0 &&
+        progress < 1 &&
+        Math.abs(progress - prev.progress) < OVERSCROLL_PROGRESS_STEP
+      ) {
+        return;
+      }
+    }
+    lastEmittedRef.current = { direction, progress };
+    setChapterOverscroll({ direction, progress });
+  };
+
   const resetChapterOverscroll = () => {
     const s = chapterOverscrollRef.current;
     if (s.wheelIdleTimer) {
@@ -98,6 +119,7 @@ export function useChapterOverscroll({
     s.direction = null;
     s.amount = 0;
     s.touchReadyToTrigger = false;
+    lastEmittedRef.current = null;
     setChapterOverscroll(null);
   };
   const resetChapterOverscrollRef = useRef(resetChapterOverscroll);
@@ -150,9 +172,11 @@ export function useChapterOverscroll({
     s.wasAtTop = false;
     s.wasAtBottom = false;
 
+    lastEmittedRef.current = { direction: dir, progress: 1 };
     setChapterOverscroll({ direction: dir, progress: 1 });
     s.clearAnimTimer = setTimeout(() => {
       s.clearAnimTimer = null;
+      lastEmittedRef.current = null;
       setChapterOverscroll(null);
     }, 220);
 
@@ -231,10 +255,10 @@ export function useChapterOverscroll({
         if (s.amount <= 0) {
           resetChapterOverscroll();
         } else {
-          setChapterOverscroll({
-            direction: "prev",
-            progress: Math.min(1, s.amount / WHEEL_OVERSCROLL_THRESHOLD),
-          });
+          emitChapterOverscroll(
+            "prev",
+            Math.min(1, s.amount / WHEEL_OVERSCROLL_THRESHOLD),
+          );
         }
         return;
       }
@@ -266,7 +290,7 @@ export function useChapterOverscroll({
       if (progress >= 1) {
         triggerChapterFromOverscroll("next");
       } else {
-        setChapterOverscroll({ direction: "next", progress });
+        emitChapterOverscroll("next", progress);
       }
       return;
     }
@@ -278,10 +302,10 @@ export function useChapterOverscroll({
       if (s.amount <= 0) {
         resetChapterOverscroll();
       } else {
-        setChapterOverscroll({
-          direction: "next",
-          progress: Math.min(1, s.amount / WHEEL_OVERSCROLL_THRESHOLD),
-        });
+        emitChapterOverscroll(
+          "next",
+          Math.min(1, s.amount / WHEEL_OVERSCROLL_THRESHOLD),
+        );
       }
       return;
     }
@@ -313,7 +337,7 @@ export function useChapterOverscroll({
     if (progress >= 1) {
       triggerChapterFromOverscroll("prev");
     } else {
-      setChapterOverscroll({ direction: "prev", progress });
+      emitChapterOverscroll("prev", progress);
     }
   };
   const handleBoundaryWheelRef = useRef(handleBoundaryWheel);
@@ -385,7 +409,7 @@ export function useChapterOverscroll({
         if (s.amount <= 0) {
           resetChapterOverscroll();
         } else {
-          setChapterOverscroll({ direction: "prev", progress });
+          emitChapterOverscroll("prev", progress);
         }
       } else if (scrollInfo.isAtBottom && s.touchPrevAtBottom) {
         if (getChapterNavAvailability().hasNext) {
@@ -401,7 +425,7 @@ export function useChapterOverscroll({
               // Ignore if vibrate not supported
             }
           }
-          setChapterOverscroll({ direction: "next", progress });
+          emitChapterOverscroll("next", progress);
         }
       } else if (s.direction === "next" && !scrollInfo.isAtBottom) {
         resetChapterOverscroll();
@@ -415,7 +439,7 @@ export function useChapterOverscroll({
         if (s.amount <= 0) {
           resetChapterOverscroll();
         } else {
-          setChapterOverscroll({ direction: "next", progress });
+          emitChapterOverscroll("next", progress);
         }
       } else if (scrollInfo.isAtTop && s.touchPrevAtTop) {
         if (getChapterNavAvailability().hasPrev) {
@@ -434,7 +458,7 @@ export function useChapterOverscroll({
               // Ignore if vibrate not supported
             }
           }
-          setChapterOverscroll({ direction: "prev", progress });
+          emitChapterOverscroll("prev", progress);
         }
       } else if (s.direction === "prev" && !scrollInfo.isAtTop) {
         resetChapterOverscroll();

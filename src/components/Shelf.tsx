@@ -1,17 +1,17 @@
-import { useState, useEffect } from "react";
-import type { Book, ShelfTheme } from "../App";
+import { useState, useEffect, memo } from "react";
+import type { BookSummary, ShelfTheme } from "../App";
 import type { BookDailyStat } from "../utils/sync";
 
 interface ShelfProps {
-  books: Book[];
+  books: BookSummary[];
   totalBooksCount: number;
   pinnedIds: Set<string>;
   bookStats: Record<string, BookDailyStat[]>;
   searchQuery: string;
   shelfTheme: ShelfTheme;
-  onOpenBook: (book: Book) => void;
-  onDeleteBook: (book: Book) => void;
-  onTogglePin: (book: Book) => void;
+  onOpenBook: (book: BookSummary) => void;
+  onDeleteBook: (book: BookSummary) => void;
+  onTogglePin: (book: BookSummary) => void;
 }
 
 const formatDisplayTitle = (name: string): string =>
@@ -42,7 +42,7 @@ const formatReadingDuration = (rawSeconds: number): string => {
   return `${hours}h ${mins}m`;
 };
 
-const getCoverKey = (book: Book): string =>
+const getCoverKey = (book: BookSummary): string =>
   `${book.id}:${book.cover.length}:${book.cover.slice(0, 48)}`;
 
 function Shelf({
@@ -59,7 +59,7 @@ function Shelf({
     bookId: string;
     align: "left" | "right";
   } | null>(null);
-  const [infoBook, setInfoBook] = useState<Book | null>(null);
+  const [infoBook, setInfoBook] = useState<BookSummary | null>(null);
   const [failedCoverKeys, setFailedCoverKeys] = useState<Set<string>>(
     () => new Set(),
   );
@@ -161,10 +161,7 @@ function Shelf({
                 className={`group relative flex flex-col ${isMenuOpen ? "z-30" : ""}`}
               >
                 <div
-                  onClick={() => {
-                    onOpenBook(book);
-                    console.log("book clicked");
-                  }}
+                  onClick={() => onOpenBook(book)}
                   className="neo-book-card aspect-[2/3] w-full cursor-pointer"
                 >
                   {/* Cover Image / Fallback */}
@@ -173,6 +170,8 @@ function Shelf({
                       <img
                         src={book.cover}
                         alt={displayTitle}
+                        loading="lazy"
+                        decoding="async"
                         onError={() => markCoverFailed(coverKey)}
                         className="w-full h-full object-cover block"
                       />
@@ -323,10 +322,7 @@ function Shelf({
 
                 {/* Book Title */}
                 <p
-                  onClick={() => {
-                    onOpenBook(book);
-                    console.log("book clicked");
-                  }}
+                  onClick={() => onOpenBook(book)}
                   title={displayTitle}
                   className="mt-2.5 px-0.5 text-xs sm:text-sm font-bold truncate cursor-pointer group-hover:underline decoration-2 underline-offset-2"
                 >
@@ -354,6 +350,8 @@ function Shelf({
                 <img
                   src={infoBook.cover}
                   alt={formatDisplayTitle(infoBook.name)}
+                  loading="lazy"
+                  decoding="async"
                   onError={() => markCoverFailed(infoCoverKey)}
                   className="w-14 h-20 rounded-neo object-cover shrink-0 border-2 border-neo-border shadow-[2px_2px_0_0_var(--neo-shadow)]"
                 />
@@ -491,4 +489,4 @@ function Shelf({
   );
 }
 
-export default Shelf;
+export default memo(Shelf);

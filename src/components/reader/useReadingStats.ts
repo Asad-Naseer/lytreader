@@ -254,9 +254,18 @@ export function useReadingStats({
               span.setStart(r1.startContainer, r1.startOffset);
               span.setEnd(r2.startContainer, r2.startOffset);
               const segmentText = span.toString().trim();
-              const count = segmentText
-                ? segmentText.split(/\s+/).filter(Boolean).length
-                : 0;
+              let count = 0;
+              if (segmentText) {
+                let inWord = false;
+                for (let i = 0; i < segmentText.length; i++) {
+                  if (/\s/.test(segmentText[i])) {
+                    inWord = false;
+                  } else if (!inWord) {
+                    count += 1;
+                    inWord = true;
+                  }
+                }
+              }
               const instantWpm = count > 0 ? (count / elapsedSec) * 60 : 0;
               if (
                 count >= 3 &&

@@ -1,4 +1,4 @@
-import { Dropbox, DropboxAuth } from "dropbox";
+import type { Dropbox } from "dropbox";
 
 const CLIENT_ID = "m8vpwemeau3ud7u";
 const REDIRECT_URI = window.location.origin + window.location.pathname;
@@ -38,9 +38,10 @@ export const isDropboxConnected = (): boolean => {
 
 // Start OAuth 2.0 PKCE flow with offline access (gives a long-lived refresh token)
 export const startDropboxAuth = async () => {
-  const dbxAuth = new DropboxAuth({ clientId: CLIENT_ID });
-
   try {
+    const { DropboxAuth } = await import("dropbox");
+    const dbxAuth = new DropboxAuth({ clientId: CLIENT_ID });
+
     const authUrl = await dbxAuth.getAuthenticationUrl(
       REDIRECT_URI,
       undefined,
@@ -96,6 +97,7 @@ export const initDropboxAuth = async (): Promise<boolean> => {
     }
 
     try {
+      const { DropboxAuth } = await import("dropbox");
       const dbxAuth = new DropboxAuth({ clientId: CLIENT_ID });
       dbxAuth.setCodeVerifier(verifier);
 
@@ -146,6 +148,7 @@ export const getDropboxClient = async (): Promise<Dropbox> => {
   const accessToken = localStorage.getItem(ACCESS_TOKEN_KEY) || "";
   const expiresAtMs = Number(localStorage.getItem(EXPIRES_AT_KEY) || "0");
 
+  const { Dropbox, DropboxAuth } = await import("dropbox");
   const dbxAuth = new DropboxAuth({ clientId: CLIENT_ID });
   dbxAuth.setRefreshToken(refreshToken);
 

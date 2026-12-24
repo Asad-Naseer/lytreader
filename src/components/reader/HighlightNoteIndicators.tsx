@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -30,6 +31,19 @@ interface HighlightNoteIndicatorsProps {
 interface AnchorPoint {
   x: number;
   y: number;
+}
+
+interface ButtonPaintState {
+  visible: boolean;
+  x: number;
+  y: number;
+}
+
+interface PopupMetrics {
+  popupWidth: number;
+  popupHeight: number;
+  viewportWidth: number;
+  viewportHeight: number;
 }
 
 interface HighlightCfiMeta {
@@ -146,10 +160,13 @@ const doesHighlightBelongToContents = (
 };
 
 const getHighlightStartRect = (range: Range): DOMRect | null => {
-  const rects = Array.from(range.getClientRects?.() ?? []).filter(
-    (r) => r.width >= 0.5 && r.height >= 0.5,
-  );
-  if (rects.length > 0) return rects[0];
+  const rects = range.getClientRects?.();
+  if (rects) {
+    for (let i = 0; i < rects.length; i++) {
+      const rect = rects[i];
+      if (rect.width >= 0.5 && rect.height >= 0.5) return rect;
+    }
+  }
 
   const fallback = range.getBoundingClientRect?.();
   return fallback && (fallback.width >= 0.5 || fallback.height >= 0.5)
@@ -182,6 +199,34 @@ const resolveRangeInDoc = (
   return null;
 };
 
+const getCachedRange = (
+  rangeCache: WeakMap<Document, Map<string, Range>>,
+  cfi: string,
+  doc: Document,
+  contents: any,
+): Range | null => {
+  let docRanges = rangeCache.get(doc);
+  if (!docRanges) {
+    docRanges = new Map<string, Range>();
+    rangeCache.set(doc, docRanges);
+  }
+  const cached = docRanges.get(cfi);
+  if (
+    cached &&
+    cached.startContainer?.isConnected &&
+    cached.endContainer?.isConnected
+  ) {
+    return cached;
+  }
+  const resolved = resolveRangeInDoc(cfi, doc, contents);
+  if (resolved) {
+    docRanges.set(cfi, resolved);
+  } else {
+    docRanges.delete(cfi);
+  }
+  return resolved;
+};
+
 const computePopupCoords = (
   anchor: AnchorPoint,
   popupWidth: number,
@@ -206,7 +251,7 @@ const computePopupCoords = (
   return { left, top };
 };
 
-export default function HighlightNoteIndicators({
+function HighlightNoteIndicators({
   book,
   rendition,
   viewerRef,
@@ -223,10 +268,15 @@ export default function HighlightNoteIndicators({
   onOpenNoteModal,
 }: HighlightNoteIndicatorsProps) {
   const [activePopupCfi, setActivePopupCfi] = useState<string | null>(null);
+  const hasNotedHighlights = notedHighlights.length > 0;
 
   const buttonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const lastBtnStateRef = useRef<Map<string, ButtonPaintState>>(new Map());
   const popupRef = useRef<HTMLDivElement | null>(null);
   const dotAnchorsRef = useRef<Map<string, AnchorPoint>>(new Map());
+  const rangeCacheRef = useRef<WeakMap<Document, Map<string, Range>>>(
+    new WeakMap(),
+  );
   const rafIdRef = useRef<number | null>(null);
   const settleTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const suppressResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
@@ -336,17 +386,26 @@ export default function HighlightNoteIndicators({
   }, []);
 
   const updatePopupElementPosition = useCallback(
-    (anchor: AnchorPoint) => {
+    (anchor: AnchorPoint, metrics?: PopupMetrics | null) => {
       const popupEl = popupRef.current;
       const viewportEl = viewportRef.current;
       if (!popupEl || !viewportEl) return;
 
+      const popupWidth = metrics ? metrics.popupWidth : popupEl.offsetWidth;
+      const popupHeight = metrics ? metrics.popupHeight : popupEl.offsetHeight;
+      const viewportWidth = metrics
+        ? metrics.viewportWidth
+        : viewportEl.clientWidth;
+      const viewportHeight = metrics
+        ? metrics.viewportHeight
+        : viewportEl.clientHeight;
+
       const coords = computePopupCoords(
         anchor,
-        popupEl.offsetWidth,
-        popupEl.offsetHeight,
-        viewportEl.clientWidth,
-        viewportEl.clientHeight,
+        popupWidth,
+        popupHeight,
+        viewportWidth,
+        viewportHeight,
         showTtsBarRef.current,
       );
       popupEl.style.left = `${coords.left}px`;
@@ -369,8 +428,12 @@ export default function HighlightNoteIndicators({
       highlights.length === 0
     ) {
       dotAnchorsRef.current.clear();
-      buttonRefs.current.forEach((btn) => {
-        btn.style.display = "none";
+      buttonRefs.current.forEach((btn, cfi) => {
+        const prev = lastBtnStateRef.current.get(cfi);
+        if (!prev || prev.visible) {
+          btn.style.display = "none";
+          lastBtnStateRef.current.set(cfi, { visible: false, x: 0, y: 0 });
+        }
       });
       return;
     }
@@ -378,6 +441,19 @@ export default function HighlightNoteIndicators({
     const viewportRect = viewportEl.getBoundingClientRect();
     const viewerRect = viewerEl.getBoundingClientRect();
     const nextAnchors = new Map<string, AnchorPoint>();
+
+    // Read popup metrics before writing any button styles to avoid forced sync layout
+    const popupCfi = activePopupCfiRef.current;
+    const popupEl = popupCfi ? popupRef.current : null;
+    const popupMetrics: PopupMetrics | null =
+      popupEl && popupCfi
+        ? {
+            popupWidth: popupEl.offsetWidth,
+            popupHeight: popupEl.offsetHeight,
+            viewportWidth: viewportEl.clientWidth,
+            viewportHeight: viewportEl.clientHeight,
+          }
+        : null;
 
     let rawContents: any = null;
     try {
@@ -390,33 +466,53 @@ export default function HighlightNoteIndicators({
       : rawContents
         ? [rawContents]
         : [];
+    const contentEntries: Array<{
+      contents: any;
+      doc: Document;
+      iframeRect: DOMRect;
+    }> = [];
+    for (const contents of allContents) {
+      const doc = contents?.document as Document | undefined;
+      const iframeEl =
+        (contents?.window?.frameElement as Element | null) ?? null;
+      if (!doc || !iframeEl) continue;
+      contentEntries.push({
+        contents,
+        doc,
+        iframeRect: iframeEl.getBoundingClientRect(),
+      });
+    }
 
     for (const hl of highlights) {
       const meta = cfiMetaByCfiRef.current.get(hl.cfi);
 
-      for (const contents of allContents) {
-        const doc = contents?.document as Document | undefined;
-        const iframeEl =
-          (contents?.window?.frameElement as Element | null) ?? null;
-        if (!doc || !iframeEl) continue;
-
+      for (const entry of contentEntries) {
         if (
-          !doesHighlightBelongToContents(hl.cfi, meta, contents, bookRef.current)
+          !doesHighlightBelongToContents(
+            hl.cfi,
+            meta,
+            entry.contents,
+            bookRef.current,
+          )
         ) {
           continue;
         }
 
-        const range = resolveRangeInDoc(hl.cfi, doc, contents);
+        const range = getCachedRange(
+          rangeCacheRef.current,
+          hl.cfi,
+          entry.doc,
+          entry.contents,
+        );
         if (!range) continue;
 
         const startRect = getHighlightStartRect(range);
         if (!startRect) continue;
 
-        const iframeRect = iframeEl.getBoundingClientRect();
-        const absLeft = iframeRect.left + startRect.left;
-        const absRight = iframeRect.left + startRect.right;
-        const absTop = iframeRect.top + startRect.top;
-        const absBottom = iframeRect.top + startRect.bottom;
+        const absLeft = entry.iframeRect.left + startRect.left;
+        const absRight = entry.iframeRect.left + startRect.right;
+        const absTop = entry.iframeRect.top + startRect.top;
+        const absBottom = entry.iframeRect.top + startRect.bottom;
 
         const isVisible =
           absRight >= viewerRect.left - VIEWER_VISIBILITY_MARGIN_PX &&
@@ -440,26 +536,37 @@ export default function HighlightNoteIndicators({
       const btn = buttonRefs.current.get(hl.cfi);
       if (!btn) continue;
       const anchor = nextAnchors.get(hl.cfi);
+      const prev = lastBtnStateRef.current.get(hl.cfi);
       if (anchor) {
-        btn.style.display = "flex";
-        btn.style.transform = `translate3d(${anchor.x - HIT_HALF_PX}px, ${anchor.y - HIT_HALF_PX}px, 0)`;
-      } else {
+        if (!prev || !prev.visible) {
+          btn.style.display = "flex";
+        }
+        if (!prev || !prev.visible || prev.x !== anchor.x || prev.y !== anchor.y) {
+          btn.style.transform = `translate3d(${anchor.x - HIT_HALF_PX}px, ${anchor.y - HIT_HALF_PX}px, 0)`;
+          lastBtnStateRef.current.set(hl.cfi, {
+            visible: true,
+            x: anchor.x,
+            y: anchor.y,
+          });
+        }
+      } else if (!prev || prev.visible) {
         btn.style.display = "none";
+        lastBtnStateRef.current.set(hl.cfi, { visible: false, x: 0, y: 0 });
       }
     }
 
-    const popupCfi = activePopupCfiRef.current;
     if (popupCfi) {
       const anchor = nextAnchors.get(popupCfi);
       if (!anchor) {
         setActivePopupCfi(null);
       } else {
-        updatePopupElementPosition(anchor);
+        updatePopupElementPosition(anchor, popupMetrics);
       }
     }
   }, [rendition, viewerRef, viewportRef, updatePopupElementPosition]);
 
   const scheduleUpdate = useCallback(() => {
+    if (hiddenRef.current || notedHighlightsRef.current.length === 0) return;
     if (rafIdRef.current !== null) return;
     rafIdRef.current = requestAnimationFrame(() => {
       rafIdRef.current = null;
@@ -491,10 +598,10 @@ export default function HighlightNoteIndicators({
     updatePopupElementPosition,
   ]);
 
-  // Track layout, scroll, resize, and iframe outside-click dismissal
+  // Track layout, scroll, resize, and iframe outside-click dismissal (only when notes exist)
   useEffect(() => {
     const viewerEl = viewerRef.current;
-    if (!rendition || !viewerEl) return;
+    if (!rendition || !viewerEl || !hasNotedHighlights) return;
 
     const boundWindows = new WeakSet<Window>();
     const boundDocs = new WeakSet<Document>();
@@ -650,6 +757,7 @@ export default function HighlightNoteIndicators({
     rendition,
     viewerRef,
     viewportRef,
+    hasNotedHighlights,
     scheduleUpdate,
     scheduleSettledUpdates,
     clearSettleTimers,
@@ -703,7 +811,7 @@ export default function HighlightNoteIndicators({
     };
   }, [activePopupCfi, viewerRef, markDismissClick]);
 
-  if (hidden || notedHighlights.length === 0) {
+  if (hidden || !hasNotedHighlights) {
     return null;
   }
 
@@ -721,6 +829,7 @@ export default function HighlightNoteIndicators({
                   buttonRefs.current.set(hl.cfi, el);
                 } else {
                   buttonRefs.current.delete(hl.cfi);
+                  lastBtnStateRef.current.delete(hl.cfi);
                 }
               }}
               type="button"
@@ -808,3 +917,5 @@ export default function HighlightNoteIndicators({
     </>
   );
 }
+
+export default memo(HighlightNoteIndicators);
