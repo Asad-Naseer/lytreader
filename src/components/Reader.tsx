@@ -17,6 +17,7 @@ import {
   createInitialViewerGestureState,
   dataUrlToBlobUrl,
   getPercentageForCfi,
+  isImageOnlyInternalLink,
   getScrollOffsets,
   stopImageScrollMomentum,
   type HeldImageState,
@@ -1010,7 +1011,9 @@ export default function Reader({
         rawTarget?.nodeType === 1
           ? (rawTarget as Element)
           : rawTarget?.parentElement;
-      const isLinkClick = Boolean(targetEl?.closest?.("a[href]"));
+      const linkEl = targetEl?.closest?.("a[href]") ?? null;
+      const isLinkClick =
+        Boolean(linkEl) && !isImageOnlyInternalLink(linkEl);
       if (isLinkClick) {
         clearPendingBarToggleTimer();
         return;

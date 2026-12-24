@@ -16,6 +16,7 @@ import {
   getScrollOffsets,
   lockScrollForHeldImage,
   stopImageScrollMomentum,
+  suppressImageOnlyLinkNavigation,
   type HeldImageState,
   type HighlightGestureState,
   type ImageJsScrollState,
@@ -640,6 +641,7 @@ export const registerDocContentHooks = (
     ctx.lastTapDocRef.current = doc;
     applyThemeToDocument(doc, ctx.themeRef.current);
     applyDefaultAlignmentToDocument(doc);
+    suppressImageOnlyLinkNavigation(doc);
 
     let lastExpandedHeight = 0;
     let expandRafId: number | null = null;

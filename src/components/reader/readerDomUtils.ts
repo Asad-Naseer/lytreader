@@ -456,6 +456,29 @@ export const getImageTarget = (
   return null;
 };
 
+export const isImageOnlyInternalLink = (
+  el: Element | null,
+): el is HTMLAnchorElement => {
+  if (!el || el.tagName.toLowerCase() !== "a") return false;
+  const anchor = el as HTMLAnchorElement;
+  const href = anchor.getAttribute("href");
+  if (!href) return false;
+  if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) return false;
+  if (anchor.textContent?.trim()) return false;
+  return Boolean(anchor.querySelector("img, image"));
+};
+
+// Some EPUBs wrap cover/frontmatter images in links (often back to the nav/TOC).
+// Keep image interactions from triggering that link navigation.
+export const suppressImageOnlyLinkNavigation = (doc: Document) => {
+  doc.querySelectorAll("a[href]").forEach((el) => {
+    if (!isImageOnlyInternalLink(el)) return;
+    el.onclick = (event: MouseEvent) => {
+      event.preventDefault();
+    };
+  });
+};
+
 export const dataUrlToBlobUrl = (dataUrl: string): string | null => {
   try {
     const commaIdx = dataUrl.indexOf(",");
