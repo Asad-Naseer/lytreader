@@ -10,4 +10,4 @@ export const isDesktop = APP_TARGET === "desktop";
 export const isNative = !isWeb;
 
 export const APP_VERSION =
-  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "1.0.2";
+  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "1.0.3";

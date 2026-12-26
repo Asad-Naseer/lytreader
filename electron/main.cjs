@@ -24,6 +24,24 @@ const DROPBOX_REDIRECT_URI = `http://127.0.0.1:${DROPBOX_CALLBACK_PORT}/callback
 
 app.setName("LytReader");
 
+// Chromium's Wayland color management renders dark surfaces washed out on KDE
+// Plasma (e.g. #1c1c1c appears as #222222). Keep SDR colors accurate by default.
+if (process.platform === "linux") {
+  const WAYLAND_COLOR_MANAGER_FEATURE = "WaylandWpColorManagerV1";
+  const disabledFeatures = app.commandLine
+    .getSwitchValue("disable-features")
+    .split(",")
+    .map((feature) => feature.trim())
+    .filter(Boolean);
+  if (!disabledFeatures.includes(WAYLAND_COLOR_MANAGER_FEATURE)) {
+    disabledFeatures.push(WAYLAND_COLOR_MANAGER_FEATURE);
+    app.commandLine.appendSwitch(
+      "disable-features",
+      disabledFeatures.join(","),
+    );
+  }
+}
+
 protocol.registerSchemesAsPrivileged([
   {
     scheme: APP_SCHEME,
