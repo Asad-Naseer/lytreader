@@ -15,6 +15,7 @@ const fsp = require("fs/promises");
 const http = require("http");
 const path = require("path");
 const { autoUpdater } = require("electron-updater");
+const { normalizeReleaseNotes } = require("./releaseNotes.cjs");
 
 const APP_SCHEME = "app";
 const APP_HOST = "lytreader";
@@ -216,24 +217,6 @@ const broadcastUpdaterState = () => {
 const setUpdaterState = (patch) => {
   updaterState = { ...updaterState, ...patch, isPackaged: app.isPackaged };
   broadcastUpdaterState();
-};
-
-const normalizeReleaseNotes = (notes) => {
-  if (!notes) return undefined;
-  if (typeof notes === "string") return notes;
-  if (Array.isArray(notes)) {
-    return notes
-      .map((entry) => {
-        if (entry && typeof entry === "object") {
-          const version = entry.version ? `v${entry.version}\n` : "";
-          return `${version}${entry.note ?? ""}`.trim();
-        }
-        return String(entry ?? "");
-      })
-      .filter(Boolean)
-      .join("\n\n");
-  }
-  return undefined;
 };
 
 const setupAutoUpdater = () => {

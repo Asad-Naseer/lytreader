@@ -73,6 +73,36 @@ notesLines.push(
 );
 const notes = notesLines.join("\n");
 
+// Embed plain-text notes in latest-linux.yml so older AppImages (which read
+// GitHub Atom HTML directly) show clean notes when updating to this release.
+const stripReleaseNotesField = (yaml) => {
+  const kept = [];
+  let skipping = false;
+  for (const line of yaml.replace(/\r\n?/g, "\n").split("\n")) {
+    if (/^releaseNotes:/.test(line)) {
+      skipping = true;
+      continue;
+    }
+    if (skipping && (/^[ \t]/.test(line) || line.trim() === "")) continue;
+    skipping = false;
+    kept.push(line);
+  }
+  return kept.join("\n").trimEnd();
+};
+
+const linuxMetadataPath = resolve(releaseDir, "latest-linux.yml");
+const linuxMetadataBase = stripReleaseNotesField(
+  readFileSync(linuxMetadataPath, "utf8"),
+);
+const linuxReleaseNotes = notes
+  .split("\n")
+  .map((line) => (line ? `  ${line}` : ""))
+  .join("\n");
+writeFileSync(
+  linuxMetadataPath,
+  `${linuxMetadataBase}\nreleaseNotes: |-\n${linuxReleaseNotes}\n`,
+);
+
 const ghArgs = [
   "release",
   "create",
