@@ -1,0 +1,52 @@
+appId: com.lytreader.app
+productName: LytReader
+copyright: Copyright © 2026 Asad Naseer
+directories:
+  output: dist-electron
+  buildResources: build
+files:
+  - dist-desktop/**/*
+  - electron/**/*
+  - package.json
+  - build/icon.png
+  - "!node_modules/@capacitor/**"
+  - "!node_modules/@capacitor*/**"
+  - "!node_modules/electron/**"
+  - "!node_modules/electron-builder/**"
+  - "!node_modules/@fontsource/**"
+  - "!node_modules/epubjs/**"
+  - "!node_modules/react/**"
+  - "!node_modules/react-dom/**"
+  - "!node_modules/scheduler/**"
+  - "!node_modules/localforage/**"
+  - "!node_modules/dropbox/**"
+  - "!node_modules/tachyons/**"
+  - "!node_modules/@realtimex/**"
+  - "!node_modules/onnxruntime-web/**"
+  - "!node_modules/vite-plugin-pwa/**"
+  - "!node_modules/workbox-*/**"
+asar: true
+linux:
+  target:
+    - target: AppImage
+      arch:
+        - x64
+  category: Office
+  icon: build/icon.png
+  executableName: lytreader
+  artifactName: LytReader-${version}-x86_64.${ext}
+  synopsis: Offline EPUB reader
+  description: LytReader is a local-first EPUB reader with offline support, Dropbox sync, and neural Read Aloud.
+  desktop:
+    entry:
+      Name: LytReader
+      Comment: Offline EPUB reader
+      Categories: Office;Viewer;
+      StartupWMClass: LytReader
+appImage:
+  artifactName: LytReader-${version}-x86_64.${ext}
+publish:
+  provider: github
+  owner: Asad-Naseer
+  repo: lytreader
+  releaseType: release
