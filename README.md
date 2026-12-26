@@ -2,13 +2,13 @@
 
 A minimal, local-first EPUB web reader featuring Paged & Scrolled modes, offline PWA support, Dropbox sync, and neural Read Aloud.
 
-## Try It Online
+## Download / Try Online
 
-**[Open LytReader in your browser](https://asad-naseer.github.io/lytreader/)**
+- **Linux (x64):** [Download the latest AppImage](https://github.com/Asad-Naseer/lytreader/releases/latest) — run `chmod +x LytReader-*.AppImage`, then open it.
+- **Android (8.0+):** [Download the latest APK](https://github.com/Asad-Naseer/lytreader/releases/latest) — allow installs from unknown sources when prompted.
+- **Windows, macOS, Linux, Android, iOS:** [Open LytReader online](https://asad-naseer.github.io/lytreader/) — works in any modern browser; install it as a PWA for offline use.
 
-* **Works anywhere:** Use it online on **Windows, macOS, Linux, Android, or iOS** in any modern browser. On Windows/desktop you can install it as a standalone PWA from Chrome or Edge (**Install App**).
-* **Offline use:** After opening the app once, install it from your browser (**Install App** / **Add to Home Screen**) to use it completely offline.
-* **Local-first:** Books, progress, highlights, and reading stats are stored locally in your browser (`localForage`)—no account required unless you want cloud sync.
+Linux and Android builds update from within the app (**Library sidebar → Updates**). Books, progress, highlights, and stats stay on your device unless you connect Dropbox.
 
 ---
 
@@ -50,14 +50,6 @@ The same codebase also builds native clients:
 - **Android APK** (Capacitor, Android 8.0 / API 26+, sideloaded APK updates via in-app download + Android installer prompt)
 
 Both native builds check for updates on startup, ask before downloading, and keep an **Updates** section in the library sidebar so a declined update can be downloaded/installed later.
-
-### Downloads
-
-Get the latest builds from **[GitHub Releases](https://github.com/Asad-Naseer/lytreader/releases/latest)**:
-
-- **Linux x64:** Download `LytReader-<version>-x86_64.AppImage`, make it executable (`chmod +x LytReader-*.AppImage`), and run it. No installation required. If your distro lacks FUSE 2, install `fuse2` or launch with `--appimage-extract-and-run` (in-app updates require launching the AppImage file directly).
-- **Android 8.0+:** Download `LytReader-<version>.apk`, allow installs from unknown sources when prompted, and open it. Updates can be checked and installed from within the app (Android will show its installer confirmation).
-- **Windows, macOS, iOS, and everything else:** Use the [web app](https://asad-naseer.github.io/lytreader/) — it works in any modern browser and can be installed as an offline PWA. There is no native Windows build yet.
 
 ### Local native builds
 
