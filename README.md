@@ -41,9 +41,44 @@ Press `/` anywhere in the app to open the shortcuts modal.
 
 ---
 
+## Native Apps (Linux AppImage + Android APK)
+
+The same codebase also builds native clients:
+
+- **Linux x64 AppImage** (Electron + `electron-updater`, published via GitHub Releases)
+- **Android APK** (Capacitor, Android 8.0 / API 26+, sideloaded APK updates via in-app download + Android installer prompt)
+
+Both native builds check for updates on startup, ask before downloading, and keep an **Updates** section in the library sidebar so a declined update can be downloaded/installed later.
+
+### Local native builds
+
+```bash
+bun install
+bun run appimage   # -> release/LytReader-<version>-x86_64.AppImage + release/latest-linux.yml
+bun run apk        # -> release/LytReader-<version>.apk + release/android-latest.json
+```
+
+Prerequisites for the local Android build: JDK 21, Android SDK (platform 37 / build-tools 37, platform-tools) and Node.js 24+ for the Capacitor CLI. The Android release signing key lives outside the repository at `~/.config/lytreader/android/` (`lytreader-release.keystore` + `keystore.properties`); back that folder up — losing it prevents signing accepted APK updates.
+
+Image saving: Linux saves to `~/Pictures/LytReader/<BookName>/`; Android saves to `Pictures/LytReader/<BookName>/` (MediaStore Images, visible in Gallery). Backup export uses a native Save dialog on Linux and Documents + the share sheet on Android. On Linux distributions without FUSE 2 (package `fuse2`), install it or launch the AppImage with `--appimage-extract-and-run` (self-update requires launching the AppImage file directly).
+
+### Dropbox OAuth redirect URIs
+
+Register these in the Dropbox App Console alongside the existing web URI:
+
+- Web: `https://asad-naseer.github.io/lytreader/` (unchanged)
+- Linux/Electron loopback: `http://127.0.0.1:53682/callback`
+- Android deep link: `lytreader://oauth`
+
+### Publishing a release (only after testing)
+
+Bump `version` in `package.json`, `versionName` and `versionCode` in `android/app/build.gradle`, rebuild both targets, then run `bun run publish:release` to create the GitHub Release `v<version>` with the AppImage, `latest-linux.yml`, APK and `android-latest.json`. Pushing the release assets to GitHub is what makes in-app updates discoverable.
+
+---
+
 ## Tech Stack
 
-React 19 · TypeScript · Vite · Tailwind CSS · `epub.js` · `localForage` · Dropbox SDK · `@realtimex/piper-tts-web` (`onnxruntime-web`) · `vite-plugin-pwa`
+React 19 · TypeScript · Vite · Tailwind CSS · `epub.js` · `localForage` · Dropbox SDK · `@realtimex/piper-tts-web` (`onnxruntime-web`) · `vite-plugin-pwa` · Electron · Capacitor
 
 ---
 
