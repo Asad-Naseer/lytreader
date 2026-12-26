@@ -110,6 +110,15 @@ body {
   min-height: 100%;
 }
 
+/* Electron on Linux draws a large light viewport scrollbar even over the dark library. */
+html.app-desktop {
+  scrollbar-width: none;
+}
+
+html.app-desktop::-webkit-scrollbar {
+  display: none;
+}
+
 body {
   font-family: var(--font-sans);
   background-color: #121212;
