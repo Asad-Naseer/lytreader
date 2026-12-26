@@ -25,7 +25,7 @@ interface SaveMenuState {
 
 const MIN_SCALE = 1;
 const MAX_SCALE = 8;
-const LONG_PRESS_MS = 550;
+const LONG_PRESS_MS = 380;
 const TAP_SLOP_PX = 7;
 
 const clamp = (value: number, min: number, max: number) =>
@@ -552,10 +552,14 @@ export default function ImageViewerModal({
       {menu && (
         <div
           className="absolute inset-0 z-20"
-          onClick={() => setMenu(null)}
-          onContextMenu={(e) => {
+          onPointerDown={(e) => {
             e.preventDefault();
             setMenu(null);
+          }}
+          onContextMenu={(e) => {
+            // A touch long-press can emit a contextmenu event after the menu
+            // already opened; swallow it instead of closing the menu.
+            e.preventDefault();
           }}
         >
           <div

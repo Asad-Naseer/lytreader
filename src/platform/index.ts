@@ -172,7 +172,7 @@ export async function saveImageFile(
 ): Promise<SaveImageResultInfo> {
   if (isWeb) {
     downloadBlobInBrowser(blob, fileName);
-    return { saved: true };
+    return { saved: true, message: "Image downloaded" };
   }
 
   if (isDesktop) {

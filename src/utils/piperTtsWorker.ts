@@ -106,6 +106,95 @@ const postProgress = (
   });
 };
 
+const downloadVoiceToOpfs = async (
+  requestId: number,
+  voiceId: string,
+): Promise<boolean> => {
+  const internals = tts as unknown as {
+    HF_BASE?: string;
+    PATH_MAP?: Record<string, string>;
+  };
+  const base = internals.HF_BASE;
+  const path = internals.PATH_MAP?.[voiceId];
+  if (!base || !path || !navigator.storage?.getDirectory) return false;
+
+  const root = await navigator.storage.getDirectory();
+  const dir = await root.getDirectoryHandle("piper", { create: true });
+
+  const fetchToOpfs = async (url: string, reportProgress: boolean) => {
+    const res = await fetch(url);
+    if (!res.ok || !res.body) {
+      throw new Error(`Failed to download voice file (${res.status}).`);
+    }
+    const total = Number(res.headers.get("Content-Length") ?? 0) || 0;
+    const name = url.split("/").at(-1) as string;
+    const partName = `${name}.part`;
+    const fileHandle = await dir.getFileHandle(partName, { create: true });
+    const writable = await fileHandle.createWritable();
+    let loaded = 0;
+    try {
+      const reader = res.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        await writable.write(value);
+        loaded += value.byteLength;
+        if (reportProgress) {
+          postProgress(requestId, voiceId, { url, total, loaded });
+        }
+      }
+      await writable.close();
+    } catch (err) {
+      try {
+        await writable.abort();
+      } catch {
+        // ignore
+      }
+      await dir.removeEntry(partName).catch(() => {});
+      throw err;
+    }
+
+    try {
+      await dir.removeEntry(name);
+    } catch {
+      // No existing cache entry
+    }
+    const move = (fileHandle as unknown as { move?: (name: string) => Promise<void> })
+      .move;
+    if (typeof move === "function") {
+      try {
+        await move.call(fileHandle, name);
+        return;
+      } catch {
+        // Fall through to copy + rewrite
+      }
+    }
+    // Fallback for browsers without FileSystemFileHandle.move()
+    const blob = await fileHandle.getFile();
+    const finalHandle = await dir.getFileHandle(name, { create: true });
+    const finalWritable = await finalHandle.createWritable();
+    try {
+      await finalWritable.write(blob);
+      await finalWritable.close();
+    } catch (err) {
+      try {
+        await finalWritable.abort();
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
+    await dir.removeEntry(partName).catch(() => {});
+  };
+
+  await Promise.all([
+    fetchToOpfs(`${base}/${path}`, true),
+    fetchToOpfs(`${base}/${path}.json`, false),
+  ]);
+  return true;
+};
+
 const ensureSession = async (
   requestId: number,
   voiceId: string,
@@ -126,9 +215,12 @@ const ensureSession = async (
       stage: "downloading",
     });
 
-    await tts.download(typedVoiceId, (progress) => {
-      postProgress(requestId, voiceId, progress);
-    });
+    const handled = await downloadVoiceToOpfs(requestId, voiceId);
+    if (!handled) {
+      await tts.download(typedVoiceId, (progress) => {
+        postProgress(requestId, voiceId, progress);
+      });
+    }
   }
 
   if (requestId < minValidRequestId) {
