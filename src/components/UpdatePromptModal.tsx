@@ -1,14 +1,15 @@
 import { useEffect } from "react";
 import { isAndroid, registerBackHandler } from "../platform";
 import type { AppUpdaterController } from "../platform/useAppUpdater";
+import type { ShelfTheme } from "../theme";
 
 interface UpdatePromptModalProps {
-  isLight: boolean;
+  theme: ShelfTheme;
   updater: AppUpdaterController;
 }
 
 export default function UpdatePromptModal({
-  isLight,
+  theme,
   updater,
 }: UpdatePromptModalProps) {
   const { state, promptOpen, dismissPrompt, downloadUpdate, installUpdate, checkForUpdates } =
@@ -53,9 +54,7 @@ export default function UpdatePromptModal({
   return (
     <div
       onClick={dismissPrompt}
-      className={`${
-        isLight ? "theme-light" : "theme-dark"
-      } fixed inset-0 z-[90] neo-overlay p-4 flex items-center justify-center`}
+      className={`theme-${theme} fixed inset-0 z-[90] neo-overlay p-4 flex items-center justify-center`}
       style={{
         paddingTop: "max(1rem, env(safe-area-inset-top))",
         paddingBottom: "max(1rem, env(safe-area-inset-bottom))",

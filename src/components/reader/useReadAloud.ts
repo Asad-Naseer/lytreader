@@ -21,6 +21,7 @@ import type {
 } from "../../utils/piperTtsWorker";
 import { isNative } from "../../platform/target";
 import type { ReadingMode } from "./readerUtils";
+import type { ShelfTheme } from "../../theme";
 
 const SILENT_WAV_DATA_URI =
   "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
@@ -37,7 +38,7 @@ interface UseReadAloudParams {
   rendition: any;
   viewerRef: { readonly current: HTMLDivElement | null };
   activeContentsRef: { current: any };
-  theme: "dark" | "light";
+  theme: ShelfTheme;
   fontSize: number;
   readingMode: ReadingMode;
   currentChapter: string;
@@ -79,7 +80,7 @@ export function useReadAloud({
 
   const bookRef = useRef<any>(book);
   const renditionRef = useRef<any>(rendition);
-  const themeRef = useRef<"dark" | "light">(theme);
+  const themeRef = useRef<ShelfTheme>(theme);
   const readingModeRef = useRef<ReadingMode>(readingMode);
   const onOpenPlayerRef = useRef<(() => void) | undefined>(onOpenPlayer);
   bookRef.current = book;

@@ -4,10 +4,11 @@ import {
   registerBackHandler,
   saveImageFile,
 } from "../platform";
+import type { ShelfTheme } from "../theme";
 
 interface ImageViewerModalProps {
   url: string;
-  isLight: boolean;
+  theme: ShelfTheme;
   bookTitle?: string;
   onClose: () => void;
 }
@@ -72,7 +73,7 @@ const extensionForMime = (mime: string): string => {
 
 export default function ImageViewerModal({
   url,
-  isLight,
+  theme,
   bookTitle,
   onClose,
 }: ImageViewerModalProps) {
@@ -496,9 +497,7 @@ export default function ImageViewerModal({
 
   return (
     <div
-      className={`${
-        isLight ? "theme-light" : "theme-dark"
-      } fixed inset-0 z-[80] select-none overflow-hidden`}
+      className={`theme-${theme} fixed inset-0 z-[80] select-none overflow-hidden`}
       style={{ backgroundColor: "rgba(0, 0, 0, 0.94)" }}
       role="dialog"
       aria-modal="true"

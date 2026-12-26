@@ -299,6 +299,64 @@ public class LytReaderNativePlugin extends Plugin {
     }
 
     /* ---------------------------------------------------------------------- */
+    /* Themed in-app browser (Chrome Custom Tabs)                             */
+    /* ---------------------------------------------------------------------- */
+
+    @PluginMethod
+    public void openBrowser(PluginCall call) {
+        final String url = call.getString("url");
+        if (url == null || url.trim().isEmpty()) {
+            call.reject("Missing URL.");
+            return;
+        }
+        try {
+            Uri parsed = Uri.parse(url);
+            String scheme = parsed.getScheme();
+            if (!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme)) {
+                call.reject("Unsupported URL protocol.");
+                return;
+            }
+        } catch (Exception error) {
+            call.reject("Invalid URL.");
+            return;
+        }
+
+        final String theme = call.getString("theme", "dark");
+        final String mode = call.getString("mode", "web");
+        try {
+            Class<?> target = "auth".equals(mode)
+                ? ThemedBrowserActivity.class
+                : InAppWebBrowserActivity.class;
+            Intent intent = new Intent(getContext(), target);
+            intent.putExtra("url", url);
+            intent.putExtra("theme", theme);
+            intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            call.resolve();
+        } catch (Exception error) {
+            call.reject(
+                error.getMessage() != null ? error.getMessage() : "Could not open browser."
+            );
+        }
+    }
+
+    @PluginMethod
+    public void closeBrowser(PluginCall call) {
+        InAppWebBrowserActivity.finishActive();
+        try {
+            Intent intent = new Intent(getContext(), ThemedBrowserActivity.class);
+            intent.putExtra("close", true);
+            intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+        } catch (Exception ignored) {
+            // Browser activity may already be gone.
+        }
+        call.resolve();
+    }
+
+    /* ---------------------------------------------------------------------- */
     /* Native JSON fetch (avoids WebView CORS restrictions)                   */
     /* ---------------------------------------------------------------------- */
 

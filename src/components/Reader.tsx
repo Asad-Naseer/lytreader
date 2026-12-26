@@ -60,6 +60,14 @@ import ReaderSidebar from "./reader/ReaderSidebar";
 import ReaderContextCard from "./reader/ReaderContextCard";
 import ImageViewerModal from "./ImageViewerModal";
 import { openExternalUrl, registerBackHandler } from "../platform";
+import {
+  getNextShelfTheme,
+  getToggledLightDarkTheme,
+  isShelfTheme,
+  READER_THEME_COLORS,
+  type DarkShelfTheme,
+  type ShelfTheme,
+} from "../theme";
 
 interface readerProps {
   bookData: Book;
@@ -69,8 +77,9 @@ interface readerProps {
   showKeybinds?: boolean;
   onOpenKeybinds?: () => void;
   onCloseKeybinds?: () => void;
-  initialTheme?: "dark" | "light";
-  onThemeChange?: (theme: "dark" | "light") => void;
+  initialTheme?: ShelfTheme;
+  lastDarkTheme?: DarkShelfTheme;
+  onThemeChange?: (theme: ShelfTheme) => void;
 }
 
 const MOUSE_DBLCLICK_GUARD_MS = 150;
@@ -109,6 +118,7 @@ export default function Reader({
   onOpenKeybinds,
   onCloseKeybinds,
   initialTheme,
+  lastDarkTheme = "dark",
   onThemeChange,
 }: readerProps) {
   // Global book search states
@@ -213,10 +223,10 @@ export default function Reader({
   fontSizeRef.current = fontSize;
   const appliedRenditionFontSizeRef = useRef<number | null>(null);
   const [showFontMenu, setShowFontMenu] = useState<boolean>(false);
-  const [theme, setTheme] = useState<"dark" | "light">(
+  const [theme, setTheme] = useState<ShelfTheme>(
     initialTheme ?? "dark",
   );
-  const themeRef = useRef<"dark" | "light">(theme);
+  const themeRef = useRef<ShelfTheme>(theme);
   themeRef.current = theme;
   const isLight = theme === "light";
 
@@ -1652,20 +1662,21 @@ export default function Reader({
 
     registerDocContentHooks(newRendition, gesturesCtx);
 
+    const readerBodyColor = READER_THEME_COLORS[themeRef.current].fg;
     newRendition.themes.default({
       body: isPaginated
         ? {
           "-webkit-touch-callout": "none",
           "caret-color": "transparent",
           outline: "none",
-          color: "#c2c2c2",
+          color: readerBodyColor,
           "max-width": "none !important",
         }
         : {
           "-webkit-touch-callout": "none",
           "caret-color": "transparent",
           outline: "none",
-          color: "#c2c2c2",
+          color: readerBodyColor,
           "max-width": "1000px !important",
           margin: "0 auto !important",
           padding: "0 10px !important",
@@ -1689,15 +1700,15 @@ export default function Reader({
       },
     });
 
-    const initialLightTheme = themeRef.current === "light";
+    const initialReaderTheme = READER_THEME_COLORS[themeRef.current];
     newRendition.themes.override(
       "background",
-      initialLightTheme ? "#fbf5e6" : "#1c1c1c",
+      initialReaderTheme.bg,
       true,
     );
     newRendition.themes.override(
       "color",
-      initialLightTheme ? "#2b2b2b" : "#c2c2c2",
+      initialReaderTheme.fg,
       true,
     );
     newRendition.themes.fontSize(`${fontSizeRef.current}%`);
@@ -1729,7 +1740,7 @@ export default function Reader({
           : null;
       if (prePending) {
         pendingSyncUpdateRef.current = null;
-        if (prePending.theme === "dark" || prePending.theme === "light") {
+        if (isShelfTheme(prePending.theme)) {
           syncAppliedThemeRef.current = true;
           setTheme(prePending.theme);
         }
@@ -1787,7 +1798,7 @@ export default function Reader({
         const preItems: string[] = [];
         if (prePending.progressCfi) preItems.push("book position");
         if (prePending.highlightsUpdated) preItems.push("highlights");
-        if (prePending.theme === "dark" || prePending.theme === "light") {
+        if (isShelfTheme(prePending.theme)) {
           preItems.push("theme");
         }
         if (preItems.length > 0) {
@@ -2138,15 +2149,15 @@ export default function Reader({
   useEffect(() => {
     if (!rendition) return;
 
-    const isLightTheme = theme === "light";
+    const readerThemeColors = READER_THEME_COLORS[theme];
     rendition.themes.override(
       "background",
-      isLightTheme ? "#fbf5e6" : "#1c1c1c",
+      readerThemeColors.bg,
       true,
     );
     rendition.themes.override(
       "color",
-      isLightTheme ? "#2b2b2b" : "#c2c2c2",
+      readerThemeColors.fg,
       true,
     );
 
@@ -2288,12 +2299,18 @@ export default function Reader({
   };
 
   const toggleTheme = () => {
-    const nextTheme = theme === "dark" ? "light" : "dark";
+    const nextTheme = getNextShelfTheme(theme);
     setTheme(nextTheme);
     void localforage.setItem("reader-theme", nextTheme);
     void touchSettingsMeta("theme");
   };
-  toggleThemeRef.current = toggleTheme;
+  const toggleLightDarkTheme = () => {
+    const nextTheme = getToggledLightDarkTheme(theme, lastDarkTheme);
+    setTheme(nextTheme);
+    void localforage.setItem("reader-theme", nextTheme);
+    void touchSettingsMeta("theme");
+  };
+  toggleThemeRef.current = toggleLightDarkTheme;
 
   const handleChangeReadingMode = (nextMode: ReadingMode) => {
     if (nextMode === readingMode) return;
@@ -2379,7 +2396,7 @@ export default function Reader({
       readingModeRef.current === "paginated"
         ? getEpubContainerScrollLeft()
         : null;
-    void openExternalUrl(searchUrl);
+    void openExternalUrl(searchUrl, theme);
     closeContextUI();
   };
 
@@ -2534,7 +2551,7 @@ export default function Reader({
   return (
     <div
       ref={readerContainerRef}
-      className={`theme-${isLight ? "light" : "dark"} neo-reader-paper absolute inset-0 overflow-hidden`}
+      className={`theme-${theme} neo-reader-paper absolute inset-0 overflow-hidden`}
       style={{
         paddingTop: "env(safe-area-inset-top)",
         paddingBottom: "env(safe-area-inset-bottom)",
@@ -2819,7 +2836,7 @@ export default function Reader({
       {photoViewerUrl && (
         <ImageViewerModal
           url={photoViewerUrl}
-          isLight={isLight}
+          theme={theme}
           bookTitle={bookData.name.replace(/\.epub$/i, "")}
           onClose={() => setPhotoViewerUrl(null)}
         />

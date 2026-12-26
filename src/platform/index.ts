@@ -1,6 +1,7 @@
 import { APP_TARGET, APP_VERSION, isAndroid, isDesktop, isNative, isWeb } from "./target";
 import { getElectronBridge } from "./electronBridge";
 import { LytReaderNative } from "./nativePlugin";
+import type { ShelfTheme } from "../theme";
 
 export { APP_TARGET, APP_VERSION, isAndroid, isDesktop, isNative, isWeb };
 
@@ -25,7 +26,10 @@ export interface CopyImageResultInfo {
 /* External links                                                             */
 /* -------------------------------------------------------------------------- */
 
-export async function openExternalUrl(url: string): Promise<void> {
+export async function openExternalUrl(
+  url: string,
+  theme: ShelfTheme = "dark",
+): Promise<void> {
   if (isWeb) {
     window.open(url, "_blank", "noopener,noreferrer");
     return;
@@ -34,7 +38,7 @@ export async function openExternalUrl(url: string): Promise<void> {
   if (isDesktop) {
     const bridge = getElectronBridge();
     if (bridge) {
-      await bridge.openExternal(url);
+      await bridge.openExternal(url, theme);
       return;
     }
     window.open(url, "_blank", "noopener,noreferrer");
@@ -42,8 +46,7 @@ export async function openExternalUrl(url: string): Promise<void> {
   }
 
   if (isAndroid) {
-    const { Browser } = await import("@capacitor/browser");
-    await Browser.open({ url });
+    await LytReaderNative.openBrowser({ url, theme });
   }
 }
 

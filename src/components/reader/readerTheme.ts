@@ -1,3 +1,5 @@
+import { READER_THEME_COLORS, type ShelfTheme } from "../../theme";
+
 const READER_THEME_STYLE_ID = "lyt-reader-theme-style";
 export const READER_THEME_SELECTOR = "html:not(#__lyt_0):not(#__lyt_1)";
 const READER_COLOR_ATTR = "data-lyt-color";
@@ -46,7 +48,7 @@ interface DocThemeColorCache {
 }
 
 const docThemeColorCache = new WeakMap<Document, DocThemeColorCache>();
-const docAppliedTheme = new WeakMap<Document, "dark" | "light">();
+const docAppliedTheme = new WeakMap<Document, ShelfTheme>();
 
 const parseCssColor = (value: string | null | undefined): RgbaColor | null => {
   if (!value) return null;
@@ -548,17 +550,16 @@ const buildDocThemeColorCache = (doc: Document): DocThemeColorCache => {
 
 export const applyThemeToDocument = (
   doc: Document | null | undefined,
-  activeTheme: "dark" | "light",
+  activeTheme: ShelfTheme,
 ) => {
   if (!doc?.documentElement) return;
 
-  const isLightTheme = activeTheme === "light";
-  const bg = isLightTheme ? "#fbf5e6" : "#1c1c1c";
-  const bgRgb = isLightTheme
-    ? { r: 251, g: 245, b: 230 }
-    : { r: 28, g: 28, b: 28 };
-  const fg = isLightTheme ? "#2b2b2b" : "#c2c2c2";
-  const minContrast = isLightTheme ? 2.8 : 4.5;
+  const themeColors = READER_THEME_COLORS[activeTheme];
+  const isLightTheme = themeColors.isLight;
+  const bg = themeColors.bg;
+  const bgRgb = themeColors.bgRgb;
+  const fg = themeColors.fg;
+  const minContrast = themeColors.minContrast;
 
   let styleEl = doc.getElementById(
     READER_THEME_STYLE_ID,

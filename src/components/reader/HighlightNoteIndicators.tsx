@@ -9,6 +9,7 @@ import {
 } from "react";
 import { EpubCFI } from "epubjs";
 import { registerBackHandler } from "../../platform";
+import type { ShelfTheme } from "../../theme";
 import type { HighlightItem, ReadingMode } from "./readerUtils";
 
 interface HighlightNoteIndicatorsProps {
@@ -20,7 +21,7 @@ interface HighlightNoteIndicatorsProps {
   isLight: boolean;
   readingMode: ReadingMode;
   fontSize: number;
-  theme: "dark" | "light";
+  theme: ShelfTheme;
   showHeaderFooter: boolean;
   showTtsBar: boolean;
   hidden: boolean;

@@ -16,6 +16,8 @@ import {
   sortBooksList,
 } from "../utils/sync";
 import type { Book, BookSummary, ShelfTheme } from "../App";
+import { getNextShelfTheme, getShelfThemeLabel } from "../theme";
+import ThemeIcon from "./ThemeIcon";
 
 interface NavigationProps {
   setBooks: React.Dispatch<React.SetStateAction<BookSummary[]>>;
@@ -36,7 +38,7 @@ interface NavigationProps {
 interface KeybindsModalProps {
   isOpen: boolean;
   onClose: () => void;
-  isLight: boolean;
+  theme: ShelfTheme;
 }
 
 interface KeybindEntry {
@@ -58,7 +60,7 @@ const renderKeyCombo = (keys: string[]) => (
   </div>
 );
 
-export function KeybindsModal({ isOpen, onClose, isLight }: KeybindsModalProps) {
+export function KeybindsModal({ isOpen, onClose, theme }: KeybindsModalProps) {
   useEffect(() => {
     if (!isOpen) return;
     return registerBackHandler(() => {
@@ -136,9 +138,7 @@ export function KeybindsModal({ isOpen, onClose, isLight }: KeybindsModalProps) 
   return (
     <div
       onClick={onClose}
-      className={`${
-        isLight ? "theme-light" : "theme-dark"
-      } fixed inset-0 z-[60] neo-overlay p-4 flex items-center justify-center`}
+      className={`theme-${theme} fixed inset-0 z-[60] neo-overlay p-4 flex items-center justify-center`}
       style={{
         paddingTop: "max(1rem, env(safe-area-inset-top))",
         paddingBottom: "max(1rem, env(safe-area-inset-bottom))",
@@ -226,7 +226,8 @@ function Navigation({
   const [showSidebar, setShowSidebar] = useState(false);
   const [showSearchBar, setShowSearchBar] = useState(false);
 
-  const isLight = shelfTheme === "light";
+  const nextTheme = getNextShelfTheme(shelfTheme);
+  const nextThemeLabel = getShelfThemeLabel(nextTheme);
 
   useEffect(() => {
     if (showSearchBar) {
@@ -636,56 +637,29 @@ function Navigation({
                 <p className="neo-label px-1">Appearance</p>
                 <button
                   type="button"
-                  role="switch"
-                  aria-checked={isLight}
+                  aria-label={`Switch to ${nextThemeLabel}`}
                   onClick={onToggleShelfTheme}
                   className="neo-btn neo-btn--between w-full"
                 >
                   <span className="flex items-center gap-2.5 truncate">
                     <span className="w-7 h-7 rounded-neo border-2 border-neo-border bg-neo-accent text-neo-accent-ink flex items-center justify-center shrink-0">
-                      {isLight ? (
-                        <svg
-                          className="w-4 h-4 shrink-0"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2.2"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        >
-                          <circle cx="12" cy="12" r="4" />
-                          <path d="M12 2v2" />
-                          <path d="M12 20v2" />
-                          <path d="m4.93 4.93 1.41 1.41" />
-                          <path d="m17.66 17.66 1.41 1.41" />
-                          <path d="M2 12h2" />
-                          <path d="M20 12h2" />
-                          <path d="m6.34 17.66-1.41 1.41" />
-                          <path d="m19.07 4.93-1.41 1.41" />
-                        </svg>
-                      ) : (
-                        <svg
-                          className="w-4 h-4 shrink-0"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2.2"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        >
-                          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
-                        </svg>
-                      )}
+                      <ThemeIcon theme={nextTheme} />
                     </span>
-                    <span className="truncate">Light Mode</span>
+                    <span className="truncate">{nextThemeLabel}</span>
                   </span>
 
-                  <span
-                    className={`neo-switch ${isLight ? "is-on" : ""}`}
+                  <svg
+                    className="w-4 h-4 shrink-0"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
                     aria-hidden="true"
                   >
-                    <span className="neo-switch__thumb" />
-                  </span>
+                    <polyline points="9 18 15 12 9 6" />
+                  </svg>
                 </button>
               </div>
 

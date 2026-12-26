@@ -49,9 +49,18 @@ export interface DownloadProgressEvent {
   percent: number;
 }
 
+export interface OpenBrowserOptions {
+  url: string;
+  theme: "dark" | "soft-dark" | "light";
+  /** "auth" keeps OAuth in Chrome Custom Tabs; "web" uses the themed in-app WebView. */
+  mode?: "web" | "auth";
+}
+
 export interface LytReaderNativePlugin {
   saveImage(options: SaveImageOptions): Promise<SaveImageResult>;
   copyImage(options: CopyImageOptions): Promise<CopyImageResult>;
+  openBrowser(options: OpenBrowserOptions): Promise<void>;
+  closeBrowser(): Promise<void>;
   fetchJson(options: FetchJsonOptions): Promise<Record<string, unknown>>;
   downloadApk(options: DownloadApkOptions): Promise<DownloadApkResult>;
   installApk(): Promise<InstallApkResult>;

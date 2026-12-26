@@ -2,6 +2,8 @@ import type { Dropbox } from "dropbox";
 import { isAndroid, isDesktop, isWeb } from "../platform/target";
 import { getElectronBridge } from "../platform/electronBridge";
 import { getNativeLaunchUrl } from "../platform";
+import { LytReaderNative } from "../platform/nativePlugin";
+import type { ShelfTheme } from "../theme";
 
 const CLIENT_ID = "m8vpwemeau3ud7u";
 const ANDROID_REDIRECT_URI = "lytreader://oauth";
@@ -121,8 +123,7 @@ export const handleDropboxAuthCallbackUrl = async (
   if (!isDropboxOAuthCallbackUrl(rawUrl)) return null;
 
   try {
-    const { Browser } = await import("@capacitor/browser");
-    await Browser.close();
+    await LytReaderNative.closeBrowser();
   } catch {
     // The browser tab may already be closed when the activity was recreated.
   }
@@ -132,7 +133,9 @@ export const handleDropboxAuthCallbackUrl = async (
 
 // Start OAuth 2.0 PKCE flow with offline access (gives a long-lived refresh token).
 // Returns true if the flow completed inline (desktop loopback); web/Android navigate away.
-export const startDropboxAuth = async (): Promise<boolean> => {
+export const startDropboxAuth = async (
+  theme: ShelfTheme = "dark",
+): Promise<boolean> => {
   try {
     const redirectUri = getDropboxRedirectUri();
     const { DropboxAuth } = await import("dropbox");
@@ -170,8 +173,11 @@ export const startDropboxAuth = async (): Promise<boolean> => {
     }
 
     if (isAndroid) {
-      const { Browser } = await import("@capacitor/browser");
-      await Browser.open({ url: authUrl.toString() });
+      await LytReaderNative.openBrowser({
+        url: authUrl.toString(),
+        theme,
+        mode: "auth",
+      });
       return false;
     }
 

@@ -13,13 +13,25 @@ import Shelf from "./components/Shelf.tsx";
 import localforage from "localforage";
 import UpdatePromptModal from "./components/UpdatePromptModal";
 import {
+  getNextShelfTheme,
+  getToggledLightDarkTheme,
+  isShelfTheme,
+  normalizeDarkShelfTheme,
+  type DarkShelfTheme,
+  type ShelfTheme,
+} from "./theme";
+export type { ShelfTheme } from "./theme";
+import { InAppBrowserBar } from "./components/InAppBrowserBar";
+import {
   applySystemBarsTheme,
   exitNativeApp,
   initNativePlatform,
+  isDesktop,
   isNative,
   onOpenUrl,
   setRootBackHandler,
 } from "./platform";
+import { getElectronBridge } from "./platform/electronBridge";
 import { useAppUpdater } from "./platform/useAppUpdater";
 import {
   initDropboxAuth,
@@ -55,14 +67,12 @@ export type Book = BookSummary & {
   data: ArrayBuffer;
 };
 
-export type ShelfTheme = "dark" | "light";
-
 export interface ReaderSyncUpdate {
   id: number;
   bookId: string;
   progressCfi?: string;
   highlightsUpdated?: boolean;
-  theme?: "dark" | "light";
+  theme?: ShelfTheme;
 }
 
 interface SyncToastState {
@@ -71,6 +81,7 @@ interface SyncToastState {
 }
 
 const THEME_KEY = "reader-theme";
+const LAST_DARK_THEME_KEY = "reader-last-dark-theme";
 const LEGACY_SHELF_THEME_KEY = "shelf-theme";
 const COVER_CHECKED_KEY = "lytreader-cover-checked-v2";
 const PAGE_SESSION_ID = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -187,6 +198,8 @@ function App() {
   );
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [theme, setTheme] = useState<ShelfTheme>("dark");
+  const [lastDarkTheme, setLastDarkTheme] =
+    useState<DarkShelfTheme>("dark");
   const [showKeybinds, setShowKeybinds] = useState<boolean>(false);
 
   const [isLoggedInDropbox, setIsLoggedInDropbox] = useState<boolean>(false);
@@ -416,11 +429,13 @@ function App() {
       setPinnedIds(pinned);
       setBookStats(stats);
 
-      if (
-        result.appliedChanges.theme === "dark" ||
-        result.appliedChanges.theme === "light"
-      ) {
-        setTheme(result.appliedChanges.theme);
+      if (isShelfTheme(result.appliedChanges.theme)) {
+        const nextTheme = result.appliedChanges.theme;
+        setTheme(nextTheme);
+        if (nextTheme !== "light") {
+          setLastDarkTheme(nextTheme);
+          void localforage.setItem(LAST_DARK_THEME_KEY, nextTheme);
+        }
       }
 
       const deletedSet = new Set(result.deletedBookIds);
@@ -544,26 +559,38 @@ function App() {
 
     const initApp = async () => {
       try {
-        const [keys, savedTheme, legacyShelfTheme] = await Promise.all([
-          localforage.keys(),
-          localforage.getItem<ShelfTheme>(THEME_KEY),
-          localforage.getItem<ShelfTheme>(LEGACY_SHELF_THEME_KEY),
-        ]);
+        const [keys, savedTheme, legacyShelfTheme, savedLastDarkTheme] =
+          await Promise.all([
+            localforage.keys(),
+            localforage.getItem<ShelfTheme>(THEME_KEY),
+            localforage.getItem<ShelfTheme>(LEGACY_SHELF_THEME_KEY),
+            localforage.getItem<DarkShelfTheme>(LAST_DARK_THEME_KEY),
+          ]);
 
         if (!active) return;
 
         let resolvedTheme: ShelfTheme = "dark";
-        if (savedTheme === "dark" || savedTheme === "light") {
+        if (isShelfTheme(savedTheme)) {
           resolvedTheme = savedTheme;
-        } else if (legacyShelfTheme === "dark" || legacyShelfTheme === "light") {
+        } else if (isShelfTheme(legacyShelfTheme)) {
           resolvedTheme = legacyShelfTheme;
           await localforage.setItem(THEME_KEY, legacyShelfTheme);
+        }
+        let resolvedLastDark = normalizeDarkShelfTheme(savedLastDarkTheme);
+        if (
+          savedLastDarkTheme !== "dark" &&
+          savedLastDarkTheme !== "soft-dark" &&
+          resolvedTheme !== "light"
+        ) {
+          resolvedLastDark = resolvedTheme;
         }
         if (legacyShelfTheme !== null) {
           void localforage.removeItem(LEGACY_SHELF_THEME_KEY);
         }
         if (!active) return;
         setTheme(resolvedTheme);
+        setLastDarkTheme(resolvedLastDark);
+        void localforage.setItem(LAST_DARK_THEME_KEY, resolvedLastDark);
 
         const [savedSummaries, { timestamps, pinnedIds: pinned }, stats] =
           await Promise.all([
@@ -630,6 +657,12 @@ function App() {
     });
   }, [theme, isInReaderView]);
 
+  // Keep Electron native surfaces (in-app browser) synced with the app theme.
+  useEffect(() => {
+    if (!isDesktop) return;
+    void getElectronBridge()?.setTheme(theme).catch(() => {});
+  }, [theme]);
+
   // Handle incoming native deep links (Android Dropbox OAuth redirect).
   useEffect(() => {
     return onOpenUrl((url) => {
@@ -645,12 +678,12 @@ function App() {
   }, [runSync]);
 
   const handleConnectDropbox = useCallback(async () => {
-    const connected = await startDropboxAuth();
+    const connected = await startDropboxAuth(theme);
     if (connected) {
       setIsLoggedInDropbox(true);
       void runSync();
     }
-  }, [runSync]);
+  }, [runSync, theme]);
 
   // Keep root page background synced with the shared app theme
   useEffect(() => {
@@ -660,14 +693,38 @@ function App() {
     document.body.style.backgroundColor = bg;
   }, [theme, isInReaderView]);
 
-  const handleToggleTheme = useCallback(() => {
-    setTheme((prev) => {
-      const next: ShelfTheme = prev === "dark" ? "light" : "dark";
-      void localforage.setItem(THEME_KEY, next);
-      void touchSettingsMeta("theme");
-      return next;
-    });
+  const rememberDarkTheme = useCallback((next: ShelfTheme) => {
+    if (next === "light") return;
+    setLastDarkTheme(next);
+    void localforage.setItem(LAST_DARK_THEME_KEY, next);
   }, []);
+
+  const handleToggleTheme = useCallback(() => {
+    const next: ShelfTheme = getNextShelfTheme(theme);
+    setTheme(next);
+    void localforage.setItem(THEME_KEY, next);
+    void touchSettingsMeta("theme");
+    rememberDarkTheme(next);
+  }, [theme, rememberDarkTheme]);
+
+  const handleToggleLightDarkTheme = useCallback(() => {
+    const next: ShelfTheme = getToggledLightDarkTheme(theme, lastDarkTheme);
+    setTheme(next);
+    void localforage.setItem(THEME_KEY, next);
+    void touchSettingsMeta("theme");
+    rememberDarkTheme(next);
+  }, [theme, lastDarkTheme, rememberDarkTheme]);
+
+  const handleReaderThemeChange = useCallback(
+    (nextTheme: ShelfTheme) => {
+      setTheme(nextTheme);
+      if (nextTheme !== "light") {
+        setLastDarkTheme(nextTheme);
+        void localforage.setItem(LAST_DARK_THEME_KEY, nextTheme);
+      }
+    },
+    [],
+  );
 
   // Global `/` shortcut to open Keybinds modal + Shelf-only keyboard shortcuts
   useEffect(() => {
@@ -700,7 +757,7 @@ function App() {
           (e.shiftKey || e.getModifierState?.("CapsLock")));
       if (isToggleThemeKey) {
         e.preventDefault();
-        handleToggleTheme();
+        handleToggleLightDarkTheme();
         return;
       }
 
@@ -714,7 +771,7 @@ function App() {
 
     window.addEventListener("keydown", handleGlobalKeyDown);
     return () => window.removeEventListener("keydown", handleGlobalKeyDown);
-  }, [isInReaderView, isLoggedInDropbox, handleToggleTheme, runSync]);
+  }, [isInReaderView, isLoggedInDropbox, handleToggleLightDarkTheme, runSync]);
 
   const handleOpenBook = useCallback(
     (book: BookSummary) => {
@@ -1110,7 +1167,8 @@ function App() {
             onOpenKeybinds={handleOpenKeybinds}
             onCloseKeybinds={handleCloseKeybinds}
             initialTheme={theme}
-            onThemeChange={setTheme}
+            lastDarkTheme={lastDarkTheme}
+            onThemeChange={handleReaderThemeChange}
           />
         </Suspense>
       ) : (
@@ -1120,10 +1178,11 @@ function App() {
       <KeybindsModal
         isOpen={showKeybinds}
         onClose={handleCloseKeybinds}
-        isLight={theme === "light"}
+        theme={theme}
       />
 
-      <UpdatePromptModal isLight={theme === "light"} updater={updater} />
+      <UpdatePromptModal theme={theme} updater={updater} />
+      <InAppBrowserBar theme={theme} />
     </>
   );
 }

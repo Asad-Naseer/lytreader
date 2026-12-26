@@ -10,6 +10,7 @@ import {
   stopPaginatedScrollGuard,
 } from "./readerPaginationFix";
 import { applyThemeToDocument } from "./readerTheme";
+import type { ShelfTheme } from "../../theme";
 import {
   applyVerticalScrollDelta,
   clearHeldImageState,
@@ -44,7 +45,7 @@ export interface ReaderGesturesContext {
   getViewerViewportHeight: () => number;
   isDestroyed: () => boolean;
   isClosingRef: { readonly current: boolean };
-  themeRef: { readonly current: "dark" | "light" };
+  themeRef: { readonly current: ShelfTheme };
   readingModeRef: { readonly current: ReadingMode };
   activeRenditionRef: { readonly current: any };
   activeContentsRef: { current: any };

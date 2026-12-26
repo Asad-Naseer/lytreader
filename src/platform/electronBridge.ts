@@ -64,12 +64,25 @@ export interface DropboxLoopbackResult {
   error?: string;
 }
 
+export interface InAppBrowserState {
+  open: boolean;
+  title?: string;
+}
+
 export interface ElectronBridge {
-  openExternal(url: string): Promise<void>;
+  openExternal(
+    url: string,
+    theme?: "dark" | "soft-dark" | "light",
+  ): Promise<void>;
+  setTheme(theme: "dark" | "soft-dark" | "light"): Promise<{ theme: string }>;
   saveFile(payload: SaveFilePayload): Promise<SaveFileResult>;
   saveImage(payload: SaveImagePayload): Promise<SaveImageFileResult>;
   copyImage(payload: CopyImagePayload): Promise<CopyImageFileResult>;
   startDropboxAuth(authUrl: string): Promise<DropboxLoopbackResult>;
+  closeInAppBrowser(): Promise<{ closed: boolean }>;
+  onInAppBrowserState(
+    callback: (state: InAppBrowserState) => void,
+  ): () => void;
   getAppInfo(): Promise<ElectronAppInfo>;
   updaterGetState(): Promise<NativeUpdaterState>;
   updaterCheck(): Promise<NativeUpdaterState>;

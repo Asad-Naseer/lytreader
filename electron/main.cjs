@@ -3,11 +3,14 @@ const {
   BrowserWindow,
   Menu,
   ClipboardItem,
+  WebContentsView,
   clipboard,
   dialog,
   ipcMain,
+  nativeTheme,
   protocol,
   screen,
+  session,
   shell,
 } = require("electron");
 const fs = require("fs");
@@ -21,6 +24,9 @@ const APP_SCHEME = "app";
 const APP_HOST = "lytreader";
 const DROPBOX_CALLBACK_PORT = 53682;
 const DROPBOX_REDIRECT_URI = `http://127.0.0.1:${DROPBOX_CALLBACK_PORT}/callback`;
+const IN_APP_BROWSER_PARTITION = "persist:lytreader-in-app-browser";
+const IN_APP_BROWSER_HEADER_HEIGHT = 56;
+const IN_APP_BROWSER_STATE_CHANNEL = "in-app-browser:state";
 
 app.setName("LytReader");
 
@@ -62,7 +68,64 @@ const preloadPath = path.join(__dirname, "preload.cjs");
 const windowStatePath = () => path.join(app.getPath("userData"), "window-state.json");
 
 let mainWindow = null;
+let appTheme = "dark";
 let activeDropboxAuth = null;
+let activeInAppBrowserView = null;
+let inAppBrowserSession = null;
+
+const getInAppBrowserSession = () => {
+  if (!inAppBrowserSession) {
+    inAppBrowserSession = session.fromPartition(IN_APP_BROWSER_PARTITION);
+    inAppBrowserSession.webRequest.onBeforeSendHeaders(
+      { urls: ["http://*/*", "https://*/*"] },
+      (details, callback) => {
+        const headers = { ...(details.requestHeaders || {}) };
+        const existing = Object.keys(headers).find(
+          (key) => key.toLowerCase() === "sec-ch-prefers-color-scheme",
+        );
+        const headerName = existing || "Sec-CH-Prefers-Color-Scheme";
+        headers[headerName] = appTheme === "light" ? "light" : "dark";
+        callback({ requestHeaders: headers });
+      },
+    );
+  }
+  return inAppBrowserSession;
+};
+
+const isInAppBrowserContents = (contents) => {
+  try {
+    return contents.session === getInAppBrowserSession();
+  } catch {
+    return false;
+  }
+};
+
+const getInAppBrowserTheme = () => {
+  const isLight = appTheme === "light";
+  return {
+    isLight,
+    backgroundColor: isLight ? "#fbf5e6" : "#1c1c1c",
+  };
+};
+
+const applyInAppBrowserTheme = () => {
+  const { isLight, backgroundColor } = getInAppBrowserTheme();
+  nativeTheme.themeSource = isLight ? "light" : "dark";
+  const entry = activeInAppBrowserView;
+  if (!entry) return;
+  try {
+    entry.view.setBackgroundColor(backgroundColor);
+  } catch {
+    // Optional on older Electron builds
+  }
+  for (const popup of entry.popups) {
+    try {
+      if (!popup.isDestroyed()) popup.setBackgroundColor(backgroundColor);
+    } catch {
+      // Ignore popup theme update failures
+    }
+  }
+};
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -379,6 +442,199 @@ const cancelActiveDropboxAuth = () => {
   current.cancel();
 };
 
+const sendInAppBrowserState = (open, title = "Browser") => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const contents = mainWindow.webContents;
+  if (!contents || contents.isDestroyed()) return;
+  contents.send(IN_APP_BROWSER_STATE_CHANNEL, {
+    open,
+    title,
+  });
+};
+
+const layoutInAppBrowserView = () => {
+  if (!activeInAppBrowserView || !mainWindow || mainWindow.isDestroyed()) return;
+  const [width, height] = mainWindow.getContentSize();
+  activeInAppBrowserView.view.setBounds({
+    x: 0,
+    y: IN_APP_BROWSER_HEADER_HEIGHT,
+    width,
+    height: Math.max(0, height - IN_APP_BROWSER_HEADER_HEIGHT),
+  });
+};
+
+const destroyInAppBrowserView = () => {
+  const entry = activeInAppBrowserView;
+  if (!entry) return;
+  activeInAppBrowserView = null;
+  for (const popup of entry.popups) {
+    try {
+      if (!popup.isDestroyed()) popup.destroy();
+    } catch {
+      // Ignore popup teardown failures
+    }
+  }
+  try {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.contentView.removeChildView(entry.view);
+    }
+  } catch {
+    // View may already be detached
+  }
+  try {
+    if (!entry.view.webContents.isDestroyed()) {
+      entry.view.webContents.close();
+    }
+  } catch {
+    // Ignore WebContents teardown failures
+  }
+  sendInAppBrowserState(false);
+  try {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.focus();
+      mainWindow.webContents.focus();
+    }
+  } catch {
+    // Ignore focus restoration failures
+  }
+};
+
+const closeActiveInAppBrowser = () => {
+  if (activeDropboxAuth) {
+    cancelActiveDropboxAuth();
+  } else {
+    destroyInAppBrowserView();
+  }
+};
+
+const handleInAppBrowserInput = (event, input) => {
+  if (input.type !== "keyDown" || input.key !== "Escape") return;
+  event.preventDefault();
+  closeActiveInAppBrowser();
+};
+
+const openInAppBrowserView = (url, options = {}) => {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    throw new Error("LytReader window is not available.");
+  }
+
+  const { title = "Browser", onFail = null } = options;
+  destroyInAppBrowserView();
+
+  const { backgroundColor } = getInAppBrowserTheme();
+  nativeTheme.themeSource = appTheme === "light" ? "light" : "dark";
+
+  const view = new WebContentsView({
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: true,
+      partition: IN_APP_BROWSER_PARTITION,
+    },
+  });
+  try {
+    view.setBackgroundColor(backgroundColor);
+  } catch {
+    // Optional on older Electron builds
+  }
+
+  const popups = [];
+  const entry = {
+    view,
+    popups,
+    title,
+  };
+  activeInAppBrowserView = entry;
+
+  view.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) {
+      return {
+        action: "allow",
+        overrideBrowserWindowOptions: {
+          parent: mainWindow || undefined,
+          autoHideMenuBar: true,
+          backgroundColor,
+          width: 560,
+          height: 760,
+          webPreferences: {
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true,
+            partition: IN_APP_BROWSER_PARTITION,
+          },
+        },
+      };
+    }
+    if (/^mailto:/i.test(url)) {
+      void shell.openExternal(url);
+    }
+    return { action: "deny" };
+  });
+
+  view.webContents.on("before-input-event", handleInAppBrowserInput);
+
+  view.webContents.on("did-create-window", (window) => {
+    popups.push(window);
+    try {
+      window.setBackgroundColor(backgroundColor);
+    } catch {
+      // Optional on older Electron builds
+    }
+    window.webContents.on("before-input-event", handleInAppBrowserInput);
+    window.on("closed", () => {
+      const index = popups.indexOf(window);
+      if (index >= 0) popups.splice(index, 1);
+    });
+  });
+
+  view.webContents.on("page-title-updated", (_event, pageTitle) => {
+    if (activeInAppBrowserView !== entry) return;
+    entry.title = pageTitle || title;
+    sendInAppBrowserState(true, entry.title);
+  });
+
+  view.webContents.on(
+    "did-fail-load",
+    (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
+      if (!isMainFrame || errorCode === -3) return;
+      if (activeInAppBrowserView !== entry) return;
+      if (onFail) {
+        onFail(errorDescription || "Could not load page.");
+      } else {
+        destroyInAppBrowserView();
+      }
+    },
+  );
+
+  view.webContents.on("render-process-gone", () => {
+    if (activeInAppBrowserView !== entry) return;
+    if (onFail) {
+      onFail("Browser window closed unexpectedly.");
+    } else {
+      destroyInAppBrowserView();
+    }
+  });
+
+  try {
+    mainWindow.contentView.addChildView(view);
+  } catch (error) {
+    activeInAppBrowserView = null;
+    try {
+      view.webContents.close();
+    } catch {
+      // Ignore cleanup failures
+    }
+    throw error;
+  }
+
+  layoutInAppBrowserView();
+  sendInAppBrowserState(true, title);
+  void view.webContents.loadURL(url).catch(() => {
+    // Load failures are reported through did-fail-load.
+  });
+};
+
 const startDropboxLoopback = (authUrl) =>
   new Promise((resolve) => {
     let settled = false;
@@ -388,6 +644,7 @@ const startDropboxLoopback = (authUrl) =>
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      destroyInAppBrowserView();
       try {
         server.close();
       } catch {
@@ -431,11 +688,17 @@ const startDropboxLoopback = (authUrl) =>
     });
 
     server.listen(DROPBOX_CALLBACK_PORT, "127.0.0.1", () => {
-      shell.openExternal(authUrl).catch((error) => {
-        finish({
-          error: error instanceof Error ? error.message : "Could not open browser.",
+      try {
+        openInAppBrowserView(authUrl, {
+          title: "Sign in to Dropbox",
+          onFail: (message) => finish({ error: message }),
         });
-      });
+      } catch (error) {
+        finish({
+          error:
+            error instanceof Error ? error.message : "Could not open Dropbox login.",
+        });
+      }
     });
 
     timer = setTimeout(() => {
@@ -454,8 +717,11 @@ const registerIpcHandlers = () => {
     isPackaged: app.isPackaged,
   }));
 
-  ipcMain.handle("app:open-external", async (_event, rawUrl) => {
+  ipcMain.handle("app:open-external", async (_event, rawUrl, theme) => {
     if (typeof rawUrl !== "string") throw new Error("Invalid URL.");
+    if (theme === "light" || theme === "dark" || theme === "soft-dark") {
+      appTheme = theme === "light" ? "light" : "dark";
+    }
     let parsed;
     try {
       parsed = new URL(rawUrl);
@@ -465,7 +731,14 @@ const registerIpcHandlers = () => {
     if (!["https:", "http:", "mailto:"].includes(parsed.protocol)) {
       throw new Error("Unsupported URL protocol.");
     }
-    await shell.openExternal(parsed.toString());
+    if (parsed.protocol === "mailto:") {
+      await shell.openExternal(parsed.toString());
+      return;
+    }
+    cancelActiveDropboxAuth();
+    openInAppBrowserView(parsed.toString(), {
+      title: parsed.hostname || "Browser",
+    });
   });
 
   const toBuffer = (rawData) => {
@@ -589,6 +862,17 @@ const registerIpcHandlers = () => {
     return startDropboxLoopback(parsed.toString());
   });
 
+  ipcMain.handle("app:set-theme", (_event, theme) => {
+    appTheme = theme === "light" ? "light" : "dark";
+    applyInAppBrowserTheme();
+    return { theme: appTheme };
+  });
+
+  ipcMain.handle("in-app-browser:close", () => {
+    closeActiveInAppBrowser();
+    return { closed: true };
+  });
+
   ipcMain.handle("updater:get-state", () => updaterState);
   ipcMain.handle("updater:check", () => runUpdaterCheck());
 
@@ -702,8 +986,16 @@ const createMainWindow = () => {
   });
 
   mainWindow.on("closed", () => {
+    cancelActiveDropboxAuth();
+    activeInAppBrowserView = null;
     mainWindow = null;
   });
+
+  mainWindow.on("resize", layoutInAppBrowserView);
+  mainWindow.on("maximize", layoutInAppBrowserView);
+  mainWindow.on("unmaximize", layoutInAppBrowserView);
+  mainWindow.on("enter-full-screen", layoutInAppBrowserView);
+  mainWindow.on("leave-full-screen", layoutInAppBrowserView);
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) {
@@ -739,6 +1031,7 @@ if (!gotSingleInstanceLock) {
   });
 
   app.whenReady().then(() => {
+    getInAppBrowserSession();
     registerAppProtocol();
     registerIpcHandlers();
     setupAutoUpdater();
@@ -768,6 +1061,7 @@ app.on("before-quit", () => {
 app.on("web-contents-created", (_event, contents) => {
   contents.on("will-navigate", (event, url) => {
     if (url.startsWith(`${APP_SCHEME}://${APP_HOST}/`)) return;
+    if (isInAppBrowserContents(contents) && /^https?:\/\//i.test(url)) return;
     event.preventDefault();
   });
 });

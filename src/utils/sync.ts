@@ -1,6 +1,7 @@
 import localforage from "localforage";
 import type { Dropbox, files } from "dropbox";
 import type { Book, BookSummary } from "../App";
+import { isShelfTheme, type ShelfTheme } from "../theme";
 import { extractEpubDetails } from "./cover";
 import {
   getDropboxClient,
@@ -71,7 +72,7 @@ export interface SyncBookState {
 
 export interface SyncSettings {
   theme?: {
-    value: "dark" | "light";
+    value: ShelfTheme;
     updatedAt: number;
   };
 }
@@ -112,7 +113,7 @@ export interface SyncBookUpdates {
 }
 
 export interface SyncAppliedChanges {
-  theme?: "dark" | "light";
+  theme?: ShelfTheme;
   bookUpdates: Record<string, SyncBookUpdates>;
 }
 
@@ -611,7 +612,7 @@ const buildLocalCloudData = async (): Promise<{
   localProgress: Record<string, string>;
   localHighlights: Record<string, StoredHighlightItem[]>;
   localStats: Record<string, BookDailyStat[]>;
-  localTheme: "dark" | "light" | null;
+  localTheme: ShelfTheme | null;
   meta: LocalSyncMeta;
 }> => {
   await metaWriteQueue;
@@ -623,7 +624,7 @@ const buildLocalCloudData = async (): Promise<{
   const localProgress: Record<string, string> = {};
   const localHighlights: Record<string, StoredHighlightItem[]> = {};
   const localStats: Record<string, BookDailyStat[]> = {};
-  let localTheme: "dark" | "light" | null = null;
+  let localTheme: ShelfTheme | null = null;
 
   const [summaries] = await Promise.all([
     getBookSummaries(keys),
@@ -643,8 +644,8 @@ const buildLocalCloudData = async (): Promise<{
             localStats[key.slice("stats-".length)] = normalizeStatsList(stats);
           }
         } else if (key === "reader-theme") {
-          const th = await localforage.getItem<"dark" | "light">(key);
-          if (th === "dark" || th === "light") localTheme = th;
+          const th = await localforage.getItem<ShelfTheme>(key);
+          if (isShelfTheme(th)) localTheme = th;
         }
       }),
     ),
@@ -1064,7 +1065,7 @@ const applyMergedStateLocally = (
   runSerializedForSyncApply(async () => {
     const [freshMeta, freshTheme, existingKeysList] = await Promise.all([
       getSyncMeta(),
-      localforage.getItem<"dark" | "light">("reader-theme"),
+      localforage.getItem<ShelfTheme>("reader-theme"),
       localforage.keys(),
     ]);
     const existingKeys = new Set(existingKeysList);

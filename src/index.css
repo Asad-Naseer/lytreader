@@ -88,18 +88,50 @@
   --neo-accent-ink: #14120e;
   --neo-info: #2563eb;
   --neo-info-hover: #1d4ed8;
-  --neo-info-ink: #ffffff;
+  --neo-info-ink: #fff7e6;
   --neo-info-soft: #172a4a;
   --neo-info-soft-ink: #bfdbfe;
   --neo-danger: #dc2626;
   --neo-danger-hover: #b91c1c;
-  --neo-danger-ink: #ffffff;
+  --neo-danger-ink: #fff7e6;
   --neo-danger-soft: #3d171b;
   --neo-danger-soft-ink: #fecdd3;
   --neo-success: #16a34a;
   --neo-success-soft: #123121;
   --neo-success-soft-ink: #86efac;
-  --neo-success-ink: #ffffff;
+  --neo-success-ink: #fff7e6;
+  --neo-reader-bg: #1c1c1c;
+  --neo-overlay: rgba(0, 0, 0, 0.68);
+}
+
+.theme-soft-dark {
+  color-scheme: dark;
+  --neo-bg: #121212;
+  --neo-bg-dots: rgba(194, 194, 194, 0.1);
+  --neo-surface: #1e1e1e;
+  --neo-surface-2: #292929;
+  --neo-surface-3: #343434;
+  --neo-ink: #c2c2c2;
+  --neo-muted: #b8ad99;
+  --neo-border: #c2c2c2;
+  --neo-shadow: transparent;
+  --neo-accent: #ffd23f;
+  --neo-accent-hover: #ffe066;
+  --neo-accent-ink: #14120e;
+  --neo-info: #2563eb;
+  --neo-info-hover: #1d4ed8;
+  --neo-info-ink: #c2c2c2;
+  --neo-info-soft: #172a4a;
+  --neo-info-soft-ink: #bfdbfe;
+  --neo-danger: #dc2626;
+  --neo-danger-hover: #b91c1c;
+  --neo-danger-ink: #c2c2c2;
+  --neo-danger-soft: #3d171b;
+  --neo-danger-soft-ink: #fecdd3;
+  --neo-success: #16a34a;
+  --neo-success-soft: #123121;
+  --neo-success-soft-ink: #86efac;
+  --neo-success-ink: #c2c2c2;
   --neo-reader-bg: #1c1c1c;
   --neo-overlay: rgba(0, 0, 0, 0.68);
 }
@@ -147,6 +179,7 @@ select {
 }
 
 .neo-reader-paper {
+  color: var(--neo-ink);
   background-color: var(--neo-reader-bg);
 }
 
@@ -636,7 +669,7 @@ html:not(.using-touch) .neo-lift:hover {
   box-shadow: 2px 2px 0 0 var(--neo-shadow);
 }
 
-.theme-dark .neo-empty-icon {
+:is(.theme-dark, .theme-soft-dark) .neo-empty-icon {
   background-color: var(--neo-surface-2);
   color: var(--neo-ink);
 }
@@ -685,27 +718,27 @@ html:not(.using-touch) .neo-lift:hover {
   border-radius: 999px;
 }
 
-html:not(.using-touch) .theme-dark .neo-btn:hover:not(:disabled) {
+html:not(.using-touch) :is(.theme-dark, .theme-soft-dark) .neo-btn:hover:not(:disabled) {
   transform: translate(-2px, -2px) scale(1.03);
 }
 
-.theme-dark .neo-btn:active:not(:disabled) {
+:is(.theme-dark, .theme-soft-dark) .neo-btn:active:not(:disabled) {
   transform: translate(2px, 2px) scale(0.985);
 }
 
-html:not(.using-touch) .theme-dark .group:hover .neo-book-card {
+html:not(.using-touch) :is(.theme-dark, .theme-soft-dark) .group:hover .neo-book-card {
   transform: translate(-3px, -3px) scale(1.02);
 }
 
-html:not(.using-touch) .theme-dark .neo-lift:hover {
+html:not(.using-touch) :is(.theme-dark, .theme-soft-dark) .neo-lift:hover {
   transform: translate(-3px, -3px) scale(1.02);
 }
 
-.theme-dark .neo-lift:active {
+:is(.theme-dark, .theme-soft-dark) .neo-lift:active {
   transform: translate(1px, 1px) scale(0.99);
 }
 
-html:not(.using-touch) .theme-dark .neo-menu-item:hover {
+html:not(.using-touch) :is(.theme-dark, .theme-soft-dark) .neo-menu-item:hover {
   transform: translate(-1px, -1px) scale(1.02);
 }
 

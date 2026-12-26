@@ -67,7 +67,7 @@ export default function ChapterOverscrollIndicator({
                   : "#4ade80"
                 : isLight
                   ? "#14120e"
-                  : "#fff7e6"
+                  : "var(--neo-ink)"
             }
             strokeWidth="2.5"
             strokeLinecap="round"

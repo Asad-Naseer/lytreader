@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import localforage from "localforage";
-import type { ReaderSyncUpdate } from "../../App";
+import type { ReaderSyncUpdate, ShelfTheme } from "../../App";
 import type { ScrollAnimTarget } from "./readerDomUtils";
 
 interface UseReaderSyncParams {
@@ -9,7 +9,7 @@ interface UseReaderSyncParams {
   syncUpdate?: ReaderSyncUpdate | null;
   activeRenditionRef: { readonly current: any };
   isClosingRef: { readonly current: boolean };
-  setTheme: (theme: "dark" | "light") => void;
+  setTheme: (theme: ShelfTheme) => void;
   syncHighlightsOnRendition: (targetRendition: any) => Promise<void>;
   clearSelectionAndMenusForSync: () => void;
   ttsBarOpenRef: { readonly current: boolean };
@@ -129,7 +129,7 @@ export function useReaderSync({
 
     const updatedItems: string[] = [];
 
-    if (update.theme === "dark" || update.theme === "light") {
+    if (update.theme === "dark" || update.theme === "soft-dark" || update.theme === "light") {
       syncAppliedThemeRef.current = true;
       setTheme(update.theme);
       updatedItems.push("theme");
