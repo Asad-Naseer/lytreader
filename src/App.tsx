@@ -11,7 +11,22 @@ import "./App.css";
 import Navigation, { KeybindsModal } from "./components/Navigation.tsx";
 import Shelf from "./components/Shelf.tsx";
 import localforage from "localforage";
-import { initDropboxAuth, DropboxAuthError } from "./utils/dropbox";
+import UpdatePromptModal from "./components/UpdatePromptModal";
+import {
+  applySystemBarsTheme,
+  exitNativeApp,
+  initNativePlatform,
+  isNative,
+  onOpenUrl,
+  setRootBackHandler,
+} from "./platform";
+import { useAppUpdater } from "./platform/useAppUpdater";
+import {
+  initDropboxAuth,
+  startDropboxAuth,
+  handleDropboxAuthCallbackUrl,
+  DropboxAuthError,
+} from "./utils/dropbox";
 import { extractEpubCover, isValidImageDataUrl } from "./utils/cover";
 import {
   syncWithDropbox,
@@ -177,6 +192,7 @@ function App() {
   const [isLoggedInDropbox, setIsLoggedInDropbox] = useState<boolean>(false);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [syncToast, setSyncToast] = useState<SyncToastState | null>(null);
+  const updater = useAppUpdater();
 
   const syncInFlightRef = useRef<boolean>(false);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -595,6 +611,47 @@ function App() {
     };
   }, [runSync]);
 
+  useEffect(() => {
+    initNativePlatform();
+  }, []);
+
+  useEffect(() => {
+    if (!isNative) return;
+    const bg = isInReaderView
+      ? theme === "light"
+        ? "#fbf5e6"
+        : "#1c1c1c"
+      : theme === "light"
+        ? "#f4ecd8"
+        : "#121212";
+    void applySystemBarsTheme({
+      isLight: theme === "light",
+      backgroundColor: bg,
+    });
+  }, [theme, isInReaderView]);
+
+  // Handle incoming native deep links (Android Dropbox OAuth redirect).
+  useEffect(() => {
+    return onOpenUrl((url) => {
+      void (async () => {
+        const result = await handleDropboxAuthCallbackUrl(url);
+        if (result === null) return;
+        setIsLoggedInDropbox(result);
+        if (result) {
+          void runSync();
+        }
+      })();
+    });
+  }, [runSync]);
+
+  const handleConnectDropbox = useCallback(async () => {
+    const connected = await startDropboxAuth();
+    if (connected) {
+      setIsLoggedInDropbox(true);
+      void runSync();
+    }
+  }, [runSync]);
+
   // Keep root page background synced with the shared app theme
   useEffect(() => {
     if (isInReaderView) return;
@@ -736,6 +793,24 @@ function App() {
 
   const handleCloseBookRef = useRef(handleCloseBook);
   handleCloseBookRef.current = handleCloseBook;
+
+  // Android root Back behavior: leave reader → library, or exit from library.
+  // Modal/menu/sidebar handlers on the back stack run before this.
+  useEffect(() => {
+    if (!isNative) return;
+    setRootBackHandler(() => {
+      if (activeBookRef.current || openingBookIdRef.current) {
+        if (activeBookRef.current && readerCloseFnRef.current) {
+          void readerCloseFnRef.current();
+        } else {
+          void handleCloseBookRef.current();
+        }
+        return;
+      }
+      void exitNativeApp();
+    });
+    return () => setRootBackHandler(null);
+  }, []);
 
   // Handle browser / mobile Back button while reading so it returns to the library
   useEffect(() => {
@@ -916,7 +991,15 @@ function App() {
   return (
     <>
       {!isInReaderView ? (
-        <div className={`theme-${theme} neo-app min-h-screen flex flex-col transition-colors duration-200`}>
+        <div
+          className={`theme-${theme} neo-app min-h-screen flex flex-col transition-colors duration-200`}
+          style={{
+            paddingTop: "env(safe-area-inset-top)",
+            paddingBottom: "env(safe-area-inset-bottom)",
+            paddingLeft: "env(safe-area-inset-left)",
+            paddingRight: "env(safe-area-inset-right)",
+          }}
+        >
           <Navigation
             setBooks={setBooks}
             pinnedIds={pinnedIds}
@@ -928,7 +1011,9 @@ function App() {
             setIsLoggedInDropbox={setIsLoggedInDropbox}
             isSyncing={isSyncing}
             onSyncDropbox={runSync}
+            onConnectDropbox={handleConnectDropbox}
             onOpenKeybinds={handleOpenKeybinds}
+            updater={updater}
           />
 
           <Shelf
@@ -1037,6 +1122,8 @@ function App() {
         onClose={handleCloseKeybinds}
         isLight={theme === "light"}
       />
+
+      <UpdatePromptModal isLight={theme === "light"} updater={updater} />
     </>
   );
 }

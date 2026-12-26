@@ -1,28 +1,17 @@
-import { StrictMode } from 'react'
-import { createRoot } from 'react-dom/client'
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
 import "@fontsource/space-grotesk/latin-400.css";
 import "@fontsource/space-grotesk/latin-500.css";
 import "@fontsource/space-grotesk/latin-700.css";
 import "@fontsource/space-mono/latin-700.css";
-import './index.css'
-import App from './App.tsx'
-import { registerSW } from 'virtual:pwa-register'
+import "./index.css";
+import App from "./App.tsx";
+import { setupPwa } from "./pwa";
 
-// Register the Service Worker
-const updateSW = registerSW({
-  onNeedRefresh() {
-    // Optional: Show a prompt to the user to refresh the page when an update is available
-    if (confirm("New content available. Reload?")) {
-      updateSW(true);
-    }
-  },
-  onOfflineReady() {
-    // App is ready to work offline
-  },
-})
+setupPwa();
 
-createRoot(document.getElementById('root')!).render(
+createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <App />
   </StrictMode>,
-)
+);

@@ -264,6 +264,12 @@ export default function ReaderSidebar({
     <div
       onClick={onClose}
       className="fixed inset-0 z-20 neo-overlay p-3 sm:p-5 flex items-stretch justify-start"
+      style={{
+        paddingTop: "max(0.75rem, env(safe-area-inset-top))",
+        paddingBottom: "max(0.75rem, env(safe-area-inset-bottom))",
+        paddingLeft: "max(0.75rem, env(safe-area-inset-left))",
+        paddingRight: "max(0.75rem, env(safe-area-inset-right))",
+      }}
     >
       <aside
         onClick={(e) => e.stopPropagation()}

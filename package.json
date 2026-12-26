@@ -1,7 +1,7 @@
 {
   "name": "lytreader",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,13 +9,29 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "predeploy": "npm run build",
-    "deploy": "gh-pages -d dist"
+    "deploy": "gh-pages -d dist",
+    "prepare:tts": "bun scripts/prepare-tts-runtime.mjs",
+    "build:web": "tsc -b && vite build",
+    "build:android": "bun run prepare:tts && tsc -b && APP_TARGET=android vite build",
+    "build:desktop": "bun run prepare:tts && tsc -b && APP_TARGET=desktop vite build",
+    "apk": "bun scripts/build-android.mjs",
+    "appimage": "bun scripts/build-desktop.mjs",
+    "publish:release": "bun scripts/publish-release.mjs"
   },
   "dependencies": {
+    "@capacitor/android": "^9.2.1",
+    "@capacitor/app": "^9.0.3",
+    "@capacitor/browser": "^9.0.3",
+    "@capacitor/core": "^9.2.1",
+    "@capacitor/filesystem": "^9.0.0",
+    "@capacitor/keyboard": "^9.0.0",
+    "@capacitor/share": "^9.0.3",
+    "@capacitor/splash-screen": "^9.0.3",
     "@fontsource/space-grotesk": "^5.3.1",
     "@fontsource/space-mono": "^5.3.1",
     "@realtimex/piper-tts-web": "^1.1.1",
     "dropbox": "^10.34.0",
+    "electron-updater": "^6.8.11",
     "epubjs": "^0.3.93",
     "localforage": "^1.10.0",
     "onnxruntime-web": "1.22.0",
@@ -24,12 +40,16 @@
     "tachyons": "^4.12.0"
   },
   "devDependencies": {
+    "@capacitor/assets": "^4.0.0",
+    "@capacitor/cli": "^9.2.1",
     "@eslint/js": "^9.39.1",
     "@tailwindcss/vite": "^4.2.1",
     "@types/node": "^24.10.1",
     "@types/react": "^19.2.7",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^5.1.1",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
     "eslint": "^9.39.1",
     "eslint-plugin-react-hooks": "^7.0.1",
     "eslint-plugin-react-refresh": "^0.4.24",
@@ -40,5 +60,8 @@
     "typescript-eslint": "^8.48.0",
     "vite": "^7.3.1",
     "vite-plugin-pwa": "^1.2.0"
-  }
+  },
+  "main": "electron/main.cjs",
+  "description": "Offline EPUB reader.",
+  "author": "Asad Naseer"
 }

@@ -2,7 +2,10 @@ import { useRef, useState, useEffect, memo } from "react";
 import localforage from "localforage";
 import { extractEpubCover } from "../utils/cover";
 import { bufferToBase64, base64ToBuffer } from "../utils/backup";
-import { startDropboxAuth, disconnectDropbox } from "../utils/dropbox";
+import { disconnectDropbox } from "../utils/dropbox";
+import { registerBackHandler, saveBackupFile } from "../platform";
+import type { AppUpdaterController } from "../platform/useAppUpdater";
+import UpdateSection from "./UpdateSection";
 import {
   BOOK_META_PREFIX,
   getBookMetaKey,
@@ -25,7 +28,9 @@ interface NavigationProps {
   setIsLoggedInDropbox: React.Dispatch<React.SetStateAction<boolean>>;
   isSyncing: boolean;
   onSyncDropbox: () => void;
+  onConnectDropbox: () => void | Promise<void>;
   onOpenKeybinds: () => void;
+  updater: AppUpdaterController;
 }
 
 interface KeybindsModalProps {
@@ -54,6 +59,14 @@ const renderKeyCombo = (keys: string[]) => (
 );
 
 export function KeybindsModal({ isOpen, onClose, isLight }: KeybindsModalProps) {
+  useEffect(() => {
+    if (!isOpen) return;
+    return registerBackHandler(() => {
+      onClose();
+      return true;
+    });
+  }, [isOpen, onClose]);
+
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -140,6 +153,12 @@ export function KeybindsModal({ isOpen, onClose, isLight }: KeybindsModalProps) 
       className={`${
         isLight ? "theme-light" : "theme-dark"
       } fixed inset-0 z-[60] neo-overlay p-4 flex items-center justify-center`}
+      style={{
+        paddingTop: "max(1rem, env(safe-area-inset-top))",
+        paddingBottom: "max(1rem, env(safe-area-inset-bottom))",
+        paddingLeft: "max(1rem, env(safe-area-inset-left))",
+        paddingRight: "max(1rem, env(safe-area-inset-right))",
+      }}
     >
       <div
         onClick={(e) => e.stopPropagation()}
@@ -210,7 +229,9 @@ function Navigation({
   setIsLoggedInDropbox,
   isSyncing,
   onSyncDropbox,
+  onConnectDropbox,
   onOpenKeybinds,
+  updater,
 }: NavigationProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const restoreInputRef = useRef<HTMLInputElement>(null);
@@ -236,6 +257,15 @@ function Navigation({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [showSidebar]);
+
+  // Android hardware/gesture Back closes the library sidebar first.
+  useEffect(() => {
+    if (!showSidebar) return;
+    return registerBackHandler(() => {
+      setShowSidebar(false);
+      return true;
+    });
   }, [showSidebar]);
 
   const buildBackupBlob = async (): Promise<Blob> => {
@@ -346,13 +376,14 @@ function Navigation({
   };
 
   const handleLocalExport = async () => {
-    const blob = await buildBackupBlob();
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `reader-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    link.click();
-    URL.revokeObjectURL(url);
+    try {
+      const blob = await buildBackupBlob();
+      const fileName = `reader-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      await saveBackupFile(blob, fileName);
+    } catch (error) {
+      console.error("Backup export failed:", error);
+      alert("Export failed. Please try again.");
+    }
   };
 
   const handleLocalRestore = async (
@@ -549,6 +580,12 @@ function Navigation({
         <div
           onClick={() => setShowSidebar(false)}
           className="fixed inset-0 z-40 neo-overlay p-3 sm:p-5 flex items-stretch justify-start"
+          style={{
+            paddingTop: "max(0.75rem, env(safe-area-inset-top))",
+            paddingBottom: "max(0.75rem, env(safe-area-inset-bottom))",
+            paddingLeft: "max(0.75rem, env(safe-area-inset-left))",
+            paddingRight: "max(0.75rem, env(safe-area-inset-right))",
+          }}
         >
           <aside
             onClick={(e) => e.stopPropagation()}
@@ -674,7 +711,7 @@ function Navigation({
                 {!isLoggedInDropbox ? (
                   <button
                     type="button"
-                    onClick={startDropboxAuth}
+                    onClick={() => void onConnectDropbox()}
                     className="neo-btn neo-btn--start w-full"
                   >
                     <svg
@@ -780,6 +817,9 @@ function Navigation({
                   </button>
                 </div>
               </div>
+
+              {/* App Updates Section (native targets only) */}
+              <UpdateSection updater={updater} />
 
               {/* Keyboard Shortcuts Section */}
               <div className="space-y-2">

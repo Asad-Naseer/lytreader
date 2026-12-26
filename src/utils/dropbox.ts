@@ -1,7 +1,11 @@
 import type { Dropbox } from "dropbox";
+import { isAndroid, isDesktop, isWeb } from "../platform/target";
+import { getElectronBridge } from "../platform/electronBridge";
+import { getNativeLaunchUrl } from "../platform";
 
 const CLIENT_ID = "m8vpwemeau3ud7u";
-const REDIRECT_URI = window.location.origin + window.location.pathname;
+const ANDROID_REDIRECT_URI = "lytreader://oauth";
+const DESKTOP_REDIRECT_URI = "http://127.0.0.1:53682/callback";
 
 const ACCESS_TOKEN_KEY = "dropbox_access_token";
 const REFRESH_TOKEN_KEY = "dropbox_refresh_token";
@@ -24,6 +28,12 @@ interface TokenResponseResult {
 
 let pendingRedirectExchange: Promise<boolean> | null = null;
 
+export const getDropboxRedirectUri = (): string => {
+  if (isAndroid) return ANDROID_REDIRECT_URI;
+  if (isDesktop) return DESKTOP_REDIRECT_URI;
+  return window.location.origin + window.location.pathname;
+};
+
 export const clearDropboxAuth = () => {
   localStorage.removeItem(ACCESS_TOKEN_KEY);
   localStorage.removeItem(REFRESH_TOKEN_KEY);
@@ -36,14 +46,100 @@ export const isDropboxConnected = (): boolean => {
   return Boolean(localStorage.getItem(REFRESH_TOKEN_KEY));
 };
 
-// Start OAuth 2.0 PKCE flow with offline access (gives a long-lived refresh token)
-export const startDropboxAuth = async () => {
+const isDropboxOAuthCallbackUrl = (rawUrl: string): boolean => {
+  if (!rawUrl.startsWith("lytreader://oauth")) return false;
   try {
+    const url = new URL(rawUrl);
+    return url.protocol === "lytreader:" && url.hostname === "oauth";
+  } catch {
+    return false;
+  }
+};
+
+const exchangeCodeForTokens = async (
+  code: string,
+  redirectUri: string,
+): Promise<boolean> => {
+  const verifier = localStorage.getItem(PKCE_VERIFIER_KEY);
+  if (!verifier) {
+    return isDropboxConnected();
+  }
+
+  try {
+    const { DropboxAuth } = await import("dropbox");
+    const dbxAuth = new DropboxAuth({ clientId: CLIENT_ID });
+    dbxAuth.setCodeVerifier(verifier);
+
+    const response = await dbxAuth.getAccessTokenFromCode(redirectUri, code);
+    const tokenData = response.result as unknown as TokenResponseResult;
+
+    if (!tokenData?.access_token || !tokenData?.refresh_token) {
+      throw new Error(
+        "Missing access_token or refresh_token in Dropbox response.",
+      );
+    }
+
+    const expiresInMs = (tokenData.expires_in ?? 14400) * 1000;
+    localStorage.setItem(ACCESS_TOKEN_KEY, tokenData.access_token);
+    localStorage.setItem(REFRESH_TOKEN_KEY, tokenData.refresh_token);
+    localStorage.setItem(EXPIRES_AT_KEY, String(Date.now() + expiresInMs));
+    localStorage.removeItem(LEGACY_TOKEN_KEY);
+    localStorage.removeItem(PKCE_VERIFIER_KEY);
+    return true;
+  } catch (error) {
+    console.error("Dropbox token exchange failed:", error);
+    clearDropboxAuth();
+    return false;
+  }
+};
+
+const completeDropboxCallback = async (
+  callbackUrl: string,
+  redirectUri: string,
+): Promise<boolean> => {
+  const callback = new URL(callbackUrl);
+  const oauthError = callback.searchParams.get("error");
+  if (oauthError) {
+    localStorage.removeItem(PKCE_VERIFIER_KEY);
+    return isDropboxConnected();
+  }
+
+  const code = callback.searchParams.get("code");
+  if (!code) {
+    localStorage.removeItem(PKCE_VERIFIER_KEY);
+    return isDropboxConnected();
+  }
+
+  return exchangeCodeForTokens(code, redirectUri);
+};
+
+// Handle an incoming Android OAuth deep link (lytreader://oauth?code=...).
+// Returns null when the URL is not a Dropbox callback.
+export const handleDropboxAuthCallbackUrl = async (
+  rawUrl: string,
+): Promise<boolean | null> => {
+  if (!isDropboxOAuthCallbackUrl(rawUrl)) return null;
+
+  try {
+    const { Browser } = await import("@capacitor/browser");
+    await Browser.close();
+  } catch {
+    // The browser tab may already be closed when the activity was recreated.
+  }
+
+  return completeDropboxCallback(rawUrl, ANDROID_REDIRECT_URI);
+};
+
+// Start OAuth 2.0 PKCE flow with offline access (gives a long-lived refresh token).
+// Returns true if the flow completed inline (desktop loopback); web/Android navigate away.
+export const startDropboxAuth = async (): Promise<boolean> => {
+  try {
+    const redirectUri = getDropboxRedirectUri();
     const { DropboxAuth } = await import("dropbox");
     const dbxAuth = new DropboxAuth({ clientId: CLIENT_ID });
 
     const authUrl = await dbxAuth.getAuthenticationUrl(
-      REDIRECT_URI,
+      redirectUri,
       undefined,
       "code",
       "offline",
@@ -57,20 +153,66 @@ export const startDropboxAuth = async () => {
       localStorage.setItem(PKCE_VERIFIER_KEY, verifier);
     }
 
+    if (isDesktop) {
+      const bridge = getElectronBridge();
+      if (bridge) {
+        const result = await bridge.startDropboxAuth(authUrl.toString());
+        if (result.callbackUrl) {
+          return await completeDropboxCallback(result.callbackUrl, redirectUri);
+        }
+        localStorage.removeItem(PKCE_VERIFIER_KEY);
+        if (result.error) {
+          console.error("Dropbox auth failed:", result.error);
+          alert(`Could not connect Dropbox: ${result.error}`);
+        }
+        return false;
+      }
+    }
+
+    if (isAndroid) {
+      const { Browser } = await import("@capacitor/browser");
+      await Browser.open({ url: authUrl.toString() });
+      return false;
+    }
+
     window.location.href = authUrl.toString();
+    return false;
   } catch (error) {
     console.error("Failed to start Dropbox auth:", error);
     alert("Could not start Dropbox login.");
+    return false;
   }
 };
 
-// Complete OAuth redirect if ?code= is in URL (guarded against React StrictMode double-runs)
+// Complete OAuth redirect if ?code= is in URL (web) or the app was cold-started
+// from the Android OAuth deep link (guarded against React StrictMode double-runs).
 export const initDropboxAuth = async (): Promise<boolean> => {
   if (pendingRedirectExchange) {
     return pendingRedirectExchange;
   }
 
   pendingRedirectExchange = (async () => {
+    if (isAndroid) {
+      localStorage.removeItem(LEGACY_TOKEN_KEY);
+      try {
+        const launchUrl = await getNativeLaunchUrl();
+        if (launchUrl && isDropboxOAuthCallbackUrl(launchUrl)) {
+          return (
+            (await handleDropboxAuthCallbackUrl(launchUrl)) ??
+            isDropboxConnected()
+          );
+        }
+      } catch {
+        // Ignore launch URL lookup errors
+      }
+      return isDropboxConnected();
+    }
+
+    if (isDesktop) {
+      localStorage.removeItem(LEGACY_TOKEN_KEY);
+      return isDropboxConnected();
+    }
+
     const url = new URL(window.location.href);
     const code = url.searchParams.get("code");
     const oauthError = url.searchParams.get("error");
@@ -78,7 +220,11 @@ export const initDropboxAuth = async (): Promise<boolean> => {
     if (oauthError) {
       url.searchParams.delete("error");
       url.searchParams.delete("error_description");
-      window.history.replaceState({}, document.title, url.pathname + url.search + url.hash);
+      window.history.replaceState(
+        {},
+        document.title,
+        url.pathname + url.search + url.hash,
+      );
       localStorage.removeItem(PKCE_VERIFIER_KEY);
       return isDropboxConnected();
     }
@@ -92,42 +238,28 @@ export const initDropboxAuth = async (): Promise<boolean> => {
     const verifier = localStorage.getItem(PKCE_VERIFIER_KEY);
     if (!verifier) {
       url.searchParams.delete("code");
-      window.history.replaceState({}, document.title, url.pathname + url.search + url.hash);
+      window.history.replaceState(
+        {},
+        document.title,
+        url.pathname + url.search + url.hash,
+      );
       return isDropboxConnected();
     }
 
-    try {
-      const { DropboxAuth } = await import("dropbox");
-      const dbxAuth = new DropboxAuth({ clientId: CLIENT_ID });
-      dbxAuth.setCodeVerifier(verifier);
+    const connected = await completeDropboxCallback(
+      window.location.href,
+      getDropboxRedirectUri(),
+    );
 
-      const response = await dbxAuth.getAccessTokenFromCode(REDIRECT_URI, code);
-      const tokenData = response.result as unknown as TokenResponseResult;
+    url.searchParams.delete("code");
+    url.searchParams.delete("state");
+    window.history.replaceState(
+      {},
+      document.title,
+      url.pathname + url.search + url.hash,
+    );
 
-      if (!tokenData?.access_token || !tokenData?.refresh_token) {
-        throw new Error("Missing access_token or refresh_token in Dropbox response.");
-      }
-
-      const expiresInMs = (tokenData.expires_in ?? 14400) * 1000;
-      localStorage.setItem(ACCESS_TOKEN_KEY, tokenData.access_token);
-      localStorage.setItem(REFRESH_TOKEN_KEY, tokenData.refresh_token);
-      localStorage.setItem(EXPIRES_AT_KEY, String(Date.now() + expiresInMs));
-      localStorage.removeItem(LEGACY_TOKEN_KEY);
-      localStorage.removeItem(PKCE_VERIFIER_KEY);
-
-      url.searchParams.delete("code");
-      url.searchParams.delete("state");
-      window.history.replaceState({}, document.title, url.pathname + url.search + url.hash);
-
-      return true;
-    } catch (error) {
-      console.error("Dropbox token exchange failed:", error);
-      clearDropboxAuth();
-      url.searchParams.delete("code");
-      url.searchParams.delete("state");
-      window.history.replaceState({}, document.title, url.pathname + url.search + url.hash);
-      return false;
-    }
+    return connected;
   })();
 
   try {
@@ -171,7 +303,9 @@ export const getDropboxClient = async (): Promise<Dropbox> => {
     const status = error?.status;
     if (status === 400 || status === 401) {
       clearDropboxAuth();
-      throw new DropboxAuthError("Dropbox session expired. Please reconnect Dropbox.");
+      throw new DropboxAuthError(
+        "Dropbox session expired. Please reconnect Dropbox.",
+      );
     }
     throw error;
   }
@@ -186,7 +320,10 @@ export const getDropboxClient = async (): Promise<Dropbox> => {
   if (latestRefreshToken) {
     localStorage.setItem(REFRESH_TOKEN_KEY, latestRefreshToken);
   }
-  if (latestExpiresAt instanceof Date && !Number.isNaN(latestExpiresAt.getTime())) {
+  if (
+    latestExpiresAt instanceof Date &&
+    !Number.isNaN(latestExpiresAt.getTime())
+  ) {
     localStorage.setItem(EXPIRES_AT_KEY, String(latestExpiresAt.getTime()));
   }
 
@@ -205,3 +342,6 @@ export const disconnectDropbox = async () => {
     clearDropboxAuth();
   }
 };
+
+// Re-export for callers that need to know whether Dropbox is available natively.
+export const isWebDropboxTarget = isWeb;

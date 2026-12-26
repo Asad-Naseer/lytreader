@@ -1,6 +1,7 @@
 import { useState, useEffect, memo } from "react";
 import type { BookSummary, ShelfTheme } from "../App";
 import type { BookDailyStat } from "../utils/sync";
+import { registerBackHandler } from "../platform";
 
 interface ShelfProps {
   books: BookSummary[];
@@ -72,6 +73,22 @@ function Shelf({
       return next;
     });
   };
+
+  useEffect(() => {
+    if (!openMenu) return;
+    return registerBackHandler(() => {
+      setOpenMenu(null);
+      return true;
+    });
+  }, [openMenu]);
+
+  useEffect(() => {
+    if (!infoBook) return;
+    return registerBackHandler(() => {
+      setInfoBook(null);
+      return true;
+    });
+  }, [infoBook]);
 
   useEffect(() => {
     if (!openMenu) return;
@@ -339,6 +356,12 @@ function Shelf({
         <div
           onClick={() => setInfoBook(null)}
           className="fixed inset-0 z-50 neo-overlay p-4 flex items-center justify-center"
+          style={{
+            paddingTop: "max(1rem, env(safe-area-inset-top))",
+            paddingBottom: "max(1rem, env(safe-area-inset-bottom))",
+            paddingLeft: "max(1rem, env(safe-area-inset-left))",
+            paddingRight: "max(1rem, env(safe-area-inset-right))",
+          }}
         >
           <div
             onClick={(e) => e.stopPropagation()}

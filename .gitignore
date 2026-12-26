@@ -22,3 +22,22 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Native build outputs / caches
+dist-android
+dist-desktop
+release
+.cache
+
+# Android local/generated files
+android/local.properties
+android/app/src/main/assets/public
+android/app/src/main/assets/capacitor.config.json
+android/app/src/main/assets/capacitor.plugins.json
+android/.gradle
+android/build
+android/app/build
+*.keystore
+*.jks
+keystore.properties
+dist-electron

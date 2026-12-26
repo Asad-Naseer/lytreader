@@ -1,0 +1,56 @@
+import { registerPlugin } from "@capacitor/core";
+
+export interface SaveImageOptions {
+  fileName: string;
+  folderName?: string;
+  mimeType: string;
+  /** Raw base64 (no data: URL prefix). */
+  data: string;
+}
+
+export interface SaveImageResult {
+  uri: string;
+  location: string;
+}
+
+export interface FetchJsonOptions {
+  url: string;
+}
+
+export interface DownloadApkOptions {
+  url: string;
+  fileName: string;
+  sha256: string;
+}
+
+export interface DownloadApkResult {
+  filePath: string;
+  fileName: string;
+}
+
+export interface InstallApkResult {
+  launched: boolean;
+  needsPermission?: boolean;
+}
+
+export interface DownloadProgressEvent {
+  loaded: number;
+  total: number;
+  percent: number;
+}
+
+export interface LytReaderNativePlugin {
+  saveImage(options: SaveImageOptions): Promise<SaveImageResult>;
+  fetchJson(options: FetchJsonOptions): Promise<Record<string, unknown>>;
+  downloadApk(options: DownloadApkOptions): Promise<DownloadApkResult>;
+  installApk(): Promise<InstallApkResult>;
+  canInstallPackages(): Promise<{ allowed: boolean }>;
+  addListener(
+    eventName: "downloadProgress",
+    listener: (event: DownloadProgressEvent) => void,
+  ): Promise<{ remove: () => Promise<void> }>;
+}
+
+export const LytReaderNative = registerPlugin<LytReaderNativePlugin>(
+  "LytReaderNative",
+);

@@ -19,6 +19,7 @@ import type {
   WorkerInMessage,
   WorkerOutMessage,
 } from "../../utils/piperTtsWorker";
+import { isNative } from "../../platform/target";
 import type { ReadingMode } from "./readerUtils";
 
 const SILENT_WAV_DATA_URI =
@@ -326,6 +327,9 @@ export function useReadAloud({
         requestId,
         voiceId: PIPER_VOICE_ID,
         text,
+        ...(isNative
+          ? { ttsBaseUrl: new URL("tts/", document.baseURI).href }
+          : {}),
       };
       worker.postMessage(msg);
     });
@@ -720,13 +724,12 @@ export function useReadAloud({
         lower.includes("failed to load")
       ) {
         setTtsError("Could not download voice. Check your internet connection.");
-        setTtsIsPlaying(false);
-        setTtsStage("idle");
-        setTtsDownloadPercent(null);
-        return;
+      } else {
+        setTtsError(`Read Aloud failed: ${message}`);
       }
-
-      void playSentenceAt(index + 1, expectedGen);
+      setTtsIsPlaying(false);
+      setTtsStage("idle");
+      setTtsDownloadPercent(null);
       return;
     }
 

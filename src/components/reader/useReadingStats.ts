@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { EpubCFI } from "epubjs";
 import { recordBookReadingStat } from "../../utils/sync";
+import { onAppActiveChange } from "../../platform";
 import { getPercentageForCfi } from "./readerDomUtils";
 
 interface UseReadingStatsParams {
@@ -52,6 +53,10 @@ export function useReadingStats({
   const hasUserMovedRef = useRef<boolean>(false);
   const restoreIgnoreCfiRef = useRef<string | null>(null);
   const latestRelocationIdRef = useRef<number>(0);
+  const appActiveRef = useRef<boolean>(true);
+
+  const isReaderVisible = () =>
+    document.visibilityState === "visible" && appActiveRef.current;
 
   const consumeActiveElapsedSec = (now = Date.now()): number => {
     const liveMs =
@@ -62,7 +67,7 @@ export function useReadingStats({
     );
     accumulatedActiveMsRef.current = 0;
     visibleSinceRef.current =
-      document.visibilityState === "visible" &&
+      isReaderVisible() &&
       overlayCfiRef.current === null &&
       !isClosingRef.current
         ? now
@@ -82,7 +87,7 @@ export function useReadingStats({
 
   const resumeActiveReadingTimer = (now = Date.now()) => {
     if (
-      document.visibilityState === "visible" &&
+      isReaderVisible() &&
       visibleSinceRef.current === null &&
       overlayCfiRef.current === null &&
       !isClosingRef.current
@@ -91,7 +96,7 @@ export function useReadingStats({
     }
   };
 
-  // Track tab visibility so backgrounded time never inflates/deflates WPM
+  // Track tab/WebView visibility so backgrounded time never inflates/deflates WPM
   useEffect(() => {
     const handleVisibilityTrack = () => {
       if (document.visibilityState === "hidden") {
@@ -146,6 +151,21 @@ export function useReadingStats({
     }
   };
 
+  // Flush reading progress when the Android app is backgrounded, and resume on return.
+  useEffect(() => {
+    return onAppActiveChange((isActive) => {
+      appActiveRef.current = isActive;
+      if (!isActive) {
+        pauseActiveReadingTimer();
+        if (!isClosingRef.current && hasUserMovedRef.current) {
+          void flushClosingPercentage();
+        }
+      } else if (document.visibilityState === "visible") {
+        resumeActiveReadingTimer();
+      }
+    });
+  }, [book, rendition, bookId]);
+
   useEffect(() => {
     const flushIfNeeded = () => {
       if (isClosingRef.current || !hasUserMovedRef.current) return;
@@ -169,8 +189,7 @@ export function useReadingStats({
   const resetReadingStats = (preserveUserMoved = false) => {
     readingAnchorRef.current = null;
     accumulatedActiveMsRef.current = 0;
-    visibleSinceRef.current =
-      document.visibilityState === "visible" ? Date.now() : null;
+    visibleSinceRef.current = isReaderVisible() ? Date.now() : null;
     skipNextReadingTrackRef.current = false;
     if (!preserveUserMoved) {
       hasUserMovedRef.current = false;
@@ -183,7 +202,7 @@ export function useReadingStats({
     readingAnchorRef.current = { cfi: startCfi, timestamp: Date.now() };
     accumulatedActiveMsRef.current = 0;
     visibleSinceRef.current =
-      document.visibilityState === "visible" && overlayCfiRef.current === null
+      isReaderVisible() && overlayCfiRef.current === null
         ? Date.now()
         : null;
   };

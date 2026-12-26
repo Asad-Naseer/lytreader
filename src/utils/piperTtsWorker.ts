@@ -9,12 +9,14 @@ export type WorkerInMessage =
       type: "prepare";
       requestId: number;
       voiceId: string;
+      ttsBaseUrl?: string;
     }
   | {
       type: "synthesize";
       requestId: number;
       voiceId: string;
       text: string;
+      ttsBaseUrl?: string;
     }
   | {
       type: "cancel";
@@ -65,10 +67,20 @@ let activeVoiceId: string | null = null;
 let activeSession: TtsSessionInstance | null = null;
 let minValidRequestId = 0;
 let isProcessing = false;
+let ttsAssetBaseUrl: string | null = null;
 
 type QueuedTask =
-  | { type: "prepare"; requestId: number; voiceId: string }
-  | { type: "synthesize"; requestId: number; voiceId: string; text: string };
+  | {
+      type: "prepare";
+      requestId: number;
+      voiceId: string;
+    }
+  | {
+      type: "synthesize";
+      requestId: number;
+      voiceId: string;
+      text: string;
+    };
 
 const taskQueue: QueuedTask[] = [];
 
@@ -135,12 +147,26 @@ const ensureSession = async (
   activeSession = null;
   activeVoiceId = null;
 
-  const session = await sessionClass.create({
+  const sessionOptions: Parameters<typeof sessionClass.create>[0] = {
     voiceId: typedVoiceId,
     progress: (progress) => {
       postProgress(requestId, voiceId, progress);
     },
-  });
+  };
+
+  if (ttsAssetBaseUrl) {
+    const base = ttsAssetBaseUrl.endsWith("/")
+      ? ttsAssetBaseUrl
+      : `${ttsAssetBaseUrl}/`;
+    sessionOptions.wasmPaths = {
+      onnxWasm: new URL("onnx/", base).href,
+      piperData: new URL("piper_phonemize.data", base).href,
+      piperWasm: new URL("piper_phonemize.wasm", base).href,
+    };
+    sessionOptions.fallbackStrategy = "local";
+  }
+
+  const session = await sessionClass.create(sessionOptions);
 
   activeVoiceId = voiceId;
   activeSession = session;
@@ -234,6 +260,23 @@ workerSelf.onmessage = (event: MessageEvent<WorkerInMessage>) => {
     return;
   }
 
-  taskQueue.push(msg);
+  if (msg.ttsBaseUrl) {
+    ttsAssetBaseUrl = msg.ttsBaseUrl;
+  }
+
+  if (msg.type === "prepare") {
+    taskQueue.push({
+      type: "prepare",
+      requestId: msg.requestId,
+      voiceId: msg.voiceId,
+    });
+  } else {
+    taskQueue.push({
+      type: "synthesize",
+      requestId: msg.requestId,
+      voiceId: msg.voiceId,
+      text: msg.text,
+    });
+  }
   void processQueue();
 };

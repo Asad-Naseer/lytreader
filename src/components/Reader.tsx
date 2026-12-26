@@ -58,6 +58,8 @@ import HighlightNoteIndicators from "./reader/HighlightNoteIndicators";
 import BookSearchModal from "./reader/BookSearchModal";
 import ReaderSidebar from "./reader/ReaderSidebar";
 import ReaderContextCard from "./reader/ReaderContextCard";
+import ImageViewerModal from "./ImageViewerModal";
+import { openExternalUrl, registerBackHandler } from "../platform";
 
 interface readerProps {
   bookData: Book;
@@ -195,6 +197,8 @@ export default function Reader({
   const [ttsBarRect, setTtsBarRect] = useState<ViewportRect | null>(null);
   const [ttsPlayerPosition, setTtsPlayerPosition] =
     useState<FloatingBarPosition | null>(null);
+
+  const [photoViewerUrl, setPhotoViewerUrl] = useState<string | null>(null);
 
   // Sidebar & TOC states
   const [showSidebar, setShowSidebar] = useState<boolean>(false);
@@ -782,6 +786,48 @@ export default function Reader({
     handleSurfaceClickRef,
   });
 
+  // Android Back closes Reader overlays/menus before leaving the reader.
+  useEffect(() => {
+    if (!showSearch) return;
+    return registerBackHandler(() => {
+      closeSearchOverlayRef.current();
+      return true;
+    });
+  }, [showSearch]);
+
+  useEffect(() => {
+    if (!showSidebar) return;
+    return registerBackHandler(() => {
+      closeSidebarOverlayRef.current();
+      return true;
+    });
+  }, [showSidebar]);
+
+  useEffect(() => {
+    if (!noteModal) return;
+    return registerBackHandler(() => {
+      closeNoteModalRef.current();
+      return true;
+    });
+  }, [noteModal]);
+
+  const hasContextBackTarget =
+    Boolean(contextCardAnchor && (selectionText || deleteMenu)) ||
+    Boolean(extendSelection?.isPicking) ||
+    showFontMenu;
+  useEffect(() => {
+    if (!hasContextBackTarget) return;
+    return registerBackHandler(() => {
+      if (extendSelectionPickingRef.current) {
+        cancelExtendSelectionRef.current();
+        return true;
+      }
+      closeContextUIRef.current();
+      setShowFontMenu(false);
+      return true;
+    });
+  }, [hasContextBackTarget]);
+
   useEffect(() => {
     onThemeChange?.(theme);
   }, [theme, onThemeChange]);
@@ -860,12 +906,7 @@ export default function Reader({
   }, []);
 
   const handleOpenPhoto = (url: string) => {
-    lookupCfiRef.current = getCurrentCfi();
-    lookupScrollLeftRef.current =
-      readingModeRef.current === "paginated"
-        ? getEpubContainerScrollLeft()
-        : null;
-    window.open(url, "_blank", "noopener,noreferrer");
+    setPhotoViewerUrl(url);
   };
 
   const openImageElement = (el: Element): boolean => {
@@ -2338,7 +2379,7 @@ export default function Reader({
       readingModeRef.current === "paginated"
         ? getEpubContainerScrollLeft()
         : null;
-    window.open(searchUrl, "_blank", "noopener,noreferrer");
+    void openExternalUrl(searchUrl);
     closeContextUI();
   };
 
@@ -2493,8 +2534,15 @@ export default function Reader({
   return (
     <div
       ref={readerContainerRef}
-      className={`theme-${isLight ? "light" : "dark"} neo-reader-paper flex flex-col absolute w-full h-full top-0 overflow-hidden`}
+      className={`theme-${isLight ? "light" : "dark"} neo-reader-paper absolute inset-0 overflow-hidden`}
+      style={{
+        paddingTop: "env(safe-area-inset-top)",
+        paddingBottom: "env(safe-area-inset-bottom)",
+        paddingLeft: "env(safe-area-inset-left)",
+        paddingRight: "env(safe-area-inset-right)",
+      }}
     >
+      <div className="relative w-full h-full flex flex-col overflow-hidden">
       {/* TOP BAR */}
       {showHeaderFooter && (
         <ReaderTopBar
@@ -2766,6 +2814,16 @@ export default function Reader({
         }}
         onOpenSearch={handleSearchSelection}
       />
+      </div>
+
+      {photoViewerUrl && (
+        <ImageViewerModal
+          url={photoViewerUrl}
+          isLight={isLight}
+          bookTitle={bookData.name.replace(/\.epub$/i, "")}
+          onClose={() => setPhotoViewerUrl(null)}
+        />
+      )}
     </div>
   );
 }
