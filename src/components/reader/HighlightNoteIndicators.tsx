@@ -8,6 +8,7 @@ import {
   useState,
 } from "react";
 import { EpubCFI } from "epubjs";
+import { registerBackHandler } from "../../platform";
 import type { HighlightItem, ReadingMode } from "./readerUtils";
 
 interface HighlightNoteIndicatorsProps {
@@ -778,7 +779,16 @@ function HighlightNoteIndicators({
     scheduleSettledUpdates,
   ]);
 
-  // Close popup when clicking outside in the outer document or pressing Escape
+  // Back/Escape closes the note popup.
+  useEffect(() => {
+    if (!activePopupCfi) return;
+    return registerBackHandler(() => {
+      setActivePopupCfi(null);
+      return true;
+    });
+  }, [activePopupCfi]);
+
+  // Close popup when clicking outside in the outer document
   useEffect(() => {
     if (!activePopupCfi) return;
 
@@ -796,18 +806,9 @@ function HighlightNoteIndicators({
       setActivePopupCfi(null);
     };
 
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        setActivePopupCfi(null);
-      }
-    };
-
     document.addEventListener("pointerdown", handleOuterPointerDown, true);
-    window.addEventListener("keydown", handleKeyDown, true);
     return () => {
       document.removeEventListener("pointerdown", handleOuterPointerDown, true);
-      window.removeEventListener("keydown", handleKeyDown, true);
     };
   }, [activePopupCfi, viewerRef, markDismissClick]);
 

@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { dispatchBackHandler } from "../../platform";
 import {
   getActiveViewerIframe,
   isEpubContainerVerticallyScrollable,
@@ -212,6 +213,10 @@ export function useReaderNavigation({
       if (e.key === "Escape") {
         if (e.repeat) return;
         e.preventDefault();
+        if (dispatchBackHandler()) {
+          e.stopPropagation();
+          return;
+        }
         if (showKeybindsRef.current) {
           e.stopPropagation();
           onCloseKeybindsRef.current();

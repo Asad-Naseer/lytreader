@@ -67,20 +67,6 @@ export function KeybindsModal({ isOpen, onClose, isLight }: KeybindsModalProps) 
     });
   }, [isOpen, onClose]);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [isOpen, onClose]);
-
   if (!isOpen) return null;
 
   const globalKeybinds: KeybindEntry[] = [
@@ -248,18 +234,7 @@ function Navigation({
     }
   }, [showSearchBar]);
 
-  useEffect(() => {
-    if (!showSidebar) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setShowSidebar(false);
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [showSidebar]);
-
-  // Android hardware/gesture Back closes the library sidebar first.
+  // Back/Escape closes the library sidebar first.
   useEffect(() => {
     if (!showSidebar) return;
     return registerBackHandler(() => {
@@ -267,6 +242,16 @@ function Navigation({
       return true;
     });
   }, [showSidebar]);
+
+  // Back/Escape closes the library search bar first.
+  useEffect(() => {
+    if (!showSearchBar && !searchQuery) return;
+    return registerBackHandler(() => {
+      onSearchChange("");
+      setShowSearchBar(false);
+      return true;
+    });
+  }, [showSearchBar, searchQuery, onSearchChange]);
 
   const buildBackupBlob = async (): Promise<Blob> => {
     const keys = await localforage.keys();

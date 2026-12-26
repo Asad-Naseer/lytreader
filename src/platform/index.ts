@@ -303,16 +303,42 @@ export function onAppActiveChange(
 }
 
 /* -------------------------------------------------------------------------- */
-/* Back button handling (Android)                                             */
+/* Back button / Escape handling                                              */
 /* -------------------------------------------------------------------------- */
 
 const backHandlerStack: Array<() => boolean> = [];
 let rootBackHandler: (() => void) | null = null;
 let backListenerStarted = false;
+let escapeListenerStarted = false;
+
+/** Run the topmost registered modal/menu handler. Returns true if consumed. */
+export function dispatchBackHandler(): boolean {
+  for (let i = backHandlerStack.length - 1; i >= 0; i--) {
+    const handler = backHandlerStack[i];
+    if (handler && handler()) return true;
+  }
+  return false;
+}
+
+function ensureGlobalEscapeListener(): void {
+  if (escapeListenerStarted || typeof window === "undefined") return;
+  escapeListenerStarted = true;
+  window.addEventListener(
+    "keydown",
+    (event) => {
+      if (event.key !== "Escape" || event.repeat) return;
+      if (!dispatchBackHandler()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+    },
+    true,
+  );
+}
 
 /** Register a modal/menu back handler. Return true to consume the back press. */
 export function registerBackHandler(handler: () => boolean): () => void {
-  if (!isAndroid) return () => {};
+  ensureGlobalEscapeListener();
   backHandlerStack.push(handler);
   return () => {
     const index = backHandlerStack.lastIndexOf(handler);
@@ -331,10 +357,7 @@ function ensureBackButtonListener(): void {
 
   void import("@capacitor/app").then(({ App }) => {
     void App.addListener("backButton", () => {
-      for (let i = backHandlerStack.length - 1; i >= 0; i--) {
-        const handler = backHandlerStack[i];
-        if (handler && handler()) return;
-      }
+      if (dispatchBackHandler()) return;
       if (rootBackHandler) {
         rootBackHandler();
         return;

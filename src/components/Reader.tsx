@@ -786,7 +786,7 @@ export default function Reader({
     handleSurfaceClickRef,
   });
 
-  // Android Back closes Reader overlays/menus before leaving the reader.
+  // Android Back/Escape closes Reader overlays/menus before leaving the reader.
   useEffect(() => {
     if (!showSearch) return;
     return registerBackHandler(() => {

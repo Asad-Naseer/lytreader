@@ -22,19 +22,6 @@ export default function UpdatePromptModal({
     });
   }, [promptOpen, dismissPrompt]);
 
-  useEffect(() => {
-    if (!promptOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        dismissPrompt();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [promptOpen, dismissPrompt]);
-
   if (!promptOpen) return null;
 
   const phase = state.phase;

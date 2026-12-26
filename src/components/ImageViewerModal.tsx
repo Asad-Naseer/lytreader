@@ -174,7 +174,7 @@ export default function ImageViewerModal({
     };
   }, []);
 
-  // Close save menu first on Back; otherwise close the viewer
+  // Close save menu first on Back/Escape; otherwise close the viewer
   useEffect(() => {
     return registerBackHandler(() => {
       if (menuRef.current) {
@@ -184,22 +184,6 @@ export default function ImageViewerModal({
       onCloseRef.current();
       return true;
     });
-  }, []);
-
-  // Escape closes menu first, then modal
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (menuRef.current) {
-        setMenu(null);
-      } else {
-        onCloseRef.current();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
   }, []);
 
   // Wheel zoom around cursor (non-passive listener)

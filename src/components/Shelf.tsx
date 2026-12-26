@@ -93,25 +93,11 @@ function Shelf({
   useEffect(() => {
     if (!openMenu) return;
     const handleOutsideClick = () => setOpenMenu(null);
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpenMenu(null);
-    };
     window.addEventListener("click", handleOutsideClick);
-    window.addEventListener("keydown", handleKeyDown);
     return () => {
       window.removeEventListener("click", handleOutsideClick);
-      window.removeEventListener("keydown", handleKeyDown);
     };
   }, [openMenu]);
-
-  useEffect(() => {
-    if (!infoBook) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setInfoBook(null);
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [infoBook]);
 
   if (totalBooksCount === 0) {
     return (
