@@ -5,7 +5,7 @@ A minimal, local-first EPUB web reader featuring Paged & Scrolled modes, offline
 ## Download / Try Online
 
 - **Linux (x64):** [Download the latest AppImage](https://github.com/Asad-Naseer/lytreader/releases/latest) — run `chmod +x LytReader-*.AppImage`, then open it. We highly recommend using [Gearlever](https://github.com/mijorus/gearlever) to manage your AppImages.
-- **Android (8.0+):** [Download the latest APK](https://github.com/Asad-Naseer/lytreader/releases/latest) — allow installs from unknown sources when prompted.
+- **Android (8.0+):** [Download the latest APK](https://github.com/Asad-Naseer/lytreader/releases/latest).
 - **Windows, macOS, Linux, Android, iOS:** [Open LytReader online](https://asad-naseer.github.io/lytreader/) — works in any modern browser; install it as a PWA for offline use.
 
 Linux and Android builds update from within the app (**Library sidebar → Updates**). Books, progress, highlights, and stats stay on your device unless you connect Dropbox.
