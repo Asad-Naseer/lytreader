@@ -2,6 +2,8 @@ const {
   app,
   BrowserWindow,
   Menu,
+  ClipboardItem,
+  clipboard,
   dialog,
   ipcMain,
   protocol,
@@ -507,6 +509,26 @@ const registerIpcHandlers = () => {
 
     await fsp.writeFile(filePath, buffer);
     return { saved: true, filePath };
+  });
+
+  ipcMain.handle("app:copy-image", async (_event, payload) => {
+    if (!payload || typeof payload !== "object") {
+      throw new Error("Invalid copy request.");
+    }
+    const buffer = toBuffer(payload.data);
+    if (buffer.length === 0) {
+      throw new Error("Image data is empty.");
+    }
+    const mimeType =
+      typeof payload.mimeType === "string" ? payload.mimeType.toLowerCase() : "";
+    if (mimeType && !["image/png", "image/jpeg", "image/jpg"].includes(mimeType)) {
+      throw new Error("Unsupported clipboard image format.");
+    }
+    const clipboardItem = new ClipboardItem({
+      "image/png": new Blob([buffer], { type: "image/png" }),
+    });
+    await clipboard.write([clipboardItem]);
+    return { copied: true };
   });
 
   ipcMain.handle("app:save-file", async (event, payload) => {

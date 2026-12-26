@@ -4,6 +4,7 @@ contextBridge.exposeInMainWorld("lytreader", {
   openExternal: (url) => ipcRenderer.invoke("app:open-external", url),
   saveFile: (payload) => ipcRenderer.invoke("app:save-file", payload),
   saveImage: (payload) => ipcRenderer.invoke("app:save-image", payload),
+  copyImage: (payload) => ipcRenderer.invoke("app:copy-image", payload),
   startDropboxAuth: (authUrl) =>
     ipcRenderer.invoke("dropbox:authorize", authUrl),
   getAppInfo: () => ipcRenderer.invoke("app:get-info"),

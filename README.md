@@ -14,7 +14,7 @@ A minimal, local-first EPUB web reader featuring Paged & Scrolled modes, offline
 ## Features
 
 * **Paged & Scrolled Modes:** Switch between **Scrolled** mode (with chapter-boundary overscroll) and **Paginated** mode (automatic two-page spread on wide screens, swipe, wheel, and edge-tap turns), with adjustable font size (`50%–300%`), smart justification, and independent Light/Dark themes.
-* **Annotations & Navigation:** Multi-color highlights with notes, **Copy**, **Define**, **Extend** (across pages or existing highlights), in-book search (with backwards-only mode), TOC/Highlights/Photos sidebar, image zoom-open, and a **Return to original position** bar after jumping.
+* **Annotations & Navigation:** Multi-color highlights with notes, **Copy**, **Define**, **Extend** (across pages or existing highlights), in-book search (with backwards-only mode), TOC/Highlights/Photos sidebar, image zoom-open with copy-to-clipboard and save actions, and a **Return to original position** bar after jumping.
 * **Offline Neural Read Aloud:** Powered in-browser by Piper TTS (`en_GB-jenny_dioco-medium`) via WebAssembly with sentence highlighting, tap-to-jump, auto page/chapter advance, `0.85x–2x` speed, and lock-screen/headset controls.
 * **Library & Reading Stats:** Cover extraction, book pinning, shelf search, JSON export/restore backups, and daily reading logs (progress %, reading time, and WPM).
 * **Dropbox Sync:** OAuth 2.0 PKCE sync for EPUBs (including chunked uploads for >140 MB files), reading positions, highlights & notes, pins, reader theme, and daily stats.

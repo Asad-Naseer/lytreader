@@ -13,6 +13,16 @@ export interface SaveImageResult {
   location: string;
 }
 
+export interface CopyImageOptions {
+  mimeType: string;
+  /** Raw base64 (no data: URL prefix). */
+  data: string;
+}
+
+export interface CopyImageResult {
+  copied: boolean;
+}
+
 export interface FetchJsonOptions {
   url: string;
 }
@@ -41,6 +51,7 @@ export interface DownloadProgressEvent {
 
 export interface LytReaderNativePlugin {
   saveImage(options: SaveImageOptions): Promise<SaveImageResult>;
+  copyImage(options: CopyImageOptions): Promise<CopyImageResult>;
   fetchJson(options: FetchJsonOptions): Promise<Record<string, unknown>>;
   downloadApk(options: DownloadApkOptions): Promise<DownloadApkResult>;
   installApk(): Promise<InstallApkResult>;

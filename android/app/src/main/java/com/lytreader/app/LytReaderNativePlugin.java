@@ -2,8 +2,10 @@ package com.lytreader.app;
 
 import android.Manifest;
 import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.ContentValues;
+import android.content.Context;
 import android.content.Intent;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
@@ -211,6 +213,87 @@ public class LytReaderNativePlugin extends Plugin {
                 resolveOnMain(call, ret);
             } catch (Exception error) {
                 rejectOnMain(call, error.getMessage() != null ? error.getMessage() : "Could not save image.");
+            }
+        }).start();
+    }
+
+    /* ---------------------------------------------------------------------- */
+    /* Copy image to clipboard via a FileProvider content URI                  */
+    /* ---------------------------------------------------------------------- */
+
+    @PluginMethod
+    public void copyImage(PluginCall call) {
+        final String mimeType = call.getString("mimeType", "image/png");
+        final String data = call.getString("data");
+
+        new Thread(() -> {
+            try {
+                byte[] bytes = decodeBase64Payload(data);
+                if (bytes.length == 0) {
+                    throw new IOException("Image data is empty.");
+                }
+
+                String normalizedMime = mimeType != null ? mimeType.toLowerCase() : "image/png";
+                String extension = "png";
+                if ("image/jpeg".equals(normalizedMime) || "image/jpg".equals(normalizedMime)) {
+                    extension = "jpg";
+                } else if ("image/webp".equals(normalizedMime)) {
+                    extension = "webp";
+                } else {
+                    normalizedMime = "image/png";
+                }
+
+                File cacheDir = new File(getContext().getCacheDir(), "clipboard");
+                if (!cacheDir.exists() && !cacheDir.mkdirs()) {
+                    throw new IOException("Could not prepare clipboard cache.");
+                }
+                File[] existing = cacheDir.listFiles();
+                if (existing != null) {
+                    long cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L;
+                    for (File old : existing) {
+                        if (old.lastModified() < cutoff) {
+                            //noinspection ResultOfMethodCallIgnored
+                            old.delete();
+                        }
+                    }
+                }
+
+                File outFile = new File(cacheDir, "lytreader-clipboard-" + System.currentTimeMillis() + "." + extension);
+                try (FileOutputStream out = new FileOutputStream(outFile, false)) {
+                    out.write(bytes);
+                    out.flush();
+                }
+
+                Uri uri = FileProvider.getUriForFile(
+                    getContext(),
+                    getContext().getPackageName() + ".fileprovider",
+                    outFile
+                );
+                getBridge().executeOnMainThread(() -> {
+                    try {
+                        ClipboardManager clipboard = (ClipboardManager) getContext()
+                            .getSystemService(Context.CLIPBOARD_SERVICE);
+                        if (clipboard == null) {
+                            rejectOnMain(call, "Clipboard is unavailable.");
+                            return;
+                        }
+                        ClipData clip = ClipData.newUri(getContext().getContentResolver(), "LytReader image", uri);
+                        clipboard.setPrimaryClip(clip);
+                        JSObject ret = new JSObject();
+                        ret.put("copied", true);
+                        call.resolve(ret);
+                    } catch (Exception error) {
+                        rejectOnMain(
+                            call,
+                            error.getMessage() != null ? error.getMessage() : "Could not copy image."
+                        );
+                    }
+                });
+            } catch (Exception error) {
+                rejectOnMain(
+                    call,
+                    error.getMessage() != null ? error.getMessage() : "Could not copy image."
+                );
             }
         }).start();
     }

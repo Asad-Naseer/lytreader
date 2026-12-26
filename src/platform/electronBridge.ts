@@ -42,6 +42,16 @@ export interface SaveImageFileResult {
   filePath?: string;
 }
 
+export interface CopyImagePayload {
+  data: ArrayBuffer;
+  mimeType: string;
+}
+
+export interface CopyImageFileResult {
+  copied: boolean;
+  error?: string;
+}
+
 export interface ElectronAppInfo {
   version: string;
   platform: string;
@@ -58,6 +68,7 @@ export interface ElectronBridge {
   openExternal(url: string): Promise<void>;
   saveFile(payload: SaveFilePayload): Promise<SaveFileResult>;
   saveImage(payload: SaveImagePayload): Promise<SaveImageFileResult>;
+  copyImage(payload: CopyImagePayload): Promise<CopyImageFileResult>;
   startDropboxAuth(authUrl: string): Promise<DropboxLoopbackResult>;
   getAppInfo(): Promise<ElectronAppInfo>;
   updaterGetState(): Promise<NativeUpdaterState>;

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  copyImageToClipboard,
   registerBackHandler,
   saveImageFile,
 } from "../platform";
@@ -87,6 +88,7 @@ export default function ImageViewerModal({
 
   const [feedback, setFeedback] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [isCopying, setIsCopying] = useState(false);
 
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -414,8 +416,33 @@ export default function ImageViewerModal({
     openMenuAt(e.clientX, e.clientY, "mouse");
   };
 
+  const handleCopyImage = async () => {
+    if (isCopying || isSaving) return;
+    setIsCopying(true);
+    setMenu(null);
+    try {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error("Could not load the image.");
+      const blob = await response.blob();
+      const mime = blob.type || inferMimeFromUrl(url);
+      const normalizedBlob =
+        blob.type === mime ? blob : new Blob([blob], { type: mime });
+      const result = await copyImageToClipboard(normalizedBlob);
+      if (result.message) showFeedback(result.message);
+    } catch (error) {
+      console.error("Failed to copy image:", error);
+      showFeedback(
+        error instanceof Error && error.message
+          ? error.message
+          : "Could not copy image.",
+      );
+    } finally {
+      setIsCopying(false);
+    }
+  };
+
   const handleSaveImage = async () => {
-    if (isSaving) return;
+    if (isSaving || isCopying) return;
     setIsSaving(true);
     setMenu(null);
     try {
@@ -463,7 +490,7 @@ export default function ImageViewerModal({
         ? {
             position: "fixed",
             left: clamp(menu.x, 10, Math.max(10, window.innerWidth - 190)),
-            top: clamp(menu.y, 10, Math.max(10, window.innerHeight - 80)),
+            top: clamp(menu.y, 10, Math.max(10, window.innerHeight - 120)),
           }
         : {};
 
@@ -561,7 +588,28 @@ export default function ImageViewerModal({
             <button
               type="button"
               role="menuitem"
-              disabled={isSaving}
+              disabled={isCopying || isSaving}
+              onClick={() => void handleCopyImage()}
+              className="neo-menu-item"
+            >
+              <svg
+                className="w-4 h-4 shrink-0"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <rect x="9" y="9" width="11" height="11" rx="2" />
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+              </svg>
+              <span>{isCopying ? "Copying…" : "Copy image"}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={isSaving || isCopying}
               onClick={() => void handleSaveImage()}
               className="neo-menu-item"
             >
