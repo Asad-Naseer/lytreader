@@ -1,4 +1,5 @@
 import type { ReadingMode } from "../components/reader/readerUtils";
+import { READ_ALOUD_HIGHLIGHT_COLORS, type ShelfTheme } from "../theme";
 
 export const PIPER_VOICE_ID = "en_GB-jenny_dioco-medium";
 
@@ -696,7 +697,7 @@ export const clearSentenceHighlight = (doc: Document | null | undefined) => {
 export const highlightSentenceRange = (
   doc: Document | null | undefined,
   range: Range | null | undefined,
-  isLight: boolean,
+  theme: ShelfTheme,
 ) => {
   if (!doc?.documentElement || !range) return;
 
@@ -719,12 +720,8 @@ export const highlightSentenceRange = (
   layer.style.pointerEvents = "none";
   layer.style.zIndex = "1";
 
-  const bgColor = isLight
-    ? "rgba(217, 119, 6, 0.2)"
-    : "rgba(59, 130, 246, 0.25)";
-  const borderColor = isLight
-    ? "rgba(180, 83, 9, 0.55)"
-    : "rgba(96, 165, 250, 0.7)";
+  const { background: bgColor, border: borderColor } =
+    READ_ALOUD_HIGHLIGHT_COLORS[theme] ?? READ_ALOUD_HIGHLIGHT_COLORS.light;
 
   for (const r of rects) {
     const box = doc.createElement("div");

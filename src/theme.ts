@@ -112,6 +112,48 @@ export const READER_SELECTION_COLORS: Record<
   "catppuccin-mocha": { accent: "#b4befe", ink: "#11111b" },
 };
 
+export const READ_ALOUD_HIGHLIGHT_COLORS: Record<
+  ShelfTheme,
+  { background: string; border: string }
+> = {
+  light: {
+    background: "rgba(255, 210, 63, 0.32)",
+    border: "rgba(202, 138, 4, 0.78)",
+  },
+  dark: {
+    background: "rgba(255, 210, 63, 0.22)",
+    border: "rgba(255, 210, 63, 0.82)",
+  },
+  "soft-dark": {
+    background: "rgba(255, 210, 63, 0.2)",
+    border: "rgba(255, 210, 63, 0.78)",
+  },
+  "sakura-light": {
+    background: "rgba(255, 121, 173, 0.26)",
+    border: "rgba(219, 39, 119, 0.75)",
+  },
+  "sakura-dark": {
+    background: "rgba(255, 121, 173, 0.24)",
+    border: "rgba(255, 121, 173, 0.8)",
+  },
+  "christmas-light": {
+    background: "rgba(42, 138, 87, 0.24)",
+    border: "rgba(31, 90, 60, 0.8)",
+  },
+  "christmas-dark": {
+    background: "rgba(63, 168, 110, 0.24)",
+    border: "rgba(63, 168, 110, 0.82)",
+  },
+  "catppuccin-latte": {
+    background: "rgba(136, 57, 239, 0.2)",
+    border: "rgba(136, 57, 239, 0.68)",
+  },
+  "catppuccin-mocha": {
+    background: "rgba(180, 190, 254, 0.24)",
+    border: "rgba(180, 190, 254, 0.78)",
+  },
+};
+
 export const READER_THEME_COLORS: Record<ShelfTheme, ReaderThemeColors> = {
   light: {
     isLight: true,

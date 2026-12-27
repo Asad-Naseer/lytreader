@@ -21,7 +21,7 @@ import type {
 } from "../../utils/piperTtsWorker";
 import { isNative } from "../../platform/target";
 import type { ReadingMode } from "./readerUtils";
-import { isLightShelfTheme, type ShelfTheme } from "../../theme";
+import type { ShelfTheme } from "../../theme";
 
 const SILENT_WAV_DATA_URI =
   "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
@@ -501,7 +501,7 @@ export function useReadAloud({
     }
 
     if (!doc || !sentence) return;
-    highlightSentenceRange(doc, sentence.range, themeRef.current === "light");
+    highlightSentenceRange(doc, sentence.range, themeRef.current);
     setTtsHighlightVersion((v) => v + 1);
   };
 
@@ -690,10 +690,10 @@ export function useReadAloud({
       if (expectedGen !== ttsSessionGenRef.current || isClosingRef.current) {
         return;
       }
-      highlightSentenceRange(doc, sentence.range, themeRef.current === "light");
+      highlightSentenceRange(doc, sentence.range, themeRef.current);
       setTtsHighlightVersion((v) => v + 1);
     } else {
-      highlightSentenceRange(doc, sentence.range, themeRef.current === "light");
+      highlightSentenceRange(doc, sentence.range, themeRef.current);
       setTtsHighlightVersion((v) => v + 1);
       scrollSentenceIntoView(
         sentence.range,
@@ -887,14 +887,14 @@ export function useReadAloud({
           highlightSentenceRange(
             ttsDocRef.current,
             sentence.range,
-            themeRef.current === "light",
+            themeRef.current,
           );
           setTtsHighlightVersion((v) => v + 1);
         } else {
           highlightSentenceRange(
             ttsDocRef.current,
             sentence.range,
-            themeRef.current === "light",
+            themeRef.current,
           );
           setTtsHighlightVersion((v) => v + 1);
           scrollSentenceIntoView(
@@ -991,7 +991,7 @@ export function useReadAloud({
 
     const timer = setTimeout(() => {
       if (ttsDocRef.current === doc && doc.defaultView && doc.body?.isConnected) {
-        highlightSentenceRange(doc, sentence.range, isLightShelfTheme(theme));
+        highlightSentenceRange(doc, sentence.range, theme);
         setTtsHighlightVersion((v) => v + 1);
       }
     }, 60);
