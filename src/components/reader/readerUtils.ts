@@ -74,8 +74,9 @@ export interface SelectionHandlePoint {
 
 export interface SelectionOverlayGeometry {
   rects: SelectionOverlayRect[];
-  start: SelectionHandlePoint;
-  end: SelectionHandlePoint;
+  // Null when the true range endpoint is outside the visible viewport.
+  start: SelectionHandlePoint | null;
+  end: SelectionHandlePoint | null;
 }
 
 interface ParsedCfiStep {

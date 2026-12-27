@@ -609,6 +609,7 @@ export default function Reader({
     beginSelectionHandleDrag,
     moveSelectionHandleDrag,
     endSelectionHandleDrag,
+    pauseSelectionEdgeAutoTurn,
     highlightsList,
     notedHighlights,
     highlightsSearch,
@@ -2818,6 +2819,7 @@ export default function Reader({
               onDragStart={beginSelectionHandleDrag}
               onDragMove={moveSelectionHandleDrag}
               onDragEnd={endSelectionHandleDrag}
+              onDragOutOfBounds={pauseSelectionEdgeAutoTurn}
             />
           )}
 

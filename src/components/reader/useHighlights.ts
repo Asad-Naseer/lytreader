@@ -17,6 +17,7 @@ import {
   type NoteModalState,
   type ReadingMode,
   type SelectionHandleEdge,
+  type SelectionHandlePoint,
   type SelectionOverlayGeometry,
   type SelectionOverlayRect,
   type SelectionPageTurnResult,
@@ -60,6 +61,7 @@ interface SelectionHandleDragState {
   edgeBlockedDir: "prev" | "next" | null;
   edgeTimer: ReturnType<typeof setTimeout> | null;
   edgeTurnInFlight: boolean;
+  edgePaused: boolean;
   cancelled: boolean;
 }
 
@@ -316,6 +318,13 @@ export function useHighlights({
   const dismissedSelectionOnPointerRef = useRef<boolean>(false);
   const [selectionGeometry, setSelectionGeometry] =
     useState<SelectionOverlayGeometry | null>(null);
+  const selectionGeometryRef = useRef<SelectionOverlayGeometry | null>(null);
+  const setSelectionGeometryState = (
+    next: SelectionOverlayGeometry | null,
+  ) => {
+    selectionGeometryRef.current = next;
+    setSelectionGeometry(next);
+  };
   const [selectionHighlightColor, setSelectionHighlightColor] =
     useState<HighlightColor | null>(null);
   const [customSelectionActive, setCustomSelectionActive] = useState(false);
@@ -331,6 +340,15 @@ export function useHighlights({
       clearTimeout(drag.edgeTimer);
       drag.edgeTimer = null;
     }
+  };
+
+  const pauseSelectionEdgeAutoTurn = () => {
+    const drag = selectionDragRef.current;
+    if (!drag) return;
+    drag.edgePaused = true;
+    clearSelectionEdgeTimer(drag);
+    drag.edgeDir = null;
+    drag.edgeBlockedDir = null;
   };
 
   const syncNotedHighlightsFromMap = (map: Map<string, HighlightItem>) => {
@@ -461,6 +479,81 @@ export function useHighlights({
     }
   };
 
+  const getRangeBoundaryClientRect = (
+    entry: CustomSelectionEntry,
+    edge: SelectionHandleEdge,
+  ): {
+    left: number;
+    right: number;
+    top: number;
+    bottom: number;
+    height: number;
+  } | null => {
+    const iframeEl =
+      entry.iframeEl ?? resolveSelectionIframe(entry.contents, entry.doc);
+    if (!iframeEl) return null;
+    const iframeRect = iframeEl.getBoundingClientRect();
+    let local: {
+      left: number;
+      right: number;
+      top: number;
+      bottom: number;
+      height: number;
+    } | null = null;
+    try {
+      const boundary = entry.doc.createRange();
+      const node =
+        edge === "start"
+          ? entry.range.startContainer
+          : entry.range.endContainer;
+      const offset =
+        edge === "start" ? entry.range.startOffset : entry.range.endOffset;
+      boundary.setStart(node, offset);
+      boundary.collapse(true);
+      const rect = boundary.getBoundingClientRect();
+      if (
+        Number.isFinite(rect.left) &&
+        Number.isFinite(rect.top) &&
+        Number.isFinite(rect.right) &&
+        Number.isFinite(rect.bottom) &&
+        rect.height > 0
+      ) {
+        local = {
+          left: rect.left,
+          right: rect.right,
+          top: rect.top,
+          bottom: rect.bottom,
+          height: rect.height,
+        };
+      }
+    } catch {
+      local = null;
+    }
+    if (!local) {
+      const raw = Array.from(entry.range.getClientRects()).filter(
+        (rect) => rect.width > 0 && rect.height > 0,
+      );
+      if (raw.length > 0) {
+        const rect = edge === "start" ? raw[0] : raw[raw.length - 1];
+        local = {
+          left: rect.left,
+          right: rect.right,
+          top: rect.top,
+          bottom: rect.bottom,
+          height: rect.height,
+        };
+      }
+    }
+    if (!local) return null;
+    return {
+      left: iframeRect.left + local.left,
+      right: iframeRect.left + local.right,
+      top: iframeRect.top + local.top,
+      bottom: iframeRect.top + local.bottom,
+      height: local.height,
+    };
+  };
+
   const measureSelectionGeometry = (
     entry: CustomSelectionEntry,
   ): SelectionOverlayGeometry | null => {
@@ -506,26 +599,43 @@ export function useHighlights({
     const normalizedRects = normalizeSelectionRects(rects);
     if (normalizedRects.length === 0) return null;
 
-    const first = normalizedRects[0];
-    const last = normalizedRects[normalizedRects.length - 1];
     const clampX = (value: number) =>
       Math.max(12, Math.min(containerRect.width - 12, value));
-    const makePoint = (x: number, rect: SelectionOverlayRect) => {
-      const spaceBelow = containerRect.height - (rect.top + rect.height);
-      const spaceAbove = rect.top;
+    const makePoint = (
+      edge: SelectionHandleEdge,
+    ): SelectionHandlePoint | null => {
+      // Use the actual range boundary caret rather than the first/last
+      // visible normalized rect. Sorting rects by top-left interleaves
+      // columns in a spread and misplaces offscreen endpoints on the
+      // current page.
+      const boundary = getRangeBoundaryClientRect(entry, edge);
+      if (!boundary) return null;
+      const anchorX = edge === "start" ? boundary.left : boundary.right;
+      const lineTop = boundary.top;
+      const lineBottom = boundary.bottom;
+      if (
+        anchorX < clipLeft - 0.5 ||
+        anchorX > clipRight + 0.5 ||
+        lineBottom <= clipTop + 0.5 ||
+        lineTop >= clipBottom - 0.5
+      ) {
+        return null;
+      }
+      const rectTop = lineTop - containerRect.top;
+      const height = Math.max(1, lineBottom - lineTop);
+      const spaceBelow = containerRect.height - (rectTop + height);
+      const spaceAbove = rectTop;
       const placement: "above" | "below" =
         spaceBelow >= 46 || spaceBelow >= spaceAbove ? "below" : "above";
       return {
-        x: clampX(x),
-        y:
-          placement === "below"
-            ? rect.top + rect.height
-            : rect.top,
+        x: clampX(anchorX - containerRect.left),
+        y: placement === "below" ? rectTop + height : rectTop,
         placement,
       };
     };
-    const start = makePoint(first.left, first);
-    const end = makePoint(last.left + last.width, last);
+
+    let start = makePoint("start");
+    let end = makePoint("end");
     const drag = selectionDragRef.current;
     if (
       drag &&
@@ -534,7 +644,21 @@ export function useHighlights({
       drag.movingSide &&
       drag.movingSide !== drag.edge
     ) {
-      return { rects: normalizedRects, start: end, end: start };
+      const swapped = start;
+      start = end;
+      end = swapped;
+    }
+    if (drag && drag.entry === entry) {
+      // Keep the actively dragged handle mounted even if a page turn or
+      // layout refresh temporarily moves its endpoint offscreen. Unmounting
+      // the handle would drop pointer capture and could strand the drag.
+      const previous = selectionGeometryRef.current;
+      if (!start && drag.edge === "start" && previous?.start) {
+        start = previous.start;
+      }
+      if (!end && drag.edge === "end" && previous?.end) {
+        end = previous.end;
+      }
     }
     return { rects: normalizedRects, start, end };
   };
@@ -547,7 +671,7 @@ export function useHighlights({
     }
     selectionDragRef.current = null;
     customSelectionRef.current = null;
-    setSelectionGeometry(null);
+    setSelectionGeometryState(null);
     setSelectionHighlightColor(null);
     setCustomSelectionActive(false);
   };
@@ -569,7 +693,7 @@ export function useHighlights({
     };
     selectionDragRef.current = null;
     customSelectionRef.current = entry;
-    setSelectionGeometry(measureSelectionGeometry(entry));
+    setSelectionGeometryState(measureSelectionGeometry(entry));
     setSelectionHighlightColor(
       highlightColor ? normalizeHighlightColor(highlightColor) : null,
     );
@@ -1146,54 +1270,11 @@ export function useHighlights({
     entry: CustomSelectionEntry,
     edge: SelectionHandleEdge,
   ): { x: number; y: number } | null => {
-    const container = readerViewportRef.current;
-    const iframeEl =
-      entry.iframeEl ?? resolveSelectionIframe(entry.contents, entry.doc);
-    if (!iframeEl) return null;
-    const rawRects = Array.from(entry.range.getClientRects()).filter(
-      (rect) => rect.width > 0 && rect.height > 0,
-    );
-    if (rawRects.length === 0) return null;
-    const iframeRect = iframeEl.getBoundingClientRect();
-    let rects = rawRects;
-    if (container) {
-      const containerRect = container.getBoundingClientRect();
-      const clipLeft = Math.max(containerRect.left, iframeRect.left);
-      const clipTop = Math.max(containerRect.top, iframeRect.top);
-      const clipRight = Math.min(containerRect.right, iframeRect.right);
-      const clipBottom = Math.min(containerRect.bottom, iframeRect.bottom);
-      const visible = rawRects
-        .map((rect) => {
-          const absLeft = iframeRect.left + rect.left;
-          const absTop = iframeRect.top + rect.top;
-          const absRight = iframeRect.left + rect.right;
-          const absBottom = iframeRect.top + rect.bottom;
-          return {
-            left: Math.max(absLeft, clipLeft),
-            top: Math.max(absTop, clipTop),
-            right: Math.min(absRight, clipRight),
-            bottom: Math.min(absBottom, clipBottom),
-          };
-        })
-        .filter(
-          (rect) =>
-            rect.right - rect.left >= 0.5 && rect.bottom - rect.top >= 0.5,
-        )
-        .sort((a, b) => a.top - b.top || a.left - b.left);
-      if (visible.length > 0) {
-        const rect =
-          edge === "start" ? visible[0] : visible[visible.length - 1];
-        return {
-          x: edge === "start" ? rect.left : rect.right,
-          y: rect.top + (rect.bottom - rect.top) / 2,
-        };
-      }
-    }
-    rects = rawRects;
-    const rect = edge === "start" ? rects[0] : rects[rects.length - 1];
+    const boundary = getRangeBoundaryClientRect(entry, edge);
+    if (!boundary) return null;
     return {
-      x: iframeRect.left + (edge === "start" ? rect.left : rect.right),
-      y: iframeRect.top + rect.top + rect.height / 2,
+      x: edge === "start" ? boundary.left : boundary.right,
+      y: boundary.top + boundary.height / 2,
     };
   };
 
@@ -1242,10 +1323,40 @@ export function useHighlights({
       drag.movingSide = movingFirst ? "start" : "end";
       drag.entry.range = nextRange;
       customSelectionRef.current = drag.entry;
-      setSelectionGeometry(measureSelectionGeometry(drag.entry));
+      const nextGeometry = measureSelectionGeometry(drag.entry);
+      if (nextGeometry) {
+        setSelectionGeometryState(nextGeometry);
+      }
     } catch {
       // Ignore invalid transient ranges while dragging.
     }
+  };
+
+  const isSelectionDragPointerWithinBounds = (
+    clientX: number,
+    clientY: number,
+  ): boolean => {
+    const viewportWidth =
+      window.innerWidth || document.documentElement.clientWidth || 0;
+    const viewportHeight =
+      window.innerHeight || document.documentElement.clientHeight || 0;
+    if (
+      clientX < 0 ||
+      clientY < 0 ||
+      clientX > viewportWidth ||
+      clientY > viewportHeight
+    ) {
+      return false;
+    }
+    const container = readerViewportRef.current;
+    if (!container) return true;
+    const containerRect = container.getBoundingClientRect();
+    return (
+      clientX >= containerRect.left - 1 &&
+      clientX <= containerRect.right + 1 &&
+      clientY >= containerRect.top - 1 &&
+      clientY <= containerRect.bottom + 1
+    );
   };
 
   const getSelectionEdgeTurnDirection = (
@@ -1254,6 +1365,8 @@ export function useHighlights({
     clientY: number,
   ): "prev" | "next" | null => {
     if (readingModeRef.current !== "paginated") return null;
+    if (drag.edgePaused) return null;
+    if (!isSelectionDragPointerWithinBounds(clientX, clientY)) return null;
     const container = readerViewportRef.current;
     if (!container) return null;
     const iframeEl =
@@ -1268,6 +1381,7 @@ export function useHighlights({
     const bottom = Math.min(containerRect.bottom, iframeRect.bottom);
     if (right - left <= 0 || bottom - top <= 0) return null;
     if (clientY < top - 12 || clientY > bottom + 12) return null;
+    if (clientX < left - 1 || clientX > right + 1) return null;
     if (clientX >= right - PAGED_EDGE_ZONE_PX) return "next";
     if (clientX <= left + PAGED_EDGE_ZONE_PX) return "prev";
     return null;
@@ -1292,6 +1406,7 @@ export function useHighlights({
     clientY: number,
   ) => {
     if (drag.cancelled || !drag.hasMoved) return;
+    drag.edgePaused = !isSelectionDragPointerWithinBounds(clientX, clientY);
     const direction = getSelectionEdgeTurnDirection(drag, clientX, clientY);
     if (!direction) {
       clearSelectionEdgeTimer(drag);
@@ -1335,6 +1450,11 @@ export function useHighlights({
       drag.cancelled ||
       !drag.hasMoved
     ) {
+      return;
+    }
+    if (drag.edgePaused) {
+      clearSelectionEdgeTimer(drag);
+      drag.edgeDir = null;
       return;
     }
     if (result !== "turned") {
@@ -1395,6 +1515,7 @@ export function useHighlights({
       edgeBlockedDir: null,
       edgeTimer: null,
       edgeTurnInFlight: false,
+      edgePaused: false,
       cancelled: false,
     };
     clearPendingBarToggleTimer();
@@ -1437,6 +1558,9 @@ export function useHighlights({
     if (!drag || drag.edge !== edge) return;
     drag.cancelled = true;
     clearSelectionEdgeTimer(drag);
+    drag.edgeDir = null;
+    drag.edgeBlockedDir = null;
+    drag.edgeTurnInFlight = false;
     if (!drag.hasMoved) {
       selectionDragRef.current = null;
       return;
@@ -1464,7 +1588,7 @@ export function useHighlights({
       return;
     }
     const iframeEl = resolveSelectionIframe(entry.contents, entry.doc);
-    setSelectionGeometry(measureSelectionGeometry(entry));
+    setSelectionGeometryState(measureSelectionGeometry(entry));
     committedSelectionCfiRef.current = cfi;
     pendingSelectionRef.current = null;
     pendingHighlight.current = { cfi, contents: entry.contents };
@@ -1507,7 +1631,7 @@ export function useHighlights({
   const refreshCustomSelectionGeometry = () => {
     const entry = customSelectionRef.current;
     if (!entry) {
-      setSelectionGeometry(null);
+      setSelectionGeometryState(null);
       return;
     }
     if (
@@ -1526,7 +1650,7 @@ export function useHighlights({
       // dragged range offscreen; unmounting would drop pointer capture.
       return;
     }
-    setSelectionGeometry(nextGeometry);
+    setSelectionGeometryState(nextGeometry);
   };
 
   const scheduleSelectionCommit = (
@@ -2503,6 +2627,7 @@ export function useHighlights({
     beginSelectionHandleDrag,
     moveSelectionHandleDrag,
     endSelectionHandleDrag,
+    pauseSelectionEdgeAutoTurn,
     highlightsList,
     notedHighlights,
     highlightsSearch,

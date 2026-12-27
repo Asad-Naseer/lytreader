@@ -272,6 +272,7 @@ export default function ReaderContextCard({
     let clearBelowY = anchor.bottom;
     if (selectionGeometry) {
       for (const point of [selectionGeometry.start, selectionGeometry.end]) {
+        if (!point) continue;
         if (point.placement === "above") {
           clearAboveY = Math.min(clearAboveY, point.y - 32);
         } else {

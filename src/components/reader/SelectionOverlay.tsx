@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { HighlightColor } from "../../utils/sync";
 import {
   isAndroid,
@@ -8,6 +8,7 @@ import {
   HIGHLIGHT_COLOR_CONFIG,
   normalizeHighlightColor,
   type SelectionHandleEdge,
+  type SelectionHandlePoint,
   type SelectionOverlayGeometry,
 } from "./readerUtils";
 
@@ -27,6 +28,14 @@ interface SelectionOverlayProps {
     clientY: number,
     cancelled: boolean,
   ) => void;
+  onDragOutOfBounds?: () => void;
+}
+
+interface SelectionDragPointer {
+  pointerId: number;
+  edge: SelectionHandleEdge;
+  lastClientX: number;
+  lastClientY: number;
 }
 
 export default function SelectionOverlay({
@@ -35,13 +44,24 @@ export default function SelectionOverlay({
   onDragStart,
   onDragMove,
   onDragEnd,
+  onDragOutOfBounds,
 }: SelectionOverlayProps) {
   const highlightFill = highlightColor
     ? HIGHLIGHT_COLOR_CONFIG[normalizeHighlightColor(highlightColor)].fill
     : null;
-  const dragRef = useRef<{ pointerId: number; edge: SelectionHandleEdge } | null>(
-    null,
-  );
+  const dragRef = useRef<SelectionDragPointer | null>(null);
+  const callbacksRef = useRef({
+    onDragMove,
+    onDragEnd,
+    onDragOutOfBounds,
+  });
+  useLayoutEffect(() => {
+    callbacksRef.current = {
+      onDragMove,
+      onDragEnd,
+      onDragOutOfBounds,
+    };
+  }, [onDragMove, onDragEnd, onDragOutOfBounds]);
   const [activeEdge, setActiveEdge] = useState<SelectionHandleEdge | null>(
     null,
   );
@@ -49,9 +69,15 @@ export default function SelectionOverlay({
   // Exclude visible handle hit areas from Android's system edge-back gesture.
   useEffect(() => {
     if (!isAndroid || activeEdge) return;
+    const points = [geometry.start, geometry.end].filter(
+      (point): point is SelectionHandlePoint => point !== null,
+    );
+    if (points.length === 0) {
+      setSelectionGestureExclusionRects([]);
+      return;
+    }
     setSelectionGestureExclusionRects(
-      (["start", "end"] as const).map((edge) => {
-        const point = geometry[edge];
+      points.map((point) => {
         const top =
           point.placement === "above" ? point.y - 44 : point.y;
         return {
@@ -71,6 +97,138 @@ export default function SelectionOverlay({
     };
   }, []);
 
+  // Manage the active drag at window level so pointer release is still caught
+  // when capture is lost, the pointer leaves the page, or the browser window
+  // loses focus.
+  useLayoutEffect(() => {
+    if (!activeEdge) return;
+    const effectPointerId = dragRef.current?.pointerId;
+
+    const finish = (
+      clientX: number,
+      clientY: number,
+      cancelled: boolean,
+      pointerId?: number,
+    ) => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      if (pointerId !== undefined && drag.pointerId !== pointerId) return;
+      dragRef.current = null;
+      setActiveEdge(null);
+      callbacksRef.current.onDragEnd(
+        drag.edge,
+        clientX,
+        clientY,
+        cancelled,
+      );
+    };
+
+    const handlePointerMove = (event: PointerEvent) => {
+      const drag = dragRef.current;
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      if (event.pointerType !== "touch" && (event.buttons & 1) === 0) {
+        event.preventDefault();
+        event.stopPropagation();
+        finish(drag.lastClientX, drag.lastClientY, false, event.pointerId);
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      drag.lastClientX = event.clientX;
+      drag.lastClientY = event.clientY;
+      callbacksRef.current.onDragMove(
+        drag.edge,
+        event.clientX,
+        event.clientY,
+      );
+    };
+
+    const handlePointerUp = (event: PointerEvent) => {
+      const drag = dragRef.current;
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      event.preventDefault();
+      event.stopPropagation();
+      finish(event.clientX, event.clientY, false, event.pointerId);
+    };
+
+    const handlePointerCancel = (event: PointerEvent) => {
+      const drag = dragRef.current;
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      event.preventDefault();
+      event.stopPropagation();
+      finish(event.clientX, event.clientY, true, event.pointerId);
+    };
+
+    const handleLostPointerCapture = (event: PointerEvent) => {
+      const drag = dragRef.current;
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      finish(drag.lastClientX, drag.lastClientY, false, event.pointerId);
+    };
+
+    const handleBlur = () => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      finish(drag.lastClientX, drag.lastClientY, true);
+    };
+
+    const handlePointerLeaveDocument = (event: PointerEvent) => {
+      const drag = dragRef.current;
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      if (event.relatedTarget) return;
+      const viewportWidth = window.innerWidth || 0;
+      const viewportHeight = window.innerHeight || 0;
+      const outsideViewport =
+        event.clientX <= 0 ||
+        event.clientY <= 0 ||
+        event.clientX >= viewportWidth ||
+        event.clientY >= viewportHeight;
+      if (!outsideViewport) return;
+      callbacksRef.current.onDragOutOfBounds?.();
+    };
+
+    window.addEventListener("pointermove", handlePointerMove, true);
+    window.addEventListener("pointerup", handlePointerUp, true);
+    window.addEventListener("pointercancel", handlePointerCancel, true);
+    window.addEventListener(
+      "lostpointercapture",
+      handleLostPointerCapture,
+      true,
+    );
+    window.addEventListener("blur", handleBlur);
+    document.addEventListener(
+      "pointerleave",
+      handlePointerLeaveDocument,
+      true,
+    );
+
+    return () => {
+      window.removeEventListener("pointermove", handlePointerMove, true);
+      window.removeEventListener("pointerup", handlePointerUp, true);
+      window.removeEventListener("pointercancel", handlePointerCancel, true);
+      window.removeEventListener(
+        "lostpointercapture",
+        handleLostPointerCapture,
+        true,
+      );
+      window.removeEventListener("blur", handleBlur);
+      document.removeEventListener(
+        "pointerleave",
+        handlePointerLeaveDocument,
+        true,
+      );
+      const drag = dragRef.current;
+      if (drag && drag.pointerId === effectPointerId) {
+        dragRef.current = null;
+        callbacksRef.current.onDragEnd(
+          drag.edge,
+          drag.lastClientX,
+          drag.lastClientY,
+          true,
+        );
+      }
+    };
+  }, [activeEdge]);
+
   const handlePointerDown =
     (edge: SelectionHandleEdge) =>
     (event: React.PointerEvent<HTMLButtonElement>) => {
@@ -80,9 +238,14 @@ export default function SelectionOverlay({
       try {
         event.currentTarget.setPointerCapture(event.pointerId);
       } catch {
-        // Pointer capture is optional.
+        // Pointer capture is optional; window listeners handle the drag.
       }
-      dragRef.current = { pointerId: event.pointerId, edge };
+      dragRef.current = {
+        pointerId: event.pointerId,
+        edge,
+        lastClientX: event.clientX,
+        lastClientY: event.clientY,
+      };
       setActiveEdge(edge);
       onDragStart(
         edge,
@@ -92,27 +255,9 @@ export default function SelectionOverlay({
       );
     };
 
-  const handlePointerMove = (event: React.PointerEvent<HTMLButtonElement>) => {
-    const drag = dragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    event.preventDefault();
-    event.stopPropagation();
-    onDragMove(drag.edge, event.clientX, event.clientY);
-  };
-
-  const handlePointerEnd =
-    (cancelled: boolean) => (event: React.PointerEvent<HTMLButtonElement>) => {
-      const drag = dragRef.current;
-      if (!drag || drag.pointerId !== event.pointerId) return;
-      event.preventDefault();
-      event.stopPropagation();
-      dragRef.current = null;
-      setActiveEdge(null);
-      onDragEnd(drag.edge, event.clientX, event.clientY, cancelled);
-    };
-
   const renderHandle = (edge: SelectionHandleEdge) => {
     const point = edge === "start" ? geometry.start : geometry.end;
+    if (!point) return null;
     return (
       <button
         key={edge}
@@ -127,9 +272,6 @@ export default function SelectionOverlay({
         }`}
         style={{ left: `${point.x}px`, top: `${point.y}px` }}
         onPointerDown={handlePointerDown(edge)}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerEnd(false)}
-        onPointerCancel={handlePointerEnd(true)}
         onMouseDown={(event) => event.preventDefault()}
         onClick={(event) => {
           event.preventDefault();
