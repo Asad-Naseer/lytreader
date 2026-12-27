@@ -28,6 +28,7 @@ dist-android
 dist-desktop
 release
 .cache
+promo
 
 # Android local/generated files
 android/local.properties
