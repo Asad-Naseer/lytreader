@@ -604,6 +604,91 @@ export const getVisibleRectForRange = (
   return new DOMRect(left, top, Math.max(1, right - left), Math.max(1, bottom - top));
 };
 
+const isInlineTextHost = (el: Element): boolean => {
+  const tag = el.tagName;
+  if (
+    tag === "BR" ||
+    tag === "HR" ||
+    tag === "IMG" ||
+    tag === "SVG" ||
+    tag === "VIDEO" ||
+    tag === "AUDIO" ||
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    tag === "BUTTON"
+  ) {
+    return false;
+  }
+  const display =
+    el.ownerDocument?.defaultView?.getComputedStyle(el).display ?? "";
+  if (!display) {
+    return true;
+  }
+  return (
+    display === "inline" ||
+    display === "contents" ||
+    display.startsWith("ruby")
+  );
+};
+
+const findEdgeTextInInline = (
+  root: Node,
+  direction: 1 | -1,
+): Text | null => {
+  const children = root.childNodes;
+  for (
+    let i = direction > 0 ? 0 : children.length - 1;
+    i >= 0 && i < children.length;
+    i += direction
+  ) {
+    const child = children[i];
+    if (child.nodeType === Node.TEXT_NODE) {
+      if ((child as Text).nodeValue) return child as Text;
+      continue;
+    }
+    if (child.nodeType === Node.ELEMENT_NODE) {
+      if (!isInlineTextHost(child as Element)) return null;
+      const found = findEdgeTextInInline(child, direction);
+      if (found) return found;
+    }
+  }
+  return null;
+};
+
+const getAdjacentInlineTextNode = (
+  doc: Document,
+  textNode: Text,
+  direction: 1 | -1,
+): Text | null => {
+  let current: Node | null = textNode;
+  while (current && current !== doc.body && current !== doc.documentElement) {
+    let sibling =
+      direction > 0 ? current.nextSibling : current.previousSibling;
+    while (sibling) {
+      if (sibling.nodeType === Node.TEXT_NODE) {
+        if ((sibling as Text).nodeValue) return sibling as Text;
+      } else if (sibling.nodeType === Node.ELEMENT_NODE) {
+        const el = sibling as Element;
+        if (!isInlineTextHost(el)) return null;
+        const found = findEdgeTextInInline(el, direction);
+        if (found) return found;
+      }
+      sibling = direction > 0 ? sibling.nextSibling : sibling.previousSibling;
+    }
+    const parent: Node | null = current.parentNode;
+    if (!parent || parent === doc.body) return null;
+    if (
+      parent.nodeType === Node.ELEMENT_NODE &&
+      !isInlineTextHost(parent as Element)
+    ) {
+      return null;
+    }
+    current = parent;
+  }
+  return null;
+};
+
 export const getWordRangeAtPoint = (
   doc: Document | null | undefined,
   clientX: number,
@@ -637,10 +722,7 @@ export const getWordRangeAtPoint = (
     }
   }
 
-  const expandWordInTextNode = (
-    textNode: Text,
-    rawOffset: number,
-  ): Range | null => {
+  const buildWordRangeAt = (textNode: Text, rawOffset: number): Range | null => {
     const text = textNode.nodeValue ?? "";
     if (!text.trim()) return null;
 
@@ -681,10 +763,56 @@ export const getWordRangeAtPoint = (
     }
     if (start >= end) return null;
 
+    // Words split by inline markup (e.g. <em>Wall</em>breaker) should still be
+    // selected as one word when extending a highlight.
+    let startNode: Node = textNode;
+    let startOffset = start;
+    if (start === 0) {
+      let prev = getAdjacentInlineTextNode(doc, textNode, -1);
+      while (prev) {
+        const prevText = prev.nodeValue ?? "";
+        if (!prevText) {
+          prev = getAdjacentInlineTextNode(doc, prev, -1);
+          continue;
+        }
+        if (/\s/.test(prevText[prevText.length - 1])) break;
+        let prevStart = prevText.length;
+        while (prevStart > 0 && !/\s/.test(prevText[prevStart - 1])) {
+          prevStart--;
+        }
+        startNode = prev;
+        startOffset = prevStart;
+        if (prevStart > 0) break;
+        prev = getAdjacentInlineTextNode(doc, prev, -1);
+      }
+    }
+
+    let endNode: Node = textNode;
+    let endOffset = end;
+    if (end === text.length) {
+      let next = getAdjacentInlineTextNode(doc, textNode, 1);
+      while (next) {
+        const nextText = next.nodeValue ?? "";
+        if (!nextText) {
+          next = getAdjacentInlineTextNode(doc, next, 1);
+          continue;
+        }
+        if (/\s/.test(nextText[0])) break;
+        let nextEnd = 0;
+        while (nextEnd < nextText.length && !/\s/.test(nextText[nextEnd])) {
+          nextEnd++;
+        }
+        endNode = next;
+        endOffset = nextEnd;
+        if (nextEnd < nextText.length) break;
+        next = getAdjacentInlineTextNode(doc, next, 1);
+      }
+    }
+
     try {
       const range = doc.createRange();
-      range.setStart(textNode, start);
-      range.setEnd(textNode, end);
+      range.setStart(startNode, startOffset);
+      range.setEnd(endNode, endOffset);
       return range;
     } catch {
       return null;
@@ -706,7 +834,7 @@ export const getWordRangeAtPoint = (
   };
 
   if (caretNode && caretNode.nodeType === Node.TEXT_NODE) {
-    const wordRange = expandWordInTextNode(caretNode as Text, caretOffset);
+    const wordRange = buildWordRangeAt(caretNode as Text, caretOffset);
     if (wordRange && isRangeNearPoint(wordRange, 48)) {
       return wordRange;
     }
@@ -759,9 +887,8 @@ export const getWordRangeAtPoint = (
   const tokenRe = /\S+/g;
   let match: RegExpExecArray | null;
   while ((match = tokenRe.exec(text)) !== null) {
-    const r = doc.createRange();
-    r.setStart(bestTextNode, match.index);
-    r.setEnd(bestTextNode, match.index + match[0].length);
+    const r = buildWordRangeAt(bestTextNode, match.index);
+    if (!r) continue;
     const rects = r.getClientRects();
     for (let i = 0; i < rects.length; i++) {
       const rect = rects[i];
@@ -821,47 +948,55 @@ export const adjustDomRangeWithTarget = (
 ): Range | null => {
   if (!doc) return null;
   try {
-    const cmpStart = anchorRange.compareBoundaryPoints(
-      Range.START_TO_START,
-      targetRange,
-    );
-    const cmpEnd = anchorRange.compareBoundaryPoints(
-      Range.END_TO_END,
-      targetRange,
-    );
+    const anchorStartsBeforeTarget =
+      anchorRange.compareBoundaryPoints(Range.START_TO_START, targetRange) <= 0;
+    const anchorEndsAfterTarget =
+      anchorRange.compareBoundaryPoints(Range.END_TO_END, targetRange) >= 0;
 
-    if (cmpStart <= 0 && cmpEnd >= 0) {
+    // Target word is inside the current highlight/selection.
+    if (anchorStartsBeforeTarget && anchorEndsAfterTarget) {
       if (!isPointTap) {
+        // An explicit drag selection inside the highlight defines the exact
+        // new range.
         return targetRange.cloneRange();
       }
 
       const prefixRange = doc.createRange();
-      prefixRange.setStart(anchorRange.startContainer, anchorRange.startOffset);
+      prefixRange.setStart(
+        anchorRange.startContainer,
+        anchorRange.startOffset,
+      );
       prefixRange.setEnd(targetRange.startContainer, targetRange.startOffset);
-      const distFromStart = prefixRange.toString().trim().length;
+      const prefixLength = prefixRange
+        .toString()
+        .replace(/\s+/g, " ")
+        .trim().length;
 
       const suffixRange = doc.createRange();
       suffixRange.setStart(targetRange.endContainer, targetRange.endOffset);
       suffixRange.setEnd(anchorRange.endContainer, anchorRange.endOffset);
-      const distFromEnd = suffixRange.toString().trim().length;
-
-      if (distFromStart === 0 && distFromEnd === 0) {
-        return targetRange.cloneRange();
-      }
+      const suffixLength = suffixRange
+        .toString()
+        .replace(/\s+/g, " ")
+        .trim().length;
 
       const trimmed = doc.createRange();
-      if (distFromStart === 0) {
-        trimmed.setStart(anchorRange.startContainer, anchorRange.startOffset);
-        trimmed.setEnd(targetRange.endContainer, targetRange.endOffset);
-      } else if (distFromEnd === 0) {
-        trimmed.setStart(targetRange.startContainer, targetRange.startOffset);
-        trimmed.setEnd(anchorRange.endContainer, anchorRange.endOffset);
-      } else if (distFromStart < distFromEnd) {
-        trimmed.setStart(targetRange.startContainer, targetRange.startOffset);
+      if (prefixLength < suffixLength) {
+        // Clicked word is in the left half: keep the right portion starting
+        // at the word.
+        trimmed.setStart(
+          targetRange.startContainer,
+          targetRange.startOffset,
+        );
         trimmed.setEnd(anchorRange.endContainer, anchorRange.endOffset);
       } else {
-        trimmed.setStart(anchorRange.startContainer, targetRange.startOffset);
-        trimmed.setEnd(anchorRange.endContainer, anchorRange.endOffset);
+        // Clicked word is in the right half (or exactly in the middle): keep
+        // the left portion ending at the word.
+        trimmed.setStart(
+          anchorRange.startContainer,
+          anchorRange.startOffset,
+        );
+        trimmed.setEnd(targetRange.endContainer, targetRange.endOffset);
       }
       return trimmed;
     }
