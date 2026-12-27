@@ -595,6 +595,7 @@ export default function Reader({
     selectionText,
     setSelectionText,
     selectionGeometry,
+    selectionHighlightColor,
     clearCustomSelection,
     hasCustomSelection,
     promoteTouchSelection,
@@ -2759,6 +2760,7 @@ export default function Reader({
           !showExtendBar && (
             <SelectionOverlay
               geometry={selectionGeometry}
+              highlightColor={selectionHighlightColor}
               onDragStart={beginSelectionHandleDrag}
               onDragMove={moveSelectionHandleDrag}
               onDragEnd={endSelectionHandleDrag}

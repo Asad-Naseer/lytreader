@@ -6,6 +6,7 @@ import {
 
 const READER_THEME_STYLE_ID = "lyt-reader-theme-style";
 export const READER_THEME_SELECTOR = "html:not(#__lyt_0):not(#__lyt_1)";
+export const READER_SELECTION_TINT_PROPERTY = "--lyt-reader-selection-tint";
 const READER_COLOR_ATTR = "data-lyt-color";
 
 type RgbaColor = { r: number; g: number; b: number; a: number };
@@ -568,6 +569,23 @@ const buildDocThemeColorCache = (doc: Document): DocThemeColorCache => {
   return cache;
 };
 
+export const setDocumentSelectionTint = (
+  doc: Document | null | undefined,
+  fill: string | null,
+  opacity = 0.3,
+) => {
+  const root = doc?.documentElement;
+  if (!root) return;
+  if (!fill) {
+    root.style.removeProperty(READER_SELECTION_TINT_PROPERTY);
+    return;
+  }
+  root.style.setProperty(
+    READER_SELECTION_TINT_PROPERTY,
+    hexToRgba(fill, opacity),
+  );
+};
+
 export const applyThemeToDocument = (
   doc: Document | null | undefined,
   activeTheme: ShelfTheme,
@@ -663,7 +681,7 @@ ${READER_THEME_SELECTOR} body *:not(img):not(picture):not(video):not(canvas):not
   background-color: transparent !important;
 }
 ${READER_THEME_SELECTOR} ::selection {
-  background-color: ${hexToRgba(selectionColors.accent, 0.35)} !important;
+  background-color: var(${READER_SELECTION_TINT_PROPERTY}, ${hexToRgba(selectionColors.accent, 0.35)}) !important;
 }
 `.trim();
   docAppliedTheme.set(doc, activeTheme);

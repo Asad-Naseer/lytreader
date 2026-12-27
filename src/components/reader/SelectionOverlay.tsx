@@ -1,11 +1,15 @@
 import { useRef, useState } from "react";
-import type {
-  SelectionHandleEdge,
-  SelectionOverlayGeometry,
+import type { HighlightColor } from "../../utils/sync";
+import {
+  HIGHLIGHT_COLOR_CONFIG,
+  normalizeHighlightColor,
+  type SelectionHandleEdge,
+  type SelectionOverlayGeometry,
 } from "./readerUtils";
 
 interface SelectionOverlayProps {
   geometry: SelectionOverlayGeometry;
+  highlightColor?: HighlightColor | null;
   onDragStart: (
     edge: SelectionHandleEdge,
     clientX: number,
@@ -23,10 +27,14 @@ interface SelectionOverlayProps {
 
 export default function SelectionOverlay({
   geometry,
+  highlightColor = null,
   onDragStart,
   onDragMove,
   onDragEnd,
 }: SelectionOverlayProps) {
+  const highlightFill = highlightColor
+    ? HIGHLIGHT_COLOR_CONFIG[normalizeHighlightColor(highlightColor)].fill
+    : null;
   const dragRef = useRef<{ pointerId: number; edge: SelectionHandleEdge } | null>(
     null,
   );
@@ -116,6 +124,9 @@ export default function SelectionOverlay({
             top: `${rect.top}px`,
             width: `${rect.width}px`,
             height: `${rect.height}px`,
+            ...(highlightFill
+              ? { backgroundColor: highlightFill, opacity: 0.3 }
+              : null),
           }}
         />
       ))}

@@ -30,6 +30,7 @@ import {
   getWordRangeAtPoint,
   type HighlightGestureState,
 } from "./readerDomUtils";
+import { setDocumentSelectionTint } from "./readerTheme";
 
 interface CustomSelectionEntry {
   range: Range;
@@ -150,9 +151,12 @@ export function useHighlights({
   const dismissedSelectionOnPointerRef = useRef<boolean>(false);
   const [selectionGeometry, setSelectionGeometry] =
     useState<SelectionOverlayGeometry | null>(null);
+  const [selectionHighlightColor, setSelectionHighlightColor] =
+    useState<HighlightColor | null>(null);
   const [customSelectionActive, setCustomSelectionActive] = useState(false);
   const customSelectionRef = useRef<CustomSelectionEntry | null>(null);
   const selectionDragRef = useRef<SelectionHandleDragState | null>(null);
+  const extendTintColorRef = useRef<HighlightColor | null>(null);
 
   const syncNotedHighlightsFromMap = (map: Map<string, HighlightItem>) => {
     const nextNoted: HighlightItem[] = [];
@@ -222,6 +226,44 @@ export function useHighlights({
     } catch {
       return activeContentsRef.current;
     }
+  };
+
+  const getRenderedDocs = (extraDoc?: Document | null): Document[] => {
+    const docs = new Set<Document>();
+    const add = (doc: Document | null | undefined) => {
+      if (doc?.documentElement) docs.add(doc);
+    };
+    add(extraDoc);
+    add(lastTapDocRef.current);
+    add(activeContentsRef.current?.document);
+    add(pendingHighlight.current?.contents?.document);
+    try {
+      const raw = rendition?.getContents?.();
+      const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
+      list.forEach((contents: any) => add(contents?.document));
+    } catch {
+      // Ignore while rendition is tearing down
+    }
+    try {
+      viewerRef.current?.querySelectorAll("iframe").forEach((iframe) => {
+        add(iframe.contentDocument);
+      });
+    } catch {
+      // Ignore inaccessible frames
+    }
+    return Array.from(docs);
+  };
+
+  const applyExtendSelectionTint = (
+    color: HighlightColor | null,
+    extraDoc?: Document | null,
+  ) => {
+    const resolved = color ? normalizeHighlightColor(color) : null;
+    extendTintColorRef.current = resolved;
+    const fill = resolved ? HIGHLIGHT_COLOR_CONFIG[resolved].fill : null;
+    getRenderedDocs(extraDoc).forEach((doc) => {
+      setDocumentSelectionTint(doc, fill);
+    });
   };
 
   const resolveSelectionIframe = (
@@ -325,6 +367,7 @@ export function useHighlights({
     selectionDragRef.current = null;
     customSelectionRef.current = null;
     setSelectionGeometry(null);
+    setSelectionHighlightColor(null);
     setCustomSelectionActive(false);
   };
 
@@ -333,6 +376,7 @@ export function useHighlights({
     doc: Document,
     contents: any,
     iframeElOverride?: Element | null,
+    highlightColor: HighlightColor | null = null,
   ) => {
     const iframeEl =
       iframeElOverride ?? resolveSelectionIframe(contents, doc);
@@ -345,6 +389,9 @@ export function useHighlights({
     selectionDragRef.current = null;
     customSelectionRef.current = entry;
     setSelectionGeometry(measureSelectionGeometry(entry));
+    setSelectionHighlightColor(
+      highlightColor ? normalizeHighlightColor(highlightColor) : null,
+    );
     setCustomSelectionActive(true);
   };
 
@@ -564,12 +611,28 @@ export function useHighlights({
       (doc.defaultView?.frameElement as Element | null) ||
       viewerRef.current?.querySelector("iframe");
 
+    const extendColor: HighlightColor = extendedExistingHighlightRef.current
+      ? normalizeHighlightColor(extendedExistingHighlightRef.current.color)
+      : "blue";
+
+    clearPreviewHighlight();
+    const oldHighlight = extendedExistingHighlightRef.current;
+    if (oldHighlight) {
+      hideExistingAnnotationForPreview(oldHighlight);
+    }
+
     setExtendSelection(null);
     setDeleteMenu(null);
-    setPreviewHighlight(adjustedCfi);
     pendingHighlight.current = { cfi: adjustedCfi, contents: targetContents };
     setSelectionText(adjustedText);
-    activateCustomSelection(adjustedRange, doc, targetContents, iframeEl);
+    applyExtendSelectionTint(extendColor, doc);
+    activateCustomSelection(
+      adjustedRange,
+      doc,
+      targetContents,
+      iframeEl,
+      extendColor,
+    );
     doc.defaultView?.getSelection()?.removeAllRanges();
 
     const anchorRect =
@@ -641,6 +704,7 @@ export function useHighlights({
     setContextCardAnchor(null);
 
     setPreviewHighlight(cfi);
+    applyExtendSelectionTint("blue", contents?.document);
     onEnterExtendMode?.();
     setExtendSelection({
       anchorCfi: cfi,
@@ -697,6 +761,10 @@ export function useHighlights({
     extendedExistingHighlightRef.current = fallbackExisting;
     setIsExtendingExisting(true);
     clearPreviewHighlight();
+    applyExtendSelectionTint(
+      normalizeHighlightColor(fallbackExisting.color),
+      activeContentsRef.current?.document,
+    );
     onEnterExtendMode?.();
     setExtendSelection({
       anchorCfi: cfi,
@@ -711,6 +779,7 @@ export function useHighlights({
     clearCustomSelection();
     clearPreviewHighlight();
     restoreHiddenExistingAnnotation();
+    applyExtendSelectionTint(null);
     extendedExistingHighlightRef.current = null;
     setIsExtendingExisting(false);
     setExtendSelection(null);
@@ -1032,9 +1101,6 @@ export function useHighlights({
     setContextCardAnchor(
       getCardAnchorFromRect(readerViewportRef.current, rect, iframeEl),
     );
-    if (previewHighlightCfiRef.current || extendedExistingHighlightRef.current) {
-      setPreviewHighlight(cfi);
-    }
     entry.doc.defaultView?.getSelection()?.removeAllRanges();
   };
 
@@ -1245,6 +1311,7 @@ export function useHighlights({
         pendingHighlight.current = null;
         clearPreviewHighlight();
         restoreHiddenExistingAnnotation();
+        applyExtendSelectionTint(null);
         extendedExistingHighlightRef.current = null;
         setIsExtendingExisting(false);
         activeDoc?.defaultView?.getSelection()?.removeAllRanges();
@@ -1537,6 +1604,9 @@ export function useHighlights({
       if (previewHighlightCfiRef.current) {
         attachPreviewAnnotation(rendition, previewHighlightCfiRef.current);
       }
+      if (extendTintColorRef.current) {
+        applyExtendSelectionTint(extendTintColorRef.current);
+      }
     };
 
     rendition.on("rendered", applySavedHighlights);
@@ -1740,6 +1810,7 @@ export function useHighlights({
 
     clearPreviewHighlight();
     restoreHiddenExistingAnnotation();
+    applyExtendSelectionTint(null);
     extendedExistingHighlightRef.current = null;
     setIsExtendingExisting(false);
     setExtendSelection(null);
@@ -1771,6 +1842,7 @@ export function useHighlights({
     setSelectionText("");
 
     clearPreviewHighlight();
+    applyExtendSelectionTint(null);
 
     const hiddenOld = hiddenExistingForPreviewRef.current;
     hiddenExistingForPreviewRef.current = null;
@@ -1835,6 +1907,7 @@ export function useHighlights({
   const clearSelectionAndMenusForSync = () => {
     clearCustomSelection();
     clearPreviewHighlight();
+    applyExtendSelectionTint(null);
     hiddenExistingForPreviewRef.current = null;
     extendedExistingHighlightRef.current = null;
     setIsExtendingExisting(false);
@@ -1850,6 +1923,7 @@ export function useHighlights({
 
   const resetHighlightsForNewBook = (isCancelled: () => boolean) => {
     clearCustomSelection();
+    applyExtendSelectionTint(null);
     previewHighlightCfiRef.current = null;
     hiddenExistingForPreviewRef.current = null;
     extendedExistingHighlightRef.current = null;
@@ -1954,6 +2028,7 @@ export function useHighlights({
     selectionText,
     setSelectionText,
     selectionGeometry,
+    selectionHighlightColor,
     clearCustomSelection,
     hasCustomSelection: () => Boolean(customSelectionRef.current),
     promoteTouchSelection,
