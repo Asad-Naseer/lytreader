@@ -71,6 +71,142 @@ interface UseHighlightsParams {
   onCloseNoteOverlay: (closeFn: () => void) => void;
 }
 
+interface RectBounds {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+// Range.getClientRects() can return overlapping boxes (for example a full-line
+// box plus boxes for nested inline spans). Drawing each box as its own
+// translucent layer double-composites the overlap, so reduce them to a disjoint
+// union before rendering.
+const normalizeSelectionRects = (
+  rects: SelectionOverlayRect[],
+): SelectionOverlayRect[] => {
+  const EPS = 0.5;
+  const bounds = rects
+    .map((rect) => ({
+      left: rect.left,
+      top: rect.top,
+      right: rect.left + rect.width,
+      bottom: rect.top + rect.height,
+    }))
+    .filter(
+      (rect) =>
+        rect.right - rect.left >= EPS && rect.bottom - rect.top >= EPS,
+    );
+  if (bounds.length === 0) return [];
+
+  // Larger boxes first so full-line boxes absorb contained inline fragments.
+  bounds.sort((a, b) => {
+    const areaA = (a.right - a.left) * (a.bottom - a.top);
+    const areaB = (b.right - b.left) * (b.bottom - b.top);
+    return areaB - areaA || a.top - b.top || a.left - b.left;
+  });
+
+  const disjoint: RectBounds[] = [];
+  for (const rect of bounds) {
+    let pieces: RectBounds[] = [rect];
+    for (const solid of disjoint) {
+      const next: RectBounds[] = [];
+      for (const piece of pieces) {
+        if (
+          solid.right <= piece.left + EPS ||
+          solid.left >= piece.right - EPS ||
+          solid.bottom <= piece.top + EPS ||
+          solid.top >= piece.bottom - EPS
+        ) {
+          next.push(piece);
+          continue;
+        }
+        if (piece.left < solid.left - EPS) {
+          next.push({
+            left: piece.left,
+            right: solid.left,
+            top: piece.top,
+            bottom: piece.bottom,
+          });
+        }
+        if (solid.right < piece.right - EPS) {
+          next.push({
+            left: solid.right,
+            right: piece.right,
+            top: piece.top,
+            bottom: piece.bottom,
+          });
+        }
+        const midLeft = Math.max(piece.left, solid.left);
+        const midRight = Math.min(piece.right, solid.right);
+        if (piece.top < solid.top - EPS) {
+          next.push({
+            left: midLeft,
+            right: midRight,
+            top: piece.top,
+            bottom: solid.top,
+          });
+        }
+        if (solid.bottom < piece.bottom - EPS) {
+          next.push({
+            left: midLeft,
+            right: midRight,
+            top: solid.bottom,
+            bottom: piece.bottom,
+          });
+        }
+      }
+      pieces = next.filter(
+        (piece) =>
+          piece.right - piece.left >= EPS &&
+          piece.bottom - piece.top >= EPS,
+      );
+      if (pieces.length === 0) break;
+    }
+    disjoint.push(...pieces);
+  }
+
+  // Join touching fragments on the same line so adjacent inline spans render
+  // as one continuous highlight without seam artifacts.
+  const merged: RectBounds[] = [];
+  const sorted = [...disjoint].sort(
+    (a, b) => a.top - b.top || a.left - b.left || a.bottom - b.bottom,
+  );
+  for (const rect of sorted) {
+    const target = { ...rect };
+    let mergedAny = true;
+    while (mergedAny) {
+      mergedAny = false;
+      for (let i = merged.length - 1; i >= 0; i -= 1) {
+        const existing = merged[i];
+        if (
+          Math.abs(existing.top - target.top) <= EPS &&
+          Math.abs(existing.bottom - target.bottom) <= EPS &&
+          target.left <= existing.right + EPS &&
+          target.right >= existing.left - EPS
+        ) {
+          target.left = Math.min(target.left, existing.left);
+          target.right = Math.max(target.right, existing.right);
+          target.top = Math.min(target.top, existing.top);
+          target.bottom = Math.max(target.bottom, existing.bottom);
+          merged.splice(i, 1);
+          mergedAny = true;
+        }
+      }
+    }
+    merged.push(target);
+  }
+
+  return merged
+    .sort((a, b) => a.top - b.top || a.left - b.left)
+    .map((rect) => ({
+      left: rect.left,
+      top: rect.top,
+      width: rect.right - rect.left,
+      height: rect.bottom - rect.top,
+    }));
+};
+
 export function useHighlights({
   bookId,
   book,
@@ -328,10 +464,11 @@ export function useHighlights({
         height: bottom - top,
       });
     }
-    if (rects.length === 0) return null;
+    const normalizedRects = normalizeSelectionRects(rects);
+    if (normalizedRects.length === 0) return null;
 
-    const first = rects[0];
-    const last = rects[rects.length - 1];
+    const first = normalizedRects[0];
+    const last = normalizedRects[normalizedRects.length - 1];
     const clampX = (value: number) =>
       Math.max(12, Math.min(containerRect.width - 12, value));
     const makePoint = (x: number, rect: SelectionOverlayRect) => {
@@ -358,9 +495,9 @@ export function useHighlights({
       drag.movingSide &&
       drag.movingSide !== drag.edge
     ) {
-      return { rects, start: end, end: start };
+      return { rects: normalizedRects, start: end, end: start };
     }
-    return { rects, start, end };
+    return { rects: normalizedRects, start, end };
   };
 
   const clearCustomSelection = () => {
