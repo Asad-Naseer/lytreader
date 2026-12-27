@@ -11,6 +11,8 @@ import { APP_TARGET } from "./platform/target";
 
 if (APP_TARGET === "desktop") {
   document.documentElement.classList.add("app-desktop");
+} else if (APP_TARGET === "android") {
+  document.documentElement.classList.add("app-android");
 }
 
 setupPwa();

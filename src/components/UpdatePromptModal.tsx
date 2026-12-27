@@ -57,7 +57,7 @@ export default function UpdatePromptModal({
       className={`theme-${theme} fixed inset-0 z-[90] neo-overlay p-4 flex items-center justify-center`}
       style={{
         paddingTop: "max(1rem, env(safe-area-inset-top))",
-        paddingBottom: "max(1rem, env(safe-area-inset-bottom))",
+        paddingBottom: "max(1rem, var(--neo-safe-bottom))",
         paddingLeft: "max(1rem, env(safe-area-inset-left))",
         paddingRight: "max(1rem, env(safe-area-inset-right))",
       }}
@@ -230,7 +230,7 @@ export default function UpdatePromptModal({
               <button
                 type="button"
                 onClick={dismissPrompt}
-                className="neo-btn neo-btn--sm"
+                className="neo-btn neo-btn--sm neo-btn--danger-hover"
               >
                 Close
               </button>
@@ -248,7 +248,7 @@ export default function UpdatePromptModal({
             <button
               type="button"
               onClick={dismissPrompt}
-              className="neo-btn neo-btn--sm"
+              className="neo-btn neo-btn--sm neo-btn--danger-hover"
             >
               Close
             </button>

@@ -1,7 +1,7 @@
 {
   "name": "lytreader",
   "private": true,
-  "version": "1.0.5",
+  "version": "1.0.6",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -12,6 +12,7 @@
     "deploy": "gh-pages -d dist",
     "publish": "bun run deploy",
     "prepare:tts": "bun scripts/prepare-tts-runtime.mjs",
+    "build:dictionary": "node scripts/build-dictionary-pack.mjs",
     "build:web": "tsc -b && vite build",
     "build:android": "bun run prepare:tts && tsc -b && APP_TARGET=android vite build",
     "build:desktop": "bun run prepare:tts && tsc -b && APP_TARGET=desktop vite build",
@@ -34,6 +35,7 @@
     "dropbox": "^10.34.0",
     "electron-updater": "^6.8.11",
     "epubjs": "^0.3.93",
+    "fflate": "^0.8.2",
     "localforage": "^1.10.0",
     "onnxruntime-web": "1.22.0",
     "react": "^19.2.0",

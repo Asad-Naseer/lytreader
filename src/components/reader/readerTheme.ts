@@ -1,4 +1,8 @@
-import { READER_THEME_COLORS, type ShelfTheme } from "../../theme";
+import {
+  READER_SELECTION_COLORS,
+  READER_THEME_COLORS,
+  type ShelfTheme,
+} from "../../theme";
 
 const READER_THEME_STYLE_ID = "lyt-reader-theme-style";
 export const READER_THEME_SELECTOR = "html:not(#__lyt_0):not(#__lyt_1)";
@@ -178,6 +182,22 @@ const formatRgba = (c: RgbaColor): string =>
   c.a < 0.999
     ? `rgba(${c.r}, ${c.g}, ${c.b}, ${Number(c.a.toFixed(3))})`
     : `rgb(${c.r}, ${c.g}, ${c.b})`;
+
+const hexToRgba = (hex: string, alpha: number): string => {
+  const raw = hex.replace("#", "").trim();
+  const full =
+    raw.length === 3
+      ? raw
+          .split("")
+          .map((ch) => ch + ch)
+          .join("")
+      : raw;
+  const r = Number.parseInt(full.slice(0, 2), 16);
+  const g = Number.parseInt(full.slice(2, 4), 16);
+  const b = Number.parseInt(full.slice(4, 6), 16);
+  if (![r, g, b].every(Number.isFinite)) return hex;
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+};
 
 const resolveThemedChromaticColor = (
   orig: RgbaColor,
@@ -555,6 +575,7 @@ export const applyThemeToDocument = (
   if (!doc?.documentElement) return;
 
   const themeColors = READER_THEME_COLORS[activeTheme];
+  const selectionColors = READER_SELECTION_COLORS[activeTheme];
   const isLightTheme = themeColors.isLight;
   const bg = themeColors.bg;
   const bgRgb = themeColors.bgRgb;
@@ -640,6 +661,9 @@ ${READER_THEME_SELECTOR} body {
 }${fgRuleBlock}${bucketRuleBlock}
 ${READER_THEME_SELECTOR} body *:not(img):not(picture):not(video):not(canvas):not(svg):not(svg *):not(hr) {
   background-color: transparent !important;
+}
+${READER_THEME_SELECTOR} ::selection {
+  background-color: ${hexToRgba(selectionColors.accent, 0.35)} !important;
 }
 `.trim();
   docAppliedTheme.set(doc, activeTheme);

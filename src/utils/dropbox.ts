@@ -131,6 +131,8 @@ export const handleDropboxAuthCallbackUrl = async (
   return completeDropboxCallback(rawUrl, ANDROID_REDIRECT_URI);
 };
 
+import { showAppAlert } from "./appDialog";
+
 // Start OAuth 2.0 PKCE flow with offline access (gives a long-lived refresh token).
 // Returns true if the flow completed inline (desktop loopback); web/Android navigate away.
 export const startDropboxAuth = async (
@@ -166,7 +168,9 @@ export const startDropboxAuth = async (
         localStorage.removeItem(PKCE_VERIFIER_KEY);
         if (result.error) {
           console.error("Dropbox auth failed:", result.error);
-          alert(`Could not connect Dropbox: ${result.error}`);
+          void showAppAlert(`Could not connect Dropbox: ${result.error}`, {
+            title: "Dropbox Connection Failed",
+          });
         }
         return false;
       }
@@ -185,7 +189,9 @@ export const startDropboxAuth = async (
     return false;
   } catch (error) {
     console.error("Failed to start Dropbox auth:", error);
-    alert("Could not start Dropbox login.");
+    void showAppAlert("Could not start Dropbox login.", {
+      title: "Dropbox Login Failed",
+    });
     return false;
   }
 };

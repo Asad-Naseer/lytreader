@@ -16,8 +16,9 @@ import {
   sortBooksList,
 } from "../utils/sync";
 import type { Book, BookSummary, ShelfTheme } from "../App";
-import { getNextShelfTheme, getShelfThemeLabel } from "../theme";
-import ThemeIcon from "./ThemeIcon";
+import ThemeHoldButton from "./ThemeHoldButton";
+import DictionarySection from "./DictionarySection";
+import { showAppAlert, showAppConfirm } from "../utils/appDialog";
 
 interface NavigationProps {
   setBooks: React.Dispatch<React.SetStateAction<BookSummary[]>>;
@@ -26,6 +27,7 @@ interface NavigationProps {
   onSearchChange: (query: string) => void;
   shelfTheme: ShelfTheme;
   onToggleShelfTheme: () => void;
+  onOpenThemeModal: () => void;
   isLoggedInDropbox: boolean;
   setIsLoggedInDropbox: React.Dispatch<React.SetStateAction<boolean>>;
   isSyncing: boolean;
@@ -85,7 +87,7 @@ export function KeybindsModal({ isOpen, onClose, theme }: KeybindsModalProps) {
     {
       keys: ["Shift", "T"],
       altKeys: ["Caps Lock", "T"],
-      description: "Toggle reader theme",
+      description: "Toggle light/dark reader theme",
     },
     { keys: ["Esc"], description: "Cancel / close menu or return to shelf" },
   ];
@@ -101,7 +103,7 @@ export function KeybindsModal({ isOpen, onClose, theme }: KeybindsModalProps) {
     {
       keys: ["Shift", "T"],
       altKeys: ["Caps Lock", "T"],
-      description: "Toggle shelf theme",
+      description: "Toggle light/dark shelf theme",
     },
     { keys: ["Esc"], description: "Close open menu, search, or modal" },
   ];
@@ -141,7 +143,7 @@ export function KeybindsModal({ isOpen, onClose, theme }: KeybindsModalProps) {
       className={`theme-${theme} fixed inset-0 z-[60] neo-overlay p-4 flex items-center justify-center`}
       style={{
         paddingTop: "max(1rem, env(safe-area-inset-top))",
-        paddingBottom: "max(1rem, env(safe-area-inset-bottom))",
+        paddingBottom: "max(1rem, var(--neo-safe-bottom))",
         paddingLeft: "max(1rem, env(safe-area-inset-left))",
         paddingRight: "max(1rem, env(safe-area-inset-right))",
       }}
@@ -211,6 +213,7 @@ function Navigation({
   onSearchChange,
   shelfTheme,
   onToggleShelfTheme,
+  onOpenThemeModal,
   isLoggedInDropbox,
   setIsLoggedInDropbox,
   isSyncing,
@@ -226,9 +229,6 @@ function Navigation({
   const [showSidebar, setShowSidebar] = useState(false);
   const [showSearchBar, setShowSearchBar] = useState(false);
 
-  const nextTheme = getNextShelfTheme(shelfTheme);
-  const nextThemeLabel = getShelfThemeLabel(nextTheme);
-
   useEffect(() => {
     if (showSearchBar) {
       searchInputRef.current?.focus();
@@ -242,6 +242,22 @@ function Navigation({
       setShowSidebar(false);
       return true;
     });
+  }, [showSidebar]);
+
+  // Lock the shelf page while the menu drawer is open so scrolling inside
+  // the menu never moves the library behind it.
+  useEffect(() => {
+    if (!showSidebar) return;
+    const html = document.documentElement;
+    const body = document.body;
+    const previousHtmlOverflow = html.style.overflow;
+    const previousBodyOverflow = body.style.overflow;
+    html.style.overflow = "hidden";
+    body.style.overflow = "hidden";
+    return () => {
+      html.style.overflow = previousHtmlOverflow;
+      body.style.overflow = previousBodyOverflow;
+    };
   }, [showSidebar]);
 
   // Back/Escape closes the library search bar first.
@@ -368,7 +384,9 @@ function Navigation({
       await saveBackupFile(blob, fileName);
     } catch (error) {
       console.error("Backup export failed:", error);
-      alert("Export failed. Please try again.");
+      void showAppAlert("Export failed. Please try again.", {
+        title: "Export Failed",
+      });
     }
   };
 
@@ -405,15 +423,24 @@ function Navigation({
           }
         }
         window.location.reload();
-      } catch {
-        alert("Restore failed");
+      } catch (error) {
+        console.error("Backup restore failed:", error);
+        void showAppAlert("Restore failed.", { title: "Restore Failed" });
       }
     };
     reader.readAsText(file);
   };
 
   const handleDisconnectDropbox = async () => {
-    if (!confirm("Disconnect Dropbox from this device?")) return;
+    const confirmed = await showAppConfirm(
+      "Disconnect Dropbox from this device?",
+      {
+        title: "Disconnect Dropbox",
+        confirmLabel: "Disconnect",
+        danger: true,
+      },
+    );
+    if (!confirmed) return;
     await disconnectDropbox();
     setIsLoggedInDropbox(false);
   };
@@ -568,7 +595,7 @@ function Navigation({
           className="fixed inset-0 z-40 neo-overlay p-3 sm:p-5 flex items-stretch justify-start"
           style={{
             paddingTop: "max(0.75rem, env(safe-area-inset-top))",
-            paddingBottom: "max(0.75rem, env(safe-area-inset-bottom))",
+            paddingBottom: "max(0.75rem, var(--neo-safe-bottom))",
             paddingLeft: "max(0.75rem, env(safe-area-inset-left))",
             paddingRight: "max(0.75rem, env(safe-area-inset-right))",
           }}
@@ -605,7 +632,7 @@ function Navigation({
             </div>
 
             {/* Sidebar Body */}
-            <div className="neo-scroll flex-1 overflow-y-auto p-3.5 space-y-5 bg-neo-surface">
+            <div className="neo-scroll flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 space-y-5 bg-neo-surface">
               {/* Library Section */}
               <div className="space-y-2">
                 <p className="neo-label px-1">Library</p>
@@ -635,32 +662,14 @@ function Navigation({
               {/* Appearance Section */}
               <div className="space-y-2">
                 <p className="neo-label px-1">Appearance</p>
-                <button
-                  type="button"
-                  aria-label={`Switch to ${nextThemeLabel}`}
-                  onClick={onToggleShelfTheme}
-                  className="neo-btn neo-btn--between w-full"
-                >
-                  <span className="flex items-center gap-2.5 truncate">
-                    <span className="w-7 h-7 rounded-neo border-2 border-neo-border bg-neo-accent text-neo-accent-ink flex items-center justify-center shrink-0">
-                      <ThemeIcon theme={nextTheme} />
-                    </span>
-                    <span className="truncate">{nextThemeLabel}</span>
-                  </span>
-
-                  <svg
-                    className="w-4 h-4 shrink-0"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2.2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <polyline points="9 18 15 12 9 6" />
-                  </svg>
-                </button>
+                <ThemeHoldButton
+                  theme={shelfTheme}
+                  onTap={onToggleShelfTheme}
+                  onHoldComplete={() => {
+                    setShowSidebar(false);
+                    onOpenThemeModal();
+                  }}
+                />
               </div>
 
               {/* Cloud Sync Section */}
@@ -813,6 +822,9 @@ function Navigation({
                   <span className="truncate">Learn Keybinds</span>
                 </button>
               </div>
+
+              {/* Offline Dictionary Section */}
+              <DictionarySection />
             </div>
           </aside>
         </div>

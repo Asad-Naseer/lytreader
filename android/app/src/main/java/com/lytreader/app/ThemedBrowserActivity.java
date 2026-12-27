@@ -37,11 +37,11 @@ public class ThemedBrowserActivity extends ComponentActivity {
         }
 
         String theme = launchIntent.getStringExtra("theme");
-        boolean isLight = "light".equals(theme);
+        boolean isLight = ShelfThemePalette.isLight(theme);
         Uri uri = Uri.parse(url);
 
-        int toolbarColor = isLight ? 0xFFF4ECD8 : 0xFF1E1E1E;
-        int navigationBarColor = isLight ? 0xFFF4ECD8 : 0xFF121212;
+        int toolbarColor = ShelfThemePalette.customTabToolbarColor(theme);
+        int navigationBarColor = ShelfThemePalette.customTabNavigationBarColor(theme);
         CustomTabColorSchemeParams colorParams = new CustomTabColorSchemeParams.Builder()
             .setToolbarColor(toolbarColor)
             .setSecondaryToolbarColor(toolbarColor)

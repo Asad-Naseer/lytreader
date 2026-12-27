@@ -38,6 +38,12 @@
 :root {
   color-scheme: light;
   --neo-thumb: #14120e;
+  --neo-safe-bottom: env(safe-area-inset-bottom);
+}
+
+/* Android MainActivity reserves the bottom navigation inset natively. */
+html.app-android {
+  --neo-safe-bottom: 0px;
 }
 
 .theme-light {
@@ -136,18 +142,218 @@
   --neo-overlay: rgba(0, 0, 0, 0.68);
 }
 
+.theme-sakura-light {
+  color-scheme: light;
+  --neo-bg: #fff5f8;
+  --neo-bg-dots: rgba(137, 52, 91, 0.1);
+  --neo-surface: #fffafc;
+  --neo-surface-2: #ffe4ee;
+  --neo-surface-3: #ffd0e2;
+  --neo-ink: #42212f;
+  --neo-muted: #8a5a70;
+  --neo-border: #6b3150;
+  --neo-shadow: #6b3150;
+  --neo-accent: #ff79ad;
+  --neo-accent-hover: #ff5f9c;
+  --neo-accent-ink: #3d1027;
+  --neo-info: #4f7fd9;
+  --neo-info-hover: #3f6fc9;
+  --neo-info-ink: #ffffff;
+  --neo-info-soft: #e3edff;
+  --neo-info-soft-ink: #264b8a;
+  --neo-danger: #d93a5b;
+  --neo-danger-hover: #bf2c4b;
+  --neo-danger-ink: #ffffff;
+  --neo-danger-soft: #ffe0e7;
+  --neo-danger-soft-ink: #8a1f35;
+  --neo-success: #3c9a6a;
+  --neo-success-hover: #2e8459;
+  --neo-success-soft: #dcf5e7;
+  --neo-success-soft-ink: #1f5d40;
+  --neo-success-ink: #ffffff;
+  --neo-reader-bg: #fff4f8;
+  --neo-overlay: rgba(66, 33, 47, 0.52);
+}
+
+.theme-sakura-dark {
+  color-scheme: dark;
+  --neo-bg: #1b1018;
+  --neo-bg-dots: rgba(255, 160, 200, 0.1);
+  --neo-surface: #271722;
+  --neo-surface-2: #352130;
+  --neo-surface-3: #472b42;
+  --neo-ink: #fbe4ee;
+  --neo-muted: #c59ab0;
+  --neo-border: #f5b8d0;
+  --neo-shadow: transparent;
+  --neo-accent: #ff79ad;
+  --neo-accent-hover: #ff95be;
+  --neo-accent-ink: #2a0f1d;
+  --neo-info: #7aa7ff;
+  --neo-info-hover: #6594f5;
+  --neo-info-ink: #101a30;
+  --neo-info-soft: #1c2947;
+  --neo-info-soft-ink: #b7ceff;
+  --neo-danger: #ff6b81;
+  --neo-danger-hover: #ef566e;
+  --neo-danger-ink: #260a10;
+  --neo-danger-soft: #3d1a22;
+  --neo-danger-soft-ink: #ffc2cb;
+  --neo-success: #6fd6a0;
+  --neo-success-hover: #5cc48d;
+  --neo-success-soft: #173529;
+  --neo-success-soft-ink: #b7f0d1;
+  --neo-success-ink: #0d261a;
+  --neo-reader-bg: #20131c;
+  --neo-overlay: rgba(10, 5, 9, 0.72);
+}
+
+.theme-christmas-light {
+  color-scheme: light;
+  --neo-bg: #f2f8f1;
+  --neo-bg-dots: rgba(31, 90, 59, 0.1);
+  --neo-surface: #fbfffa;
+  --neo-surface-2: #e1f0e3;
+  --neo-surface-3: #cbe3cf;
+  --neo-ink: #1e3a2b;
+  --neo-muted: #5f7a69;
+  --neo-border: #1f5a3c;
+  --neo-shadow: #1f5a3c;
+  --neo-accent: #2a8a57;
+  --neo-accent-hover: #217548;
+  --neo-accent-ink: #f8fff9;
+  --neo-info: #2f6fa8;
+  --neo-info-hover: #265f92;
+  --neo-info-ink: #ffffff;
+  --neo-info-soft: #dcecf8;
+  --neo-info-soft-ink: #1f4a70;
+  --neo-danger: #c62828;
+  --neo-danger-hover: #a81f1f;
+  --neo-danger-ink: #ffffff;
+  --neo-danger-soft: #fbe0df;
+  --neo-danger-soft-ink: #8a1c1c;
+  --neo-success: #237a4c;
+  --neo-success-hover: #1c683f;
+  --neo-success-soft: #d9f2e3;
+  --neo-success-soft-ink: #195c3a;
+  --neo-success-ink: #ffffff;
+  --neo-reader-bg: #f4faf2;
+  --neo-overlay: rgba(18, 48, 33, 0.52);
+}
+
+.theme-christmas-dark {
+  color-scheme: dark;
+  --neo-bg: #0f1f18;
+  --neo-bg-dots: rgba(158, 219, 178, 0.12);
+  --neo-surface: #15271f;
+  --neo-surface-2: #1e352a;
+  --neo-surface-3: #294739;
+  --neo-ink: #f6efe2;
+  --neo-muted: #b8c6b6;
+  --neo-border: #8fd3a4;
+  --neo-shadow: transparent;
+  --neo-accent: #3fa86e;
+  --neo-accent-hover: #52bd80;
+  --neo-accent-ink: #07150e;
+  --neo-info: #8ec5ff;
+  --neo-info-hover: #76b5f5;
+  --neo-info-ink: #0c1a2c;
+  --neo-info-soft: #182c44;
+  --neo-info-soft-ink: #bfdeff;
+  --neo-danger: #d93a40;
+  --neo-danger-hover: #e5484d;
+  --neo-danger-ink: #ffffff;
+  --neo-danger-soft: #3a1a18;
+  --neo-danger-soft-ink: #ffc4bf;
+  --neo-success: #7bd88f;
+  --neo-success-hover: #65c67b;
+  --neo-success-soft: #173522;
+  --neo-success-soft-ink: #b9f0c5;
+  --neo-success-ink: #0c2413;
+  --neo-reader-bg: #142019;
+  --neo-overlay: rgba(4, 10, 7, 0.74);
+}
+
+.theme-catppuccin-latte {
+  color-scheme: light;
+  --neo-bg: #eff1f5;
+  --neo-bg-dots: rgba(76, 79, 105, 0.1);
+  --neo-surface: #f7f8fc;
+  --neo-surface-2: #e6e9ef;
+  --neo-surface-3: #ccd0da;
+  --neo-ink: #4c4f69;
+  --neo-muted: #6c6f85;
+  --neo-border: #4c4f69;
+  --neo-shadow: #4c4f69;
+  --neo-accent: #8839ef;
+  --neo-accent-hover: #7729df;
+  --neo-accent-ink: #f7f8ff;
+  --neo-info: #1e66f5;
+  --neo-info-hover: #1b5ad9;
+  --neo-info-ink: #ffffff;
+  --neo-info-soft: #d6e0fb;
+  --neo-info-soft-ink: #1e3a8a;
+  --neo-danger: #d20f39;
+  --neo-danger-hover: #b80d32;
+  --neo-danger-ink: #ffffff;
+  --neo-danger-soft: #f8d7dd;
+  --neo-danger-soft-ink: #8c1028;
+  --neo-success: #40a02b;
+  --neo-success-hover: #358823;
+  --neo-success-soft: #d9f0d1;
+  --neo-success-soft-ink: #266519;
+  --neo-success-ink: #ffffff;
+  --neo-reader-bg: #eff1f5;
+  --neo-overlay: rgba(76, 79, 105, 0.55);
+}
+
+.theme-catppuccin-mocha {
+  color-scheme: dark;
+  --neo-bg: #181825;
+  --neo-bg-dots: rgba(205, 214, 244, 0.1);
+  --neo-surface: #1e1e2e;
+  --neo-surface-2: #313244;
+  --neo-surface-3: #45475a;
+  --neo-ink: #cdd6f4;
+  --neo-muted: #a6adc8;
+  --neo-border: #cdd6f4;
+  --neo-shadow: transparent;
+  --neo-accent: #b4befe;
+  --neo-accent-hover: #c5ccff;
+  --neo-accent-ink: #11111b;
+  --neo-info: #89b4fa;
+  --neo-info-hover: #74a8f8;
+  --neo-info-ink: #11111b;
+  --neo-info-soft: #1e2a44;
+  --neo-info-soft-ink: #b4d0ff;
+  --neo-danger: #f38ba8;
+  --neo-danger-hover: #e67596;
+  --neo-danger-ink: #11111b;
+  --neo-danger-soft: #3a1e29;
+  --neo-danger-soft-ink: #f8b4c6;
+  --neo-success: #a6e3a1;
+  --neo-success-hover: #90d98a;
+  --neo-success-soft: #1d3324;
+  --neo-success-soft-ink: #b8edb4;
+  --neo-success-ink: #11111b;
+  --neo-reader-bg: #1e1e2e;
+  --neo-overlay: rgba(17, 17, 27, 0.72);
+}
+
 html,
 body {
   margin: 0;
   min-height: 100%;
 }
 
-/* Electron on Linux draws a large light viewport scrollbar even over the dark library. */
-html.app-desktop {
+/* Keep the main shelf scrollbar hidden on every target (Electron already behaved this way). */
+html,
+body {
   scrollbar-width: none;
 }
 
-html.app-desktop::-webkit-scrollbar {
+html::-webkit-scrollbar,
+body::-webkit-scrollbar {
   display: none;
 }
 
@@ -353,6 +559,229 @@ html:not(.using-touch) .neo-btn:hover:not(:disabled) {
 
 .neo-input--clear {
   padding-right: 2.5rem;
+}
+
+.neo-select-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.neo-options-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.375rem;
+  background-color: var(--neo-surface);
+  border: 2px solid var(--neo-border);
+  border-radius: var(--radius-neo);
+  box-shadow: 3px 3px 0 0 var(--neo-shadow);
+}
+
+.neo-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.55rem 0.65rem;
+  font-family: var(--font-sans);
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.3;
+  text-align: left;
+  color: var(--neo-ink);
+  background-color: transparent;
+  border: 2px solid transparent;
+  border-radius: var(--radius-neo);
+  cursor: pointer;
+  transition:
+    background-color 100ms ease,
+    color 100ms ease,
+    border-color 100ms ease;
+}
+
+html:not(.using-touch) .neo-option:hover {
+  background-color: var(--neo-surface-2);
+  border-color: var(--neo-border);
+}
+
+.neo-option:active {
+  background-color: var(--neo-surface-3);
+}
+
+.neo-option:focus-visible {
+  outline: none;
+  border-color: var(--neo-accent);
+}
+
+.neo-option--selected,
+html:not(.using-touch) .neo-option--selected:hover {
+  color: var(--neo-accent-ink);
+  background-color: var(--neo-accent);
+  border-color: var(--neo-border);
+}
+
+.neo-define-btn {
+  touch-action: manipulation;
+  -webkit-touch-callout: none;
+  user-select: none;
+  will-change: transform;
+}
+
+.neo-selection-highlight {
+  position: absolute;
+  background-color: var(--neo-accent);
+  opacity: 0.32;
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+.neo-selection-handle {
+  position: absolute;
+  z-index: 14;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 4px 0 0;
+  border: 0;
+  background: transparent;
+  transform: translate(-50%, 0);
+  cursor: grab;
+  touch-action: none;
+  -webkit-touch-callout: none;
+  user-select: none;
+  pointer-events: auto;
+}
+
+.neo-selection-handle--above {
+  align-items: flex-end;
+  padding: 0 0 4px;
+  transform: translate(-50%, -100%);
+}
+
+.neo-selection-handle--active {
+  cursor: grabbing;
+}
+
+.neo-selection-handle__grip {
+  display: block;
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--neo-border);
+  border-radius: 50% 50% 50% 0;
+  background-color: var(--neo-accent);
+  transform: rotate(135deg);
+  transition:
+    transform 100ms ease,
+    background-color 100ms ease;
+  pointer-events: none;
+}
+
+.neo-selection-handle--above .neo-selection-handle__grip {
+  transform: rotate(-45deg);
+}
+
+.neo-selection-handle--active .neo-selection-handle__grip {
+  background-color: var(--neo-accent-hover);
+  transform: rotate(135deg) scale(1.12);
+}
+
+.neo-selection-handle--above.neo-selection-handle--active .neo-selection-handle__grip {
+  transform: rotate(-45deg) scale(1.12);
+}
+
+.neo-theme-btn {
+  touch-action: manipulation;
+  -webkit-touch-callout: none;
+  transform-origin: center;
+  will-change: transform;
+}
+
+.neo-theme-btn--holding {
+  animation: neo-theme-hold-jitter 500ms linear both;
+}
+
+.neo-theme-btn--tap {
+  animation: neo-theme-tap-jitter 220ms ease-out both;
+}
+
+@keyframes neo-theme-hold-jitter {
+  0% {
+    transform: translate(0, 0) rotate(0deg) scale(1);
+  }
+  8% {
+    transform: translate(-0.6px, 0) rotate(-0.25deg) scale(1);
+  }
+  14% {
+    transform: translate(0.6px, 0) rotate(0.25deg) scale(1);
+  }
+  22% {
+    transform: translate(-0.8px, 0) rotate(-0.35deg) scale(1);
+  }
+  28% {
+    transform: translate(0.8px, 0) rotate(0.35deg) scale(1);
+  }
+  36% {
+    transform: translate(-1.1px, 0.2px) rotate(-0.5deg) scale(1.003);
+  }
+  42% {
+    transform: translate(1.1px, -0.2px) rotate(0.5deg) scale(1.003);
+  }
+  50% {
+    transform: translate(-1.5px, 0.3px) rotate(-0.7deg) scale(1.006);
+  }
+  56% {
+    transform: translate(1.5px, -0.3px) rotate(0.7deg) scale(1.006);
+  }
+  64% {
+    transform: translate(-2px, 0.4px) rotate(-0.95deg) scale(1.01);
+  }
+  70% {
+    transform: translate(2px, -0.4px) rotate(0.95deg) scale(1.01);
+  }
+  78% {
+    transform: translate(-2.5px, 0.5px) rotate(-1.2deg) scale(1.015);
+  }
+  84% {
+    transform: translate(2.5px, -0.5px) rotate(1.2deg) scale(1.015);
+  }
+  91% {
+    transform: translate(-3px, 0.6px) rotate(-1.45deg) scale(1.02);
+  }
+  96% {
+    transform: translate(2.4px, -0.4px) rotate(1.1deg) scale(1.015);
+  }
+  100% {
+    transform: translate(0, 0) rotate(0deg) scale(1.01);
+  }
+}
+
+@keyframes neo-theme-tap-jitter {
+  0%,
+  100% {
+    transform: translate(0, 0) rotate(0deg);
+  }
+  14% {
+    transform: translate(-1.3px, 0) rotate(-0.55deg);
+  }
+  30% {
+    transform: translate(1.3px, 0) rotate(0.55deg);
+  }
+  46% {
+    transform: translate(-1px, 0) rotate(-0.4deg);
+  }
+  62% {
+    transform: translate(0.9px, 0) rotate(0.35deg);
+  }
+  78% {
+    transform: translate(-0.6px, 0) rotate(-0.25deg);
+  }
 }
 
 .neo-input-clear {
@@ -669,7 +1098,7 @@ html:not(.using-touch) .neo-lift:hover {
   box-shadow: 2px 2px 0 0 var(--neo-shadow);
 }
 
-:is(.theme-dark, .theme-soft-dark) .neo-empty-icon {
+:is(.theme-dark, .theme-soft-dark, .theme-sakura-dark, .theme-christmas-dark, .theme-catppuccin-mocha) .neo-empty-icon {
   background-color: var(--neo-surface-2);
   color: var(--neo-ink);
 }
@@ -697,48 +1126,76 @@ html:not(.using-touch) .neo-lift:hover {
   border-top: 1px solid color-mix(in srgb, var(--neo-muted) 28%, transparent);
 }
 
-.neo-scroll {
-  scrollbar-width: thin;
-  scrollbar-color: var(--neo-border) var(--neo-surface-2);
-}
-
-.neo-scroll::-webkit-scrollbar {
+/* Theme every scrollbar (shelf sidebars, modals, reader panels, etc.). */
+*::-webkit-scrollbar {
   width: 10px;
   height: 10px;
 }
 
-.neo-scroll::-webkit-scrollbar-track {
-  background-color: var(--neo-surface-2);
-  border-left: 2px solid var(--neo-border);
+*::-webkit-scrollbar-track {
+  background-color: var(--neo-surface-2, #292929);
+  border-left: 2px solid var(--neo-border, #fff7e6);
 }
 
-.neo-scroll::-webkit-scrollbar-thumb {
-  background-color: var(--neo-accent);
-  border: 2px solid var(--neo-border);
+*::-webkit-scrollbar-thumb {
+  background-color: var(--neo-accent, #ffd23f);
+  border: 2px solid var(--neo-border, #fff7e6);
   border-radius: 999px;
 }
 
-html:not(.using-touch) :is(.theme-dark, .theme-soft-dark) .neo-btn:hover:not(:disabled) {
+*::-webkit-scrollbar-thumb:hover {
+  background-color: var(--neo-accent-hover, var(--neo-accent, #ffd23f));
+}
+
+*::-webkit-scrollbar-corner {
+  background-color: var(--neo-surface-2, #292929);
+}
+
+*::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+html::-webkit-scrollbar,
+body::-webkit-scrollbar {
+  display: none;
+}
+
+/* Firefox fallback; Chromium/Safari use the custom WebKit rules above. */
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--neo-accent, #ffd23f) var(--neo-surface-2, #292929);
+  }
+
+  html,
+  body {
+    scrollbar-width: none;
+  }
+}
+
+html:not(.using-touch) :is(.theme-dark, .theme-soft-dark, .theme-sakura-dark, .theme-christmas-dark, .theme-catppuccin-mocha) .neo-btn:hover:not(:disabled) {
   transform: translate(-2px, -2px) scale(1.03);
 }
 
-:is(.theme-dark, .theme-soft-dark) .neo-btn:active:not(:disabled) {
+:is(.theme-dark, .theme-soft-dark, .theme-sakura-dark, .theme-christmas-dark, .theme-catppuccin-mocha) .neo-btn:active:not(:disabled) {
   transform: translate(2px, 2px) scale(0.985);
 }
 
-html:not(.using-touch) :is(.theme-dark, .theme-soft-dark) .group:hover .neo-book-card {
+html:not(.using-touch) :is(.theme-dark, .theme-soft-dark, .theme-sakura-dark, .theme-christmas-dark, .theme-catppuccin-mocha) .group:hover .neo-book-card {
   transform: translate(-3px, -3px) scale(1.02);
 }
 
-html:not(.using-touch) :is(.theme-dark, .theme-soft-dark) .neo-lift:hover {
+html:not(.using-touch) :is(.theme-dark, .theme-soft-dark, .theme-sakura-dark, .theme-christmas-dark, .theme-catppuccin-mocha) .neo-lift:hover {
   transform: translate(-3px, -3px) scale(1.02);
 }
 
-:is(.theme-dark, .theme-soft-dark) .neo-lift:active {
+:is(.theme-dark, .theme-soft-dark, .theme-sakura-dark, .theme-christmas-dark, .theme-catppuccin-mocha) .neo-lift:active {
   transform: translate(1px, 1px) scale(0.99);
 }
 
-html:not(.using-touch) :is(.theme-dark, .theme-soft-dark) .neo-menu-item:hover {
+html:not(.using-touch) :is(.theme-dark, .theme-soft-dark, .theme-sakura-dark, .theme-christmas-dark, .theme-catppuccin-mocha) .neo-menu-item:hover {
   transform: translate(-1px, -1px) scale(1.02);
 }
 
@@ -776,6 +1233,7 @@ html.using-touch
 @media (prefers-reduced-motion: reduce) {
   .neo-btn,
   .neo-input,
+  .neo-option,
   .neo-switch,
   .neo-switch__thumb,
   .neo-segmented__btn,
@@ -795,5 +1253,10 @@ html.using-touch
   .neo-menu-item:hover,
   .neo-menu-item:active {
     transform: none !important;
+  }
+
+  .neo-theme-btn--holding,
+  .neo-theme-btn--tap {
+    animation: none !important;
   }
 }

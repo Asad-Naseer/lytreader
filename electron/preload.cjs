@@ -25,6 +25,26 @@ contextBridge.exposeInMainWorld("lytreader", {
     };
   },
   getAppInfo: () => ipcRenderer.invoke("app:get-info"),
+  dictionaryStatus: () => ipcRenderer.invoke("dictionary:status"),
+  dictionaryDownload: (payload) =>
+    ipcRenderer.invoke("dictionary:download", payload),
+  dictionaryReadRange: (payload) =>
+    ipcRenderer.invoke("dictionary:read-range", payload),
+  dictionaryDelete: () => ipcRenderer.invoke("dictionary:delete"),
+  onDictionaryProgress: (callback) => {
+    if (typeof callback !== "function") return () => {};
+    const listener = (_event, progress) => {
+      try {
+        callback(progress);
+      } catch (error) {
+        console.error("Dictionary progress callback failed:", error);
+      }
+    };
+    ipcRenderer.on("dictionary:progress", listener);
+    return () => {
+      ipcRenderer.removeListener("dictionary:progress", listener);
+    };
+  },
   updaterGetState: () => ipcRenderer.invoke("updater:get-state"),
   updaterCheck: () => ipcRenderer.invoke("updater:check"),
   updaterDownload: () => ipcRenderer.invoke("updater:download"),

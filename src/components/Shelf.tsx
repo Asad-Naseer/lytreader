@@ -344,7 +344,7 @@ function Shelf({
           className="fixed inset-0 z-50 neo-overlay p-4 flex items-center justify-center"
           style={{
             paddingTop: "max(1rem, env(safe-area-inset-top))",
-            paddingBottom: "max(1rem, env(safe-area-inset-bottom))",
+            paddingBottom: "max(1rem, var(--neo-safe-bottom))",
             paddingLeft: "max(1rem, env(safe-area-inset-left))",
             paddingRight: "max(1rem, env(safe-area-inset-right))",
           }}

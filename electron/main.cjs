@@ -15,6 +15,7 @@ const {
 } = require("electron");
 const fs = require("fs");
 const fsp = require("fs/promises");
+const crypto = require("crypto");
 const http = require("http");
 const path = require("path");
 const { autoUpdater } = require("electron-updater");
@@ -66,10 +67,45 @@ const isDev = !app.isPackaged;
 const webDistDir = path.join(__dirname, "..", "dist-desktop");
 const preloadPath = path.join(__dirname, "preload.cjs");
 const windowStatePath = () => path.join(app.getPath("userData"), "window-state.json");
+const uiScalePath = () => path.join(app.getPath("userData"), "ui-scale.json");
+
+const UI_SCALE_MIN = 0.75;
+const UI_SCALE_MAX = 2;
+const UI_SCALE_STEP = 0.1;
+let uiScale = 1;
 
 let mainWindow = null;
 let appTheme = "dark";
 let activeDropboxAuth = null;
+
+const LIGHT_SHELF_THEMES = new Set([
+  "light",
+  "sakura-light",
+  "christmas-light",
+  "catppuccin-latte",
+]);
+const DARK_SHELF_THEMES = new Set([
+  "dark",
+  "soft-dark",
+  "sakura-dark",
+  "christmas-dark",
+  "catppuccin-mocha",
+]);
+const SHELF_THEME_BROWSER_BACKGROUNDS = {
+  light: "#fbf5e6",
+  dark: "#1c1c1c",
+  "soft-dark": "#1c1c1c",
+  "sakura-light": "#fff4f8",
+  "sakura-dark": "#20131c",
+  "christmas-light": "#f4faf2",
+  "christmas-dark": "#142019",
+  "catppuccin-latte": "#eff1f5",
+  "catppuccin-mocha": "#1e1e2e",
+};
+const isShelfTheme = (theme) =>
+  typeof theme === "string" &&
+  (LIGHT_SHELF_THEMES.has(theme) || DARK_SHELF_THEMES.has(theme));
+const isLightShelfTheme = (theme) => LIGHT_SHELF_THEMES.has(theme);
 let activeInAppBrowserView = null;
 let inAppBrowserSession = null;
 
@@ -84,7 +120,7 @@ const getInAppBrowserSession = () => {
           (key) => key.toLowerCase() === "sec-ch-prefers-color-scheme",
         );
         const headerName = existing || "Sec-CH-Prefers-Color-Scheme";
-        headers[headerName] = appTheme === "light" ? "light" : "dark";
+        headers[headerName] = isLightShelfTheme(appTheme) ? "light" : "dark";
         callback({ requestHeaders: headers });
       },
     );
@@ -101,10 +137,12 @@ const isInAppBrowserContents = (contents) => {
 };
 
 const getInAppBrowserTheme = () => {
-  const isLight = appTheme === "light";
+  const isLight = isLightShelfTheme(appTheme);
   return {
     isLight,
-    backgroundColor: isLight ? "#fbf5e6" : "#1c1c1c",
+    backgroundColor:
+      SHELF_THEME_BROWSER_BACKGROUNDS[appTheme] ??
+      (isLight ? "#fbf5e6" : "#1c1c1c"),
   };
 };
 
@@ -275,6 +313,54 @@ const saveWindowState = () => {
   } catch (error) {
     console.warn("Could not save window state:", error);
   }
+};
+
+/* -------------------------------------------------------------------------- */
+/* UI scale                                                                   */
+/* -------------------------------------------------------------------------- */
+
+const clampUiScale = (value) =>
+  Math.min(UI_SCALE_MAX, Math.max(UI_SCALE_MIN, Math.round(value * 100) / 100));
+
+const readUiScale = () => {
+  try {
+    const raw = fs.readFileSync(uiScalePath(), "utf8");
+    const data = JSON.parse(raw);
+    const value = typeof data === "number" ? data : Number(data?.scale);
+    if (Number.isFinite(value)) return clampUiScale(value);
+  } catch {
+    // No saved UI scale yet.
+  }
+  return 1;
+};
+
+const saveUiScale = () => {
+  try {
+    fs.mkdirSync(path.dirname(uiScalePath()), { recursive: true });
+    fs.writeFileSync(uiScalePath(), JSON.stringify({ scale: uiScale }, null, 2));
+  } catch (error) {
+    console.warn("Could not save UI scale:", error);
+  }
+};
+
+const applyUiScale = (contents) => {
+  if (!contents || contents.isDestroyed()) return;
+  try {
+    contents.setZoomFactor(uiScale);
+  } catch (error) {
+    console.warn("Could not apply UI scale:", error);
+  }
+};
+
+const setUiScale = (value) => {
+  const next = clampUiScale(value);
+  if (next === uiScale) return;
+  uiScale = next;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    applyUiScale(mainWindow.webContents);
+  }
+  layoutInAppBrowserView();
+  saveUiScale();
 };
 
 /* -------------------------------------------------------------------------- */
@@ -455,11 +541,12 @@ const sendInAppBrowserState = (open, title = "Browser") => {
 const layoutInAppBrowserView = () => {
   if (!activeInAppBrowserView || !mainWindow || mainWindow.isDestroyed()) return;
   const [width, height] = mainWindow.getContentSize();
+  const headerHeight = Math.round(IN_APP_BROWSER_HEADER_HEIGHT * uiScale);
   activeInAppBrowserView.view.setBounds({
     x: 0,
-    y: IN_APP_BROWSER_HEADER_HEIGHT,
+    y: headerHeight,
     width,
-    height: Math.max(0, height - IN_APP_BROWSER_HEADER_HEIGHT),
+    height: Math.max(0, height - headerHeight),
   });
 };
 
@@ -522,7 +609,7 @@ const openInAppBrowserView = (url, options = {}) => {
   destroyInAppBrowserView();
 
   const { backgroundColor } = getInAppBrowserTheme();
-  nativeTheme.themeSource = appTheme === "light" ? "light" : "dark";
+  nativeTheme.themeSource = isLightShelfTheme(appTheme) ? "light" : "dark";
 
   const view = new WebContentsView({
     webPreferences: {
@@ -707,6 +794,38 @@ const startDropboxLoopback = (authUrl) =>
   });
 
 /* -------------------------------------------------------------------------- */
+/* Offline dictionary                                                         */
+/* -------------------------------------------------------------------------- */
+
+const dictionaryDir = () => path.join(app.getPath("userData"), "dictionary");
+const dictionaryPackPath = () => path.join(dictionaryDir(), "pack.bin");
+const dictionaryMetaPath = () => path.join(dictionaryDir(), "meta.json");
+let dictionaryDownloadInFlight = false;
+
+const isStoredDictionaryMeta = (value) =>
+  Boolean(
+    value &&
+      typeof value === "object" &&
+      typeof value.version === "string" &&
+      typeof value.size === "number" &&
+      typeof value.sha256 === "string" &&
+      typeof value.installedAt === "number",
+  );
+
+const readDictionaryMeta = async () => {
+  try {
+    const raw = await fsp.readFile(dictionaryMetaPath(), "utf8");
+    const meta = JSON.parse(raw);
+    if (!isStoredDictionaryMeta(meta)) return null;
+    const stat = await fsp.stat(dictionaryPackPath());
+    if (!stat.isFile() || stat.size !== meta.size) return null;
+    return meta;
+  } catch {
+    return null;
+  }
+};
+
+/* -------------------------------------------------------------------------- */
 /* IPC                                                                        */
 /* -------------------------------------------------------------------------- */
 
@@ -719,8 +838,8 @@ const registerIpcHandlers = () => {
 
   ipcMain.handle("app:open-external", async (_event, rawUrl, theme) => {
     if (typeof rawUrl !== "string") throw new Error("Invalid URL.");
-    if (theme === "light" || theme === "dark" || theme === "soft-dark") {
-      appTheme = theme === "light" ? "light" : "dark";
+    if (isShelfTheme(theme)) {
+      appTheme = theme;
     }
     let parsed;
     try {
@@ -863,7 +982,9 @@ const registerIpcHandlers = () => {
   });
 
   ipcMain.handle("app:set-theme", (_event, theme) => {
-    appTheme = theme === "light" ? "light" : "dark";
+    if (isShelfTheme(theme)) {
+      appTheme = theme;
+    }
     applyInAppBrowserTheme();
     return { theme: appTheme };
   });
@@ -871,6 +992,161 @@ const registerIpcHandlers = () => {
   ipcMain.handle("in-app-browser:close", () => {
     closeActiveInAppBrowser();
     return { closed: true };
+  });
+
+  ipcMain.handle("dictionary:status", async () => {
+    const meta = await readDictionaryMeta();
+    return meta ? { installed: true, meta } : { installed: false };
+  });
+
+  ipcMain.handle("dictionary:read-range", async (_event, payload) => {
+    if (!payload || typeof payload !== "object") {
+      throw new Error("Invalid dictionary read request.");
+    }
+    const offset = Number(payload.offset);
+    const length = Number(payload.length);
+    if (
+      !Number.isFinite(offset) ||
+      !Number.isFinite(length) ||
+      offset < 0 ||
+      length < 0 ||
+      length > 16 * 1024 * 1024
+    ) {
+      throw new Error("Invalid dictionary read range.");
+    }
+    if (length === 0) return new ArrayBuffer(0);
+    const handle = await fsp.open(dictionaryPackPath(), "r");
+    try {
+      const stat = await handle.stat();
+      if (offset + length > stat.size) {
+        throw new Error("Dictionary read range is out of bounds.");
+      }
+      const buffer = Buffer.alloc(length);
+      const { bytesRead } = await handle.read(buffer, 0, length, offset);
+      return buffer.buffer.slice(
+        buffer.byteOffset,
+        buffer.byteOffset + bytesRead,
+      );
+    } finally {
+      await handle.close();
+    }
+  });
+
+  ipcMain.handle("dictionary:delete", async () => {
+    await fsp.rm(dictionaryDir(), { recursive: true, force: true });
+  });
+
+  ipcMain.handle("dictionary:download", async (event, payload) => {
+    if (!payload || typeof payload !== "object") {
+      throw new Error("Invalid dictionary download request.");
+    }
+    const rawUrl = typeof payload.url === "string" ? payload.url : "";
+    const version = typeof payload.version === "string" ? payload.version : "";
+    const expectedSha = String(payload.sha256 || "").trim().toLowerCase();
+    const expectedSize = Number(payload.size);
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(rawUrl);
+    } catch {
+      throw new Error("Invalid dictionary download URL.");
+    }
+    if (!["https:", "http:"].includes(parsedUrl.protocol)) {
+      throw new Error("Unsupported dictionary download URL.");
+    }
+    if (!version) throw new Error("Missing dictionary version.");
+    if (!/^[0-9a-f]{64}$/.test(expectedSha)) {
+      throw new Error("Invalid dictionary checksum.");
+    }
+    if (
+      !Number.isFinite(expectedSize) ||
+      expectedSize <= 0 ||
+      expectedSize > 500 * 1024 * 1024
+    ) {
+      throw new Error("Invalid dictionary size.");
+    }
+    if (dictionaryDownloadInFlight) {
+      throw new Error("A dictionary download is already in progress.");
+    }
+    dictionaryDownloadInFlight = true;
+    const partPath = path.join(dictionaryDir(), "pack.part");
+    const metaPartPath = path.join(dictionaryDir(), "meta.part.json");
+    try {
+      await fsp.mkdir(dictionaryDir(), { recursive: true });
+      await fsp.rm(partPath, { force: true });
+      let loaded = 0;
+      let total = expectedSize;
+      let lastProgressAt = 0;
+      const sendProgress = (value, force) => {
+        const now = Date.now();
+        if (!force && now - lastProgressAt < 100) return;
+        lastProgressAt = now;
+        if (!event.sender.isDestroyed()) {
+          event.sender.send("dictionary:progress", {
+            loaded: value,
+            total,
+            percent:
+              total > 0
+                ? Math.min(100, Math.round((value / total) * 100))
+                : 0,
+          });
+        }
+      };
+      const response = await fetch(parsedUrl.toString(), {
+        redirect: "follow",
+      });
+      if (!response.ok || !response.body) {
+        throw new Error(
+          `Could not download the dictionary (HTTP ${response.status}).`,
+        );
+      }
+      total =
+        Number(response.headers.get("content-length") ?? 0) || expectedSize;
+      const reader = response.body.getReader();
+      const hash = crypto.createHash("sha256");
+      const fileHandle = await fsp.open(partPath, "w");
+      try {
+        sendProgress(0, true);
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+          const chunk = Buffer.from(value);
+          hash.update(chunk);
+          await fileHandle.write(chunk, 0, chunk.byteLength, loaded);
+          loaded += chunk.byteLength;
+          sendProgress(loaded, false);
+        }
+      } finally {
+        await fileHandle.close();
+      }
+      const digestHex = hash.digest("hex");
+      if (loaded !== expectedSize) {
+        throw new Error("Dictionary download was incomplete.");
+      }
+      if (digestHex.toLowerCase() !== expectedSha) {
+        throw new Error(
+          "Downloaded dictionary failed its integrity check. Please try again.",
+        );
+      }
+      await fsp.rm(dictionaryPackPath(), { force: true });
+      await fsp.rename(partPath, dictionaryPackPath());
+      const meta = {
+        version,
+        size: loaded,
+        sha256: expectedSha,
+        installedAt: Date.now(),
+      };
+      await fsp.writeFile(metaPartPath, JSON.stringify(meta), "utf8");
+      await fsp.rename(metaPartPath, dictionaryMetaPath());
+      sendProgress(loaded, true);
+      return meta;
+    } catch (error) {
+      await fsp.rm(partPath, { force: true }).catch(() => {});
+      await fsp.rm(metaPartPath, { force: true }).catch(() => {});
+      throw error;
+    } finally {
+      dictionaryDownloadInFlight = false;
+    }
   });
 
   ipcMain.handle("updater:get-state", () => updaterState);
@@ -908,41 +1184,8 @@ const registerIpcHandlers = () => {
 };
 
 /* -------------------------------------------------------------------------- */
-/* Menu / window                                                              */
+/* Window                                                                     */
 /* -------------------------------------------------------------------------- */
-
-const buildMenu = () => {
-  const template = [
-    {
-      label: "LytReader",
-      submenu: [
-        { role: "quit", label: "Quit LytReader" },
-      ],
-    },
-    {
-      label: "Edit",
-      submenu: [
-        { role: "undo" },
-        { role: "redo" },
-        { type: "separator" },
-        { role: "cut" },
-        { role: "copy" },
-        { role: "paste" },
-        { role: "selectAll" },
-      ],
-    },
-    {
-      label: "View",
-      submenu: [
-        { role: "togglefullscreen" },
-        ...(isDev
-          ? [{ type: "separator" }, { role: "reload" }, { role: "toggleDevTools" }]
-          : []),
-      ],
-    },
-  ];
-  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
-};
 
 const createMainWindow = () => {
   const saved = readWindowState();
@@ -971,12 +1214,55 @@ const createMainWindow = () => {
     },
   });
 
+  if (typeof mainWindow.removeMenu === "function") {
+    mainWindow.removeMenu();
+  }
+
+  mainWindow.webContents.on("before-input-event", (event, input) => {
+    if (input.type !== "keyDown") return;
+    if (input.key === "F11") {
+      event.preventDefault();
+      mainWindow.setFullScreen(!mainWindow.isFullScreen());
+      return;
+    }
+    if (!input.control || input.alt || input.meta) return;
+
+    const key = String(input.key || "");
+    const code = String(input.code || "");
+    if (key === "+" || code === "Equal" || code === "NumpadAdd") {
+      event.preventDefault();
+      setUiScale(uiScale + UI_SCALE_STEP);
+      return;
+    }
+    if (key === "-" || key === "_" || code === "Minus" || code === "NumpadSubtract") {
+      event.preventDefault();
+      setUiScale(uiScale - UI_SCALE_STEP);
+      return;
+    }
+    if (key === "0" || code === "Digit0" || code === "Numpad0") {
+      event.preventDefault();
+      setUiScale(1);
+      return;
+    }
+    if (key.toLowerCase() === "q") {
+      event.preventDefault();
+      app.quit();
+    }
+  });
+
+  mainWindow.webContents.on("did-finish-load", () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      applyUiScale(mainWindow.webContents);
+    }
+  });
+
   if (saved.isMaximized) {
     mainWindow.maximize();
   }
 
   mainWindow.once("ready-to-show", () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
+      applyUiScale(mainWindow.webContents);
       mainWindow.show();
     }
   });
@@ -1035,7 +1321,9 @@ if (!gotSingleInstanceLock) {
     registerAppProtocol();
     registerIpcHandlers();
     setupAutoUpdater();
-    buildMenu();
+    uiScale = readUiScale();
+    // No native application menu: Alt never reveals a Chromium menu bar.
+    Menu.setApplicationMenu(null);
     createMainWindow();
 
     app.on("activate", () => {

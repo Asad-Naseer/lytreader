@@ -1,5 +1,5 @@
 import type { ReadingMode } from "./readerUtils";
-import { getNextShelfTheme, getShelfThemeLabel, type ShelfTheme } from "../../theme";
+import { getShelfThemeLabel, type ShelfTheme } from "../../theme";
 import ThemeIcon from "../ThemeIcon";
 
 interface ReaderFooterProps {
@@ -10,7 +10,7 @@ interface ReaderFooterProps {
   currentChapter: string;
   currentPercentage: number;
   fontSize: number;
-  theme: ShelfTheme;
+  nextTheme: ShelfTheme;
   readingMode: ReadingMode;
   showFontMenu: boolean;
   ttsBarOpen: boolean;
@@ -32,7 +32,7 @@ export default function ReaderFooter({
   currentChapter,
   currentPercentage,
   fontSize,
-  theme,
+  nextTheme,
   readingMode,
   showFontMenu,
   ttsBarOpen,
@@ -48,7 +48,6 @@ export default function ReaderFooter({
 }: ReaderFooterProps) {
   const isPaginated = readingMode === "paginated";
   const showPersistentBar = !showHeaderFooter || isPaginated;
-  const nextTheme = getNextShelfTheme(theme);
   const nextThemeLabel = getShelfThemeLabel(nextTheme);
 
   return (

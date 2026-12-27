@@ -893,7 +893,7 @@ function HighlightNoteIndicators({
               onOpenNoteModal(targetCfi);
             }
           }}
-          className="group absolute z-[14] w-fit max-w-[min(260px,calc(100%-16px))] max-h-48 overflow-y-auto rounded-neo px-3 py-2.5 neo-floating cursor-pointer text-left"
+          className="neo-scroll group absolute z-[14] w-fit max-w-[min(260px,calc(100%-16px))] max-h-48 overflow-y-auto rounded-neo px-3 py-2.5 neo-floating cursor-pointer text-left"
         >
           <div className="flex items-start gap-2">
             <span className="mt-1 inline-block w-2 h-2 shrink-0 bg-neo-accent border border-neo-border" aria-hidden="true" />

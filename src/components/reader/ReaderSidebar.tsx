@@ -266,7 +266,7 @@ export default function ReaderSidebar({
       className="fixed inset-0 z-20 neo-overlay p-3 sm:p-5 flex items-stretch justify-start"
       style={{
         paddingTop: "max(0.75rem, env(safe-area-inset-top))",
-        paddingBottom: "max(0.75rem, env(safe-area-inset-bottom))",
+        paddingBottom: "max(0.75rem, var(--neo-safe-bottom))",
         paddingLeft: "max(0.75rem, env(safe-area-inset-left))",
         paddingRight: "max(0.75rem, env(safe-area-inset-right))",
       }}

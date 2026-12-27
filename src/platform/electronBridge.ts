@@ -1,3 +1,9 @@
+import type { ShelfTheme } from "../theme";
+import type {
+  DictionaryProgress,
+  DictionaryStoredMeta,
+} from "../dictionary/types";
+
 export type NativeUpdaterPhase =
   | "idle"
   | "checking"
@@ -70,11 +76,8 @@ export interface InAppBrowserState {
 }
 
 export interface ElectronBridge {
-  openExternal(
-    url: string,
-    theme?: "dark" | "soft-dark" | "light",
-  ): Promise<void>;
-  setTheme(theme: "dark" | "soft-dark" | "light"): Promise<{ theme: string }>;
+  openExternal(url: string, theme?: ShelfTheme): Promise<void>;
+  setTheme(theme: ShelfTheme): Promise<{ theme: string }>;
   saveFile(payload: SaveFilePayload): Promise<SaveFileResult>;
   saveImage(payload: SaveImagePayload): Promise<SaveImageFileResult>;
   copyImage(payload: CopyImagePayload): Promise<CopyImageFileResult>;
@@ -84,6 +87,24 @@ export interface ElectronBridge {
     callback: (state: InAppBrowserState) => void,
   ): () => void;
   getAppInfo(): Promise<ElectronAppInfo>;
+  dictionaryStatus(): Promise<{
+    installed: boolean;
+    meta?: DictionaryStoredMeta;
+  }>;
+  dictionaryDownload(payload: {
+    url: string;
+    version: string;
+    sha256: string;
+    size: number;
+  }): Promise<DictionaryStoredMeta>;
+  dictionaryReadRange(payload: {
+    offset: number;
+    length: number;
+  }): Promise<ArrayBuffer>;
+  dictionaryDelete(): Promise<void>;
+  onDictionaryProgress(
+    callback: (progress: DictionaryProgress) => void,
+  ): () => void;
   updaterGetState(): Promise<NativeUpdaterState>;
   updaterCheck(): Promise<NativeUpdaterState>;
   updaterDownload(): Promise<void>;

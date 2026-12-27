@@ -86,6 +86,12 @@ export interface ReaderGesturesContext {
   ) => void;
   scheduleSelectionEmptyCleanup: (doc: Document | null) => void;
   schedulePointerSelectionDismissReset: () => void;
+  clearCustomSelection: () => void;
+  hasCustomSelection: () => boolean;
+  promoteTouchSelection: (
+    doc: Document | null | undefined,
+    contents: any,
+  ) => boolean;
   chapterOverscrollRef: {
     readonly current: {
       touchActive: boolean;
@@ -1514,6 +1520,10 @@ export const registerDocContentHooks = (
       const text = sel && !sel.isCollapsed ? sel.toString().trim() : "";
 
       if (!text) {
+        if (ctx.hasCustomSelection()) {
+          ctx.clearSelectionCommitTimer();
+          return;
+        }
         if (
           !ctx.highlightGestureRef.current.activeTouch &&
           touchEditableTimer === null
@@ -1528,6 +1538,8 @@ export const registerDocContentHooks = (
         }
         return;
       }
+
+      ctx.clearCustomSelection();
 
       if (ctx.isTouchSelectingRef.current) {
         clearTouchEditableTimer();
@@ -1550,6 +1562,13 @@ export const registerDocContentHooks = (
       }
       ctx.setSelectionText("");
       ctx.setContextCardAnchor(null);
+
+      if (
+        ctx.isTouchSelectingRef.current &&
+        ctx.promoteTouchSelection(doc, contents)
+      ) {
+        return;
+      }
 
       if (
         !ctx.highlightGestureRef.current.activeTouch &&

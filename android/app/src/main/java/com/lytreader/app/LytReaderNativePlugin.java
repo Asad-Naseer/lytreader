@@ -6,6 +6,7 @@ import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
+import android.graphics.Color;
 import android.content.Intent;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
@@ -14,6 +15,8 @@ import android.os.Environment;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.util.Base64;
+import android.view.View;
+import androidx.core.view.WindowCompat;
 import androidx.core.content.FileProvider;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
@@ -25,10 +28,12 @@ import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -49,6 +54,7 @@ public class LytReaderNativePlugin extends Plugin {
     private static final String TAG = "LytReaderNative";
     private volatile boolean downloadInProgress = false;
     private volatile File downloadedApkFile = null;
+    private volatile boolean dictionaryDownloadInProgress = false;
 
     private static String sanitizeFileName(String raw, String fallback) {
         if (raw == null || raw.trim().isEmpty()) {
@@ -120,6 +126,291 @@ public class LytReaderNativePlugin extends Plugin {
         int percent = total > 0 ? (int) Math.round((loaded * 100.0) / total) : 0;
         data.put("percent", Math.max(0, Math.min(100, percent)));
         getBridge().executeOnMainThread(() -> notifyListeners("downloadProgress", data));
+    }
+
+    /* ---------------------------------------------------------------------- */
+    /* Offline dictionary storage                                             */
+    /* ---------------------------------------------------------------------- */
+
+    private File dictionaryDirectory() {
+        return new File(getContext().getFilesDir(), "dictionary");
+    }
+
+    private File dictionaryPackFile() {
+        return new File(dictionaryDirectory(), "pack.bin");
+    }
+
+    private File dictionaryMetaFile() {
+        return new File(dictionaryDirectory(), "meta.json");
+    }
+
+    private static void deleteRecursively(File file) {
+        if (file == null || !file.exists()) return;
+        if (file.isDirectory()) {
+            File[] children = file.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    deleteRecursively(child);
+                }
+            }
+        }
+        //noinspection ResultOfMethodCallIgnored
+        file.delete();
+    }
+
+    private JSObject currentDictionaryStatus() {
+        JSObject ret = new JSObject();
+        ret.put("installed", false);
+        try {
+            File pack = dictionaryPackFile();
+            File metaFile = dictionaryMetaFile();
+            if (!pack.isFile() || !metaFile.isFile() || pack.length() <= 0) {
+                return ret;
+            }
+            String rawMeta;
+            try (FileInputStream input = new FileInputStream(metaFile)) {
+                rawMeta = readStreamToString(input);
+            }
+            JSONObject meta = new JSONObject(rawMeta);
+            long size = pack.length();
+            if (meta.optLong("size", -1) != size) {
+                return ret;
+            }
+            String version = meta.optString("version", "");
+            String sha256 = meta.optString("sha256", "");
+            if (version.isEmpty() || sha256.isEmpty()) {
+                return ret;
+            }
+            ret.put("installed", true);
+            ret.put("version", version);
+            ret.put("size", size);
+            ret.put("sha256", sha256);
+            ret.put("installedAt", meta.optLong("installedAt", 0L));
+        } catch (Exception ignored) {
+            // Unreadable/incomplete metadata is treated as not installed.
+        }
+        return ret;
+    }
+
+    private void emitDictionaryProgress(long loaded, long total) {
+        JSObject data = new JSObject();
+        data.put("loaded", loaded);
+        data.put("total", total);
+        int percent = total > 0 ? (int) Math.round((loaded * 100.0) / total) : 0;
+        data.put("percent", Math.max(0, Math.min(100, percent)));
+        getBridge().executeOnMainThread(() -> notifyListeners("dictionaryProgress", data));
+    }
+
+    @PluginMethod
+    public void dictionaryStatus(PluginCall call) {
+        call.resolve(currentDictionaryStatus());
+    }
+
+    @PluginMethod
+    public void downloadDictionary(PluginCall call) {
+        if (dictionaryDownloadInProgress) {
+            call.reject("A dictionary download is already in progress.");
+            return;
+        }
+
+        final String urlString = call.getString("url");
+        final String version = call.getString("version", "").trim();
+        final String expectedSha = call.getString("sha256", "").trim().toLowerCase();
+        final long expectedSize = call.getData().optLong("size", -1L);
+
+        if (urlString == null || urlString.trim().isEmpty()) {
+            call.reject("Missing dictionary download URL.");
+            return;
+        }
+        if (version.isEmpty()) {
+            call.reject("Missing dictionary version.");
+            return;
+        }
+        if (!expectedSha.matches("^[0-9a-f]{64}$")) {
+            call.reject("Invalid dictionary checksum.");
+            return;
+        }
+        if (expectedSize <= 0 || expectedSize > 500L * 1024L * 1024L) {
+            call.reject("Invalid dictionary size.");
+            return;
+        }
+
+        dictionaryDownloadInProgress = true;
+
+        new Thread(() -> {
+            HttpURLConnection connection = null;
+            File tempFile = null;
+            File metaTempFile = null;
+            try {
+                URL url = new URL(urlString);
+                String protocol = url.getProtocol();
+                if (!"https".equals(protocol) && !"http".equals(protocol)) {
+                    throw new IOException("Unsupported dictionary download URL.");
+                }
+
+                File dir = dictionaryDirectory();
+                if (!dir.exists() && !dir.mkdirs()) {
+                    throw new IOException("Could not create the dictionary directory.");
+                }
+
+                File outputFile = dictionaryPackFile();
+                tempFile = new File(dir, "pack.part");
+                if (tempFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    tempFile.delete();
+                }
+
+                long total = expectedSize;
+                connection = (HttpURLConnection) url.openConnection();
+                connection.setInstanceFollowRedirects(true);
+                connection.setConnectTimeout(30000);
+                connection.setReadTimeout(60000);
+                connection.setRequestProperty("Accept", "application/octet-stream");
+                connection.setRequestProperty("Accept-Encoding", "identity");
+                connection.setRequestProperty("User-Agent", "LytReader/1.0");
+
+                int code = connection.getResponseCode();
+                if (code != HttpURLConnection.HTTP_OK) {
+                    throw new IOException("Dictionary download failed (HTTP " + code + ").");
+                }
+
+                long remoteTotal = connection.getContentLengthLong();
+                if (remoteTotal > 0) total = remoteTotal;
+                InputStream sourceInput = connection.getInputStream();
+                MessageDigest digest = MessageDigest.getInstance("SHA-256");
+                byte[] buffer = new byte[64 * 1024];
+                long loaded = 0;
+                long lastEmit = 0;
+                emitDictionaryProgress(0, total);
+
+                try (
+                    InputStream input = sourceInput;
+                    FileOutputStream output = new FileOutputStream(tempFile, false)
+                ) {
+                    int read;
+                    while ((read = input.read(buffer)) > 0) {
+                        output.write(buffer, 0, read);
+                        digest.update(buffer, 0, read);
+                        loaded += read;
+                        long now = System.currentTimeMillis();
+                        if (now - lastEmit >= 100) {
+                            lastEmit = now;
+                            emitDictionaryProgress(loaded, total);
+                        }
+                    }
+                    output.flush();
+                }
+
+                if (loaded != expectedSize) {
+                    throw new IOException("Dictionary download was incomplete.");
+                }
+
+                String actualSha = toHex(digest.digest());
+                if (!actualSha.equalsIgnoreCase(expectedSha)) {
+                    throw new IOException("Downloaded dictionary failed its integrity check. Please try again.");
+                }
+
+                if (outputFile.exists() && !outputFile.delete()) {
+                    throw new IOException("Could not replace the previous dictionary file.");
+                }
+                if (!tempFile.renameTo(outputFile)) {
+                    throw new IOException("Could not finalize the downloaded dictionary.");
+                }
+                tempFile = null;
+
+                JSONObject meta = new JSONObject();
+                meta.put("version", version);
+                meta.put("size", loaded);
+                meta.put("sha256", expectedSha);
+                meta.put("installedAt", System.currentTimeMillis());
+                metaTempFile = new File(dir, "meta.part.json");
+                try (FileOutputStream metaOut = new FileOutputStream(metaTempFile, false)) {
+                    metaOut.write(meta.toString().getBytes(StandardCharsets.UTF_8));
+                    metaOut.flush();
+                }
+                File metaFile = dictionaryMetaFile();
+                if (metaFile.exists() && !metaFile.delete()) {
+                    throw new IOException("Could not replace the dictionary metadata.");
+                }
+                if (!metaTempFile.renameTo(metaFile)) {
+                    throw new IOException("Could not finalize the dictionary metadata.");
+                }
+                metaTempFile = null;
+
+                dictionaryDownloadInProgress = false;
+                emitDictionaryProgress(loaded, loaded);
+                resolveOnMain(call, currentDictionaryStatus());
+            } catch (Exception error) {
+                dictionaryDownloadInProgress = false;
+                if (tempFile != null && tempFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    tempFile.delete();
+                }
+                if (metaTempFile != null && metaTempFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    metaTempFile.delete();
+                }
+                rejectOnMain(
+                    call,
+                    error.getMessage() != null ? error.getMessage() : "Could not download the offline dictionary."
+                );
+            } finally {
+                if (connection != null) {
+                    connection.disconnect();
+                }
+            }
+        }).start();
+    }
+
+    @PluginMethod
+    public void readDictionaryRange(PluginCall call) {
+        final long offsetValue = call.getData().optLong("offset", -1L);
+        final long lengthValue = call.getData().optLong("length", -1L);
+        if (offsetValue < 0 || lengthValue < 0) {
+            call.reject("Invalid dictionary read range.");
+            return;
+        }
+        if (lengthValue > 16L * 1024L * 1024L) {
+            call.reject("Dictionary read range is too large.");
+            return;
+        }
+        new Thread(() -> {
+            try {
+                File pack = dictionaryPackFile();
+                if (!pack.isFile()) {
+                    throw new IOException("Dictionary is not installed.");
+                }
+                int length = (int) lengthValue;
+                byte[] bytes = new byte[length];
+                if (length > 0) {
+                    try (RandomAccessFile raf = new RandomAccessFile(pack, "r")) {
+                        if (offsetValue + lengthValue > raf.length()) {
+                            throw new IOException("Dictionary read range is out of bounds.");
+                        }
+                        raf.seek(offsetValue);
+                        raf.readFully(bytes);
+                    }
+                }
+                JSObject ret = new JSObject();
+                ret.put("data", Base64.encodeToString(bytes, Base64.NO_WRAP));
+                resolveOnMain(call, ret);
+            } catch (Exception error) {
+                rejectOnMain(
+                    call,
+                    error.getMessage() != null ? error.getMessage() : "Could not read the offline dictionary."
+                );
+            }
+        }).start();
+    }
+
+    @PluginMethod
+    public void removeDictionary(PluginCall call) {
+        if (dictionaryDownloadInProgress) {
+            call.reject("A dictionary download is in progress.");
+            return;
+        }
+        deleteRecursively(dictionaryDirectory());
+        call.resolve(currentDictionaryStatus());
     }
 
     /* ---------------------------------------------------------------------- */
@@ -296,6 +587,45 @@ public class LytReaderNativePlugin extends Plugin {
                 );
             }
         }).start();
+    }
+
+    /* ---------------------------------------------------------------------- */
+    /* Native window background + system bar appearance                       */
+    /* ---------------------------------------------------------------------- */
+
+    @PluginMethod
+    public void setSystemBarsTheme(PluginCall call) {
+        final boolean isLight = call.getBoolean("isLight", false);
+        final String rawBackground = call.getString("backgroundColor", isLight ? "#f4ecd8" : "#121212");
+        getBridge().executeOnMainThread(() -> {
+            try {
+                int background;
+                try {
+                    background = Color.parseColor(rawBackground);
+                } catch (Exception ignored) {
+                    background = Color.parseColor(isLight ? "#f4ecd8" : "#121212");
+                }
+                if (getActivity() == null) {
+                    call.resolve();
+                    return;
+                }
+                View decor = getActivity().getWindow().getDecorView();
+                decor.setBackgroundColor(background);
+                View content = getActivity().findViewById(android.R.id.content);
+                if (content != null) {
+                    content.setBackgroundColor(background);
+                }
+                WindowCompat.getInsetsController(getActivity().getWindow(), decor)
+                    .setAppearanceLightStatusBars(isLight);
+                WindowCompat.getInsetsController(getActivity().getWindow(), decor)
+                    .setAppearanceLightNavigationBars(isLight);
+                call.resolve();
+            } catch (Exception error) {
+                call.reject(
+                    error.getMessage() != null ? error.getMessage() : "Could not update system bars theme."
+                );
+            }
+        });
     }
 
     /* ---------------------------------------------------------------------- */

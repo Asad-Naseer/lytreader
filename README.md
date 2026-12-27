@@ -1,6 +1,14 @@
 # LytReader
 
-A minimal, local-first EPUB web reader featuring Paged & Scrolled modes, offline PWA support, Dropbox sync, and neural Read Aloud.
+A minimal, local-first EPUB reader featuring Paged & Scrolled modes, 9 themes, offline PWA support, Dropbox sync, an offline dictionary, and neural Read Aloud.
+
+## Screenshots
+
+| Sakura Light library | Selection handles |
+| :---: | :---: |
+| ![LytReader library in Sakura Light](docs/screenshots/library.jpg) | ![Reader with custom selection handles](docs/screenshots/reader-selection.jpg) |
+| **Themes** | **Offline dictionary** |
+| ![Theme picker with 9 themes](docs/screenshots/themes.jpg) | ![Offline dictionary definition modal](docs/screenshots/dictionary.jpg) |
 
 ## Download / Try Online
 
@@ -14,12 +22,14 @@ Linux and Android builds update from within the app (**Library sidebar → Updat
 
 ## Features
 
-* **Reading modes:** Paged (with two-page spreads on wide screens) and Scrolled modes, adjustable font size and justification, Light/Dark themes, and swipe, wheel, or edge-tap page turns.
+* **Reading modes & themes:** Paged (with two-page spreads on wide screens) and Scrolled modes, adjustable font size and justification, and 9 themes (Light, Dark, Soft Dark, plus Sakura, Christmas, and Catppuccin light/dark). Tap or hold the sidebar theme button to switch or pick light/dark themes.
 * **Annotations & navigation:** Multi-color highlights with notes, Copy/Define/Extend, in-book search, TOC/Highlights/Photos sidebar, and return-to-position after jumps.
+* **Selection:** Custom theme-matched highlight and draggable start/end handles, with native selection handles suppressed.
+* **Offline dictionary:** Single-word Define uses the offline English dictionary (Open English WordNet 2026 + CMU Pronouncing Dictionary, ~84k words). Download once from the reader prompt or Library sidebar → Offline Dictionary; web, Linux, and Android verify SHA-256 on download. Multi-word selections and holding Define still use Google.
 * **Image viewer:** Full-screen zoom and pan for illustrations, with right-click or long-press actions to copy to the clipboard or save.
 * **Read Aloud:** Offline neural Piper TTS with sentence highlighting, tap-to-jump, auto-advance, speed control, and lock-screen/headset controls.
 * **Library, sync & stats:** Cover extraction, book pinning, shelf search, JSON backup/restore, daily reading stats, and Dropbox sync for books, progress, highlights, and stats.
-* **Native apps:** Linux x64 AppImage and Android 8.0+ APK with built-in update checks, downloads, and install prompts.
+* **Native apps:** Linux x64 AppImage (F11 fullscreen, Ctrl+Q, Ctrl+`+`/`-`/`0` UI zoom) and Android 8.0+ APK, with built-in update checks, downloads, and install prompts.
 
 ---
 
@@ -46,6 +56,8 @@ Press `/` anywhere in the app to open the shortcuts modal.
 ## Tech Stack
 
 React 19 · TypeScript · Vite · Tailwind CSS · `epub.js` · `localForage` · Dropbox SDK · `@realtimex/piper-tts-web` (`onnxruntime-web`) · `vite-plugin-pwa` · Electron · Capacitor
+
+Offline dictionary data: Open English WordNet 2026 (CC BY 4.0) and CMU Pronouncing Dictionary; see `public/dictionary/NOTICE.txt`.
 
 ---
 

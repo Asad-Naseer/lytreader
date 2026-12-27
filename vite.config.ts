@@ -2,7 +2,7 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { VitePWA } from "vite-plugin-pwa";
-import { cpSync, existsSync, readFileSync } from "node:fs";
+import { cpSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -38,6 +38,18 @@ const copyNativeTtsRuntime = (outDir: string) => ({
       return;
     }
     cpSync(sourceDir, resolve(rootDir, outDir, "tts"), { recursive: true });
+  },
+});
+
+// Native apps download the offline dictionary from GitHub Pages at runtime,
+// so strip the web-only copy from dist-android / dist-desktop.
+const stripNativeDictionary = (outDir: string) => ({
+  name: "lytreader-strip-native-dictionary",
+  closeBundle() {
+    rmSync(resolve(rootDir, outDir, "dictionary"), {
+      recursive: true,
+      force: true,
+    });
   },
 });
 
@@ -119,7 +131,7 @@ export default defineConfig(() => {
               },
             }),
           ]
-        : [copyNativeTtsRuntime(outDir)]),
+        : [copyNativeTtsRuntime(outDir), stripNativeDictionary(outDir)]),
     ],
     define: {
       __APP_TARGET__: JSON.stringify(target),

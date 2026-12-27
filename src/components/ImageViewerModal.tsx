@@ -484,7 +484,7 @@ export default function ImageViewerModal({
       ? {
           position: "fixed",
           left: "50%",
-          bottom: "calc(1rem + env(safe-area-inset-bottom))",
+          bottom: "calc(1rem + var(--neo-safe-bottom))",
           transform: "translateX(-50%)",
         }
       : menu
@@ -645,7 +645,7 @@ export default function ImageViewerModal({
       {feedback && (
         <div
           className="absolute left-1/2 -translate-x-1/2 z-30 w-[calc(100%-2rem)] max-w-sm pointer-events-none"
-          style={{ bottom: "calc(1rem + env(safe-area-inset-bottom))" }}
+          style={{ bottom: "calc(1rem + var(--neo-safe-bottom))" }}
         >
           <div
             role="status"

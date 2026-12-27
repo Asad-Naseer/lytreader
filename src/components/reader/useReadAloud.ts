@@ -21,7 +21,7 @@ import type {
 } from "../../utils/piperTtsWorker";
 import { isNative } from "../../platform/target";
 import type { ReadingMode } from "./readerUtils";
-import type { ShelfTheme } from "../../theme";
+import { isLightShelfTheme, type ShelfTheme } from "../../theme";
 
 const SILENT_WAV_DATA_URI =
   "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
@@ -991,7 +991,7 @@ export function useReadAloud({
 
     const timer = setTimeout(() => {
       if (ttsDocRef.current === doc && doc.defaultView && doc.body?.isConnected) {
-        highlightSentenceRange(doc, sentence.range, theme === "light");
+        highlightSentenceRange(doc, sentence.range, isLightShelfTheme(theme));
         setTtsHighlightVersion((v) => v + 1);
       }
     }, 60);

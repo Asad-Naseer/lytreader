@@ -1,4 +1,5 @@
 import { registerPlugin } from "@capacitor/core";
+import type { ShelfTheme } from "../theme";
 
 export interface SaveImageOptions {
   fileName: string;
@@ -49,9 +50,29 @@ export interface DownloadProgressEvent {
   percent: number;
 }
 
+export interface DictionaryStatusResult {
+  installed: boolean;
+  version?: string;
+  size?: number;
+  sha256?: string;
+  installedAt?: number;
+}
+
+export interface DownloadDictionaryOptions {
+  url: string;
+  version: string;
+  sha256: string;
+  size: number;
+}
+
+export interface ReadDictionaryRangeOptions {
+  offset: number;
+  length: number;
+}
+
 export interface OpenBrowserOptions {
   url: string;
-  theme: "dark" | "soft-dark" | "light";
+  theme: ShelfTheme;
   /** "auth" keeps OAuth in Chrome Custom Tabs; "web" uses the themed in-app WebView. */
   mode?: "web" | "auth";
 }
@@ -61,12 +82,24 @@ export interface LytReaderNativePlugin {
   copyImage(options: CopyImageOptions): Promise<CopyImageResult>;
   openBrowser(options: OpenBrowserOptions): Promise<void>;
   closeBrowser(): Promise<void>;
+  setSystemBarsTheme(options: {
+    isLight: boolean;
+    backgroundColor: string;
+  }): Promise<void>;
   fetchJson(options: FetchJsonOptions): Promise<Record<string, unknown>>;
   downloadApk(options: DownloadApkOptions): Promise<DownloadApkResult>;
   installApk(): Promise<InstallApkResult>;
   canInstallPackages(): Promise<{ allowed: boolean }>;
+  dictionaryStatus(): Promise<DictionaryStatusResult>;
+  downloadDictionary(
+    options: DownloadDictionaryOptions,
+  ): Promise<DictionaryStatusResult>;
+  readDictionaryRange(
+    options: ReadDictionaryRangeOptions,
+  ): Promise<{ data: string }>;
+  removeDictionary(): Promise<DictionaryStatusResult>;
   addListener(
-    eventName: "downloadProgress",
+    eventName: "downloadProgress" | "dictionaryProgress",
     listener: (event: DownloadProgressEvent) => void,
   ): Promise<{ remove: () => Promise<void> }>;
 }

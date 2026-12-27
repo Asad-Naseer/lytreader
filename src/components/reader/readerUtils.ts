@@ -55,6 +55,27 @@ export interface ContextCardAnchor {
   bottom: number;
 }
 
+export type SelectionHandleEdge = "start" | "end";
+
+export interface SelectionOverlayRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export interface SelectionHandlePoint {
+  x: number;
+  y: number;
+  placement: "above" | "below";
+}
+
+export interface SelectionOverlayGeometry {
+  rects: SelectionOverlayRect[];
+  start: SelectionHandlePoint;
+  end: SelectionHandlePoint;
+}
+
 interface ParsedCfiStep {
   index: number;
   indirection: boolean;

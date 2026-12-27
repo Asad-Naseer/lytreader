@@ -458,7 +458,6 @@ export async function applySystemBarsTheme(options: {
   backgroundColor: string;
 }): Promise<void> {
   if (!isAndroid) return;
-  void options.backgroundColor;
   try {
     const { SystemBars, SystemBarsStyle } = await import("@capacitor/core");
     await SystemBars.setStyle({
@@ -466,6 +465,14 @@ export async function applySystemBarsTheme(options: {
     });
   } catch {
     // Best-effort system bar theming.
+  }
+  try {
+    await LytReaderNative.setSystemBarsTheme({
+      isLight: options.isLight,
+      backgroundColor: options.backgroundColor,
+    });
+  } catch {
+    // Best-effort native window background sync.
   }
 }
 

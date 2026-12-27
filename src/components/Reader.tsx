@@ -58,14 +58,24 @@ import HighlightNoteIndicators from "./reader/HighlightNoteIndicators";
 import BookSearchModal from "./reader/BookSearchModal";
 import ReaderSidebar from "./reader/ReaderSidebar";
 import ReaderContextCard from "./reader/ReaderContextCard";
+import SelectionOverlay from "./reader/SelectionOverlay";
 import ImageViewerModal from "./ImageViewerModal";
+import DictionaryPromptModal from "./DictionaryPromptModal";
+import DictionaryDefinitionModal from "./DictionaryDefinitionModal";
+import {
+  getDictionarySnapshot,
+  initDictionary,
+  lookupDictionaryWord,
+} from "../dictionary/store";
+import type { DictionaryLookupResult } from "../dictionary/types";
 import { openExternalUrl, registerBackHandler } from "../platform";
 import {
-  getNextShelfTheme,
   getToggledLightDarkTheme,
+  isLightShelfTheme,
   isShelfTheme,
   READER_THEME_COLORS,
   type DarkShelfTheme,
+  type LightShelfTheme,
   type ShelfTheme,
 } from "../theme";
 
@@ -78,7 +88,8 @@ interface readerProps {
   onOpenKeybinds?: () => void;
   onCloseKeybinds?: () => void;
   initialTheme?: ShelfTheme;
-  lastDarkTheme?: DarkShelfTheme;
+  selectedLightTheme?: LightShelfTheme;
+  selectedDarkTheme?: DarkShelfTheme;
   onThemeChange?: (theme: ShelfTheme) => void;
 }
 
@@ -118,7 +129,8 @@ export default function Reader({
   onOpenKeybinds,
   onCloseKeybinds,
   initialTheme,
-  lastDarkTheme = "dark",
+  selectedLightTheme = "light",
+  selectedDarkTheme = "dark",
   onThemeChange,
 }: readerProps) {
   // Global book search states
@@ -130,6 +142,11 @@ export default function Reader({
   const overlayInputFocusedRef = useRef<boolean>(false);
   const [showSearch, setShowSearch] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>("");
+  const [definitionResult, setDefinitionResult] =
+    useState<DictionaryLookupResult | null>(null);
+  const [dictionaryPromptQuery, setDictionaryPromptQuery] = useState<
+    string | null
+  >(null);
   const [backwardsOnly, setBackwardsOnly] = useState<boolean>(false);
   const backwardsOnlyRef = useRef<boolean>(backwardsOnly);
   backwardsOnlyRef.current = backwardsOnly;
@@ -228,7 +245,7 @@ export default function Reader({
   );
   const themeRef = useRef<ShelfTheme>(theme);
   themeRef.current = theme;
-  const isLight = theme === "light";
+  const isLight = isLightShelfTheme(theme);
 
   useEffect(() => {
     if (!initialTheme || initialTheme === themeRef.current) return;
@@ -577,6 +594,13 @@ export default function Reader({
   const {
     selectionText,
     setSelectionText,
+    selectionGeometry,
+    clearCustomSelection,
+    hasCustomSelection,
+    promoteTouchSelection,
+    beginSelectionHandleDrag,
+    moveSelectionHandleDrag,
+    endSelectionHandleDrag,
     highlightsList,
     notedHighlights,
     highlightsSearch,
@@ -837,10 +861,6 @@ export default function Reader({
       return true;
     });
   }, [hasContextBackTarget]);
-
-  useEffect(() => {
-    onThemeChange?.(theme);
-  }, [theme, onThemeChange]);
 
   useEffect(() => {
     if (!onRegisterClose) return;
@@ -1294,6 +1314,9 @@ export default function Reader({
       scheduleSelectionCommit,
       scheduleSelectionEmptyCleanup,
       schedulePointerSelectionDismissReset,
+      clearCustomSelection,
+      hasCustomSelection,
+      promoteTouchSelection,
       chapterOverscrollRef,
       resetChapterOverscrollRef,
       handleBoundaryWheelRef,
@@ -1694,9 +1717,6 @@ export default function Reader({
         "user-select": "none",
         "-webkit-user-drag": "none",
         "touch-action": "none",
-      },
-      "::selection": {
-        background: "rgba(59, 130, 246, 0.3)",
       },
     });
 
@@ -2298,15 +2318,14 @@ export default function Reader({
     void localforage.setItem("reader-font-size", next);
   };
 
-  const toggleTheme = () => {
-    const nextTheme = getNextShelfTheme(theme);
-    setTheme(nextTheme);
-    void localforage.setItem("reader-theme", nextTheme);
-    void touchSettingsMeta("theme");
-  };
   const toggleLightDarkTheme = () => {
-    const nextTheme = getToggledLightDarkTheme(theme, lastDarkTheme);
+    const nextTheme = getToggledLightDarkTheme(
+      theme,
+      selectedLightTheme,
+      selectedDarkTheme,
+    );
     setTheme(nextTheme);
+    onThemeChange?.(nextTheme);
     void localforage.setItem("reader-theme", nextTheme);
     void touchSettingsMeta("theme");
   };
@@ -2386,18 +2405,66 @@ export default function Reader({
   };
   handleCloseRef.current = handleClose;
 
-  const handleDictionaryLookup = () => {
-    const query = selectionText.replace(/\s+/g, " ").trim();
-    if (!query) return;
-
-    const searchUrl = `https://www.google.com/search?q=${encodeURIComponent("define " + query)}`;
+  const openGoogleDictionarySearch = (query: string) => {
     lookupCfiRef.current = getCurrentCfi();
     lookupScrollLeftRef.current =
       readingModeRef.current === "paginated"
         ? getEpubContainerScrollLeft()
         : null;
+    const searchUrl = `https://www.google.com/search?q=${encodeURIComponent("define " + query)}`;
     void openExternalUrl(searchUrl, theme);
     closeContextUI();
+  };
+
+  const completeSingleWordDictionaryLookup = async (
+    query: string,
+    allowPrompt: boolean,
+  ) => {
+    await initDictionary();
+    const dictionary = getDictionarySnapshot();
+    if (dictionary.installed) {
+      const result = await lookupDictionaryWord(query);
+      if (result) {
+        closeContextUI();
+        setDictionaryPromptQuery(null);
+        setDefinitionResult(result);
+        return;
+      }
+      openGoogleDictionarySearch(query);
+      return;
+    }
+    if (!allowPrompt || dictionary.promptSeen) {
+      openGoogleDictionarySearch(query);
+      return;
+    }
+    closeContextUI();
+    setDictionaryPromptQuery(query);
+  };
+
+  const handleDictionaryLookup = (forceOnline: boolean) => {
+    const query = selectionText.replace(/\s+/g, " ").trim();
+    if (!query) return;
+    if (forceOnline || /\s/.test(query)) {
+      openGoogleDictionarySearch(query);
+      return;
+    }
+    void completeSingleWordDictionaryLookup(query, true);
+  };
+
+  const handleDictionaryPromptDownloaded = () => {
+    const query = dictionaryPromptQuery;
+    setDictionaryPromptQuery(null);
+    if (query) void completeSingleWordDictionaryLookup(query, false);
+  };
+
+  const handleDictionaryPromptDeclined = () => {
+    const query = dictionaryPromptQuery;
+    setDictionaryPromptQuery(null);
+    if (query) openGoogleDictionarySearch(query);
+  };
+
+  const handleDictionaryPromptCancel = () => {
+    setDictionaryPromptQuery(null);
   };
 
   const handleCopySelection = async (): Promise<boolean> => {
@@ -2554,7 +2621,7 @@ export default function Reader({
       className={`theme-${theme} neo-reader-paper absolute inset-0 overflow-hidden`}
       style={{
         paddingTop: "env(safe-area-inset-top)",
-        paddingBottom: "env(safe-area-inset-bottom)",
+        paddingBottom: "var(--neo-safe-bottom)",
         paddingLeft: "env(safe-area-inset-left)",
         paddingRight: "env(safe-area-inset-right)",
       }}
@@ -2684,6 +2751,20 @@ export default function Reader({
           showTtsBar={ttsOccupyingBottom}
         />
 
+        {/* CUSTOM THEMED SELECTION HIGHLIGHT + EXTENSION HANDLES */}
+        {selectionGeometry &&
+          !showSidebar &&
+          !showSearch &&
+          !noteModal &&
+          !showExtendBar && (
+            <SelectionOverlay
+              geometry={selectionGeometry}
+              onDragStart={beginSelectionHandleDrag}
+              onDragMove={moveSelectionHandleDrag}
+              onDragEnd={endSelectionHandleDrag}
+            />
+          )}
+
         {/* CROSS-PAGE EXTEND HIGHLIGHT BAR */}
         {showExtendBar && (
           <ExtendSelectionBar
@@ -2706,6 +2787,7 @@ export default function Reader({
             <ReaderContextCard
               containerRef={readerViewportRef}
               anchor={contextCardAnchor}
+              selectionGeometry={selectionGeometry}
               showTtsBar={ttsOccupyingBottom}
               selectionText={selectionText}
               deleteMenu={deleteMenu}
@@ -2801,14 +2883,18 @@ export default function Reader({
         currentChapter={currentChapter}
         currentPercentage={currentPercentage}
         fontSize={fontSize}
-        theme={theme}
+        nextTheme={getToggledLightDarkTheme(
+          theme,
+          selectedLightTheme,
+          selectedDarkTheme,
+        )}
         readingMode={readingMode}
         showFontMenu={showFontMenu}
         ttsBarOpen={ttsBarOpen}
         onExpandFooter={() => setShowHeaderFooter(true)}
         onToggleFontMenu={() => setShowFontMenu((prev) => !prev)}
         onChangeFontSize={changeFontSize}
-        onToggleTheme={toggleTheme}
+        onToggleTheme={toggleLightDarkTheme}
         onChangeReadingMode={handleChangeReadingMode}
         onOpenReadAloud={handleOpenReadAloud}
         onPrevPage={() => {
@@ -2839,6 +2925,24 @@ export default function Reader({
           theme={theme}
           bookTitle={bookData.name.replace(/\.epub$/i, "")}
           onClose={() => setPhotoViewerUrl(null)}
+        />
+      )}
+
+      {dictionaryPromptQuery !== null && (
+        <DictionaryPromptModal
+          theme={theme}
+          query={dictionaryPromptQuery}
+          onCancel={handleDictionaryPromptCancel}
+          onDecline={handleDictionaryPromptDeclined}
+          onDownloaded={handleDictionaryPromptDownloaded}
+        />
+      )}
+
+      {definitionResult && (
+        <DictionaryDefinitionModal
+          theme={theme}
+          result={definitionResult}
+          onClose={() => setDefinitionResult(null)}
         />
       )}
     </div>

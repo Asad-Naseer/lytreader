@@ -1,7 +1,10 @@
 package com.lytreader.app;
 
 import android.content.Intent;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -63,8 +66,7 @@ public class InAppWebBrowserActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         Intent launchIntent = getIntent();
         String theme = launchIntent != null ? launchIntent.getStringExtra("theme") : null;
-        isLight = "light".equals(theme);
-        boolean isSoftDark = "soft-dark".equals(theme);
+        isLight = ShelfThemePalette.isLight(theme);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             getDelegate().setLocalNightMode(
@@ -76,12 +78,14 @@ public class InAppWebBrowserActivity extends AppCompatActivity {
 
         EdgeToEdge.enable(this);
 
-        final int background = Color.parseColor(isLight ? "#fbf5e6" : "#1c1c1c");
-        final int surface = Color.parseColor(isLight ? "#fffdf5" : "#1e1e1e");
-        final int ink = Color.parseColor(
-            isLight ? "#14120e" : (isSoftDark ? "#c2c2c2" : "#fff7e6")
-        );
-        final int border = ink;
+        final int background = ShelfThemePalette.readerBackground(theme);
+        final int surface = ShelfThemePalette.surfaceColor(theme);
+        final int ink = ShelfThemePalette.inkColor(theme);
+        final int border = ShelfThemePalette.borderColor(theme);
+        final int closeBackground = ShelfThemePalette.closeButtonBackground(theme);
+        final int closeInk = ShelfThemePalette.closeButtonInk(theme);
+        final int closePressedBackground = ShelfThemePalette.dangerColor(theme);
+        final int closePressedInk = ShelfThemePalette.dangerInkColor(theme);
 
         WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView())
             .setAppearanceLightStatusBars(isLight);
@@ -118,10 +122,27 @@ public class InAppWebBrowserActivity extends AppCompatActivity {
 
         TextView closeButton = new TextView(this);
         closeButton.setText("✕");
-        closeButton.setTextColor(ink);
-        closeButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+        closeButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
         closeButton.setGravity(Gravity.CENTER);
         closeButton.setContentDescription("Close browser");
+        closeButton.setTextColor(new ColorStateList(
+            new int[][] { new int[] { android.R.attr.state_pressed }, new int[] {} },
+            new int[] { closePressedInk, closeInk }
+        ));
+        StateListDrawable closeButtonBg = new StateListDrawable();
+        GradientDrawable pressedBg = new GradientDrawable();
+        pressedBg.setShape(GradientDrawable.RECTANGLE);
+        pressedBg.setCornerRadius(dp(4));
+        pressedBg.setColor(closePressedBackground);
+        pressedBg.setStroke(dp(2), border);
+        GradientDrawable restBg = new GradientDrawable();
+        restBg.setShape(GradientDrawable.RECTANGLE);
+        restBg.setCornerRadius(dp(4));
+        restBg.setColor(closeBackground);
+        restBg.setStroke(dp(2), border);
+        closeButtonBg.addState(new int[] { android.R.attr.state_pressed }, pressedBg);
+        closeButtonBg.addState(new int[] {}, restBg);
+        closeButton.setBackground(closeButtonBg);
         closeButton.setOnClickListener(v -> finish());
         header.addView(
             closeButton,
