@@ -661,7 +661,10 @@ function Navigation({
 
               {/* Appearance Section */}
               <div className="space-y-2">
-                <p className="neo-label px-1">Appearance</p>
+                <p className="neo-label px-1 flex items-center gap-2">
+                  <span>Appearance</span>
+                  <span className="opacity-60">[HOLD FOR MORE]</span>
+                </p>
                 <ThemeHoldButton
                   theme={shelfTheme}
                   onTap={onToggleShelfTheme}
