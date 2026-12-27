@@ -2,11 +2,9 @@
 
 A minimal, local-first EPUB reader featuring Paged & Scrolled modes, 9 themes, offline PWA support, Dropbox sync, an offline dictionary, and neural Read Aloud.
 
-## Screenshots
-
-| Sakura Light library | Selection handles |
+| Shelf | Reader |
 | :---: | :---: |
-| ![LytReader library in Sakura Light](docs/screenshots/library.jpg) | ![Reader with custom selection handles](docs/screenshots/reader-selection.jpg) |
+| ![LytReader shelf in Sakura Light](docs/screenshots/library.jpg) | ![Reader with custom selection handles](docs/screenshots/reader-selection.jpg) |
 | **Themes** | **Offline dictionary** |
 | ![Theme picker with 9 themes](docs/screenshots/themes.jpg) | ![Offline dictionary definition modal](docs/screenshots/dictionary.jpg) |
 
