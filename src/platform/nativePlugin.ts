@@ -77,6 +77,13 @@ export interface OpenBrowserOptions {
   mode?: "web" | "auth";
 }
 
+export interface GestureExclusionRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
 export interface LytReaderNativePlugin {
   saveImage(options: SaveImageOptions): Promise<SaveImageResult>;
   copyImage(options: CopyImageOptions): Promise<CopyImageResult>;
@@ -85,6 +92,11 @@ export interface LytReaderNativePlugin {
   setSystemBarsTheme(options: {
     isLight: boolean;
     backgroundColor: string;
+  }): Promise<void>;
+  setSelectionGestureExclusion(options: {
+    rects: GestureExclusionRect[];
+    viewportWidth: number;
+    viewportHeight: number;
   }): Promise<void>;
   fetchJson(options: FetchJsonOptions): Promise<Record<string, unknown>>;
   downloadApk(options: DownloadApkOptions): Promise<DownloadApkResult>;

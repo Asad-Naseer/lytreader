@@ -2,6 +2,8 @@ import type { HighlightColor } from "../../utils/sync";
 
 export type ReadingMode = "scrolled" | "paginated";
 
+export type SelectionPageTurnResult = "turned" | "boundary" | "unavailable";
+
 export interface TocItem {
   id: string;
   href: string;

@@ -15,9 +15,11 @@ import {
   type ExtendSelectionState,
   type HighlightItem,
   type NoteModalState,
+  type ReadingMode,
   type SelectionHandleEdge,
   type SelectionOverlayGeometry,
   type SelectionOverlayRect,
+  type SelectionPageTurnResult,
   type TocItem,
 } from "./readerUtils";
 import {
@@ -52,7 +54,26 @@ interface SelectionHandleDragState {
   moveThreshold: number;
   hasMoved: boolean;
   movingSide: SelectionHandleEdge | null;
+  lastClientX: number;
+  lastClientY: number;
+  edgeDir: "prev" | "next" | null;
+  edgeBlockedDir: "prev" | "next" | null;
+  edgeTimer: ReturnType<typeof setTimeout> | null;
+  edgeTurnInFlight: boolean;
+  cancelled: boolean;
 }
+
+interface ActiveHighlightEdit {
+  originalCfi: string;
+  originalRange: Range;
+  originalHighlight: HighlightItem;
+  entry: CustomSelectionEntry;
+  dirty: boolean;
+}
+
+const PAGED_EDGE_ZONE_PX = 32;
+const PAGED_EDGE_FIRST_TURN_MS = 300;
+const PAGED_EDGE_REPEAT_TURN_MS = 1500;
 
 interface UseHighlightsParams {
   bookId: string;
@@ -63,6 +84,12 @@ interface UseHighlightsParams {
   viewerRef: { readonly current: HTMLDivElement | null };
   readerViewportRef: { readonly current: HTMLDivElement | null };
   activeContentsRef: { current: any };
+  readingModeRef: { readonly current: ReadingMode };
+  turnPaginatedPageWithinChapterRef: {
+    readonly current: (
+      dir: "prev" | "next",
+    ) => Promise<SelectionPageTurnResult>;
+  };
   showSidebar: boolean;
   sidebarTab: "toc" | "highlights" | "photos";
   clearPendingBarToggleTimer: () => void;
@@ -216,6 +243,8 @@ export function useHighlights({
   viewerRef,
   readerViewportRef,
   activeContentsRef,
+  readingModeRef,
+  turnPaginatedPageWithinChapterRef,
   showSidebar,
   sidebarTab,
   clearPendingBarToggleTimer,
@@ -292,7 +321,17 @@ export function useHighlights({
   const [customSelectionActive, setCustomSelectionActive] = useState(false);
   const customSelectionRef = useRef<CustomSelectionEntry | null>(null);
   const selectionDragRef = useRef<SelectionHandleDragState | null>(null);
+  const activeHighlightEditRef = useRef<ActiveHighlightEdit | null>(null);
   const extendTintColorRef = useRef<HighlightColor | null>(null);
+
+  const clearSelectionEdgeTimer = (
+    drag: SelectionHandleDragState | null | undefined,
+  ) => {
+    if (drag?.edgeTimer) {
+      clearTimeout(drag.edgeTimer);
+      drag.edgeTimer = null;
+    }
+  };
 
   const syncNotedHighlightsFromMap = (map: Map<string, HighlightItem>) => {
     const nextNoted: HighlightItem[] = [];
@@ -501,6 +540,11 @@ export function useHighlights({
   };
 
   const clearCustomSelection = () => {
+    const drag = selectionDragRef.current;
+    if (drag) {
+      drag.cancelled = true;
+      clearSelectionEdgeTimer(drag);
+    }
     selectionDragRef.current = null;
     customSelectionRef.current = null;
     setSelectionGeometry(null);
@@ -627,6 +671,28 @@ export function useHighlights({
     }
     previewHighlightCfiRef.current = cfi;
     attachPreviewAnnotation(rendition, cfi);
+  };
+
+  const discardActiveHighlightPreview = (restoreAnnotation = true) => {
+    const hadActiveEdit = activeHighlightEditRef.current !== null;
+    clearCustomSelection();
+    activeHighlightEditRef.current = null;
+    clearPreviewHighlight();
+    if (restoreAnnotation) {
+      restoreHiddenExistingAnnotation();
+    } else {
+      hiddenExistingForPreviewRef.current = null;
+    }
+    extendedExistingHighlightRef.current = null;
+    setIsExtendingExisting(false);
+    applyExtendSelectionTint(null);
+    if (hadActiveEdit) {
+      pendingHighlight.current?.contents?.window
+        ?.getSelection()
+        ?.removeAllRanges();
+      pendingHighlight.current = null;
+      setSelectionText("");
+    }
   };
 
   const resolveRangeInDoc = (
@@ -853,7 +919,21 @@ export function useHighlights({
   };
 
   const handleStartExtendHighlight = async (cfi: string) => {
+    const activeEdit = activeHighlightEditRef.current;
+    if (
+      activeEdit &&
+      activeEdit.originalCfi === cfi &&
+      activeEdit.dirty &&
+      pendingHighlight.current
+    ) {
+      handleFinalizePendingHighlight();
+      return;
+    }
+
     clearCustomSelection();
+    activeHighlightEditRef.current = null;
+    clearPreviewHighlight();
+    restoreHiddenExistingAnnotation();
     const pendingSave = pendingHighlightSaveRef.current.get(cfi);
     if (pendingSave) {
       await pendingSave;
@@ -917,6 +997,7 @@ export function useHighlights({
     clearPreviewHighlight();
     restoreHiddenExistingAnnotation();
     applyExtendSelectionTint(null);
+    activeHighlightEditRef.current = null;
     extendedExistingHighlightRef.current = null;
     setIsExtendingExisting(false);
     setExtendSelection(null);
@@ -1065,15 +1146,51 @@ export function useHighlights({
     entry: CustomSelectionEntry,
     edge: SelectionHandleEdge,
   ): { x: number; y: number } | null => {
+    const container = readerViewportRef.current;
     const iframeEl =
       entry.iframeEl ?? resolveSelectionIframe(entry.contents, entry.doc);
     if (!iframeEl) return null;
-    const rects = Array.from(entry.range.getClientRects()).filter(
+    const rawRects = Array.from(entry.range.getClientRects()).filter(
       (rect) => rect.width > 0 && rect.height > 0,
     );
-    if (rects.length === 0) return null;
-    const rect = edge === "start" ? rects[0] : rects[rects.length - 1];
+    if (rawRects.length === 0) return null;
     const iframeRect = iframeEl.getBoundingClientRect();
+    let rects = rawRects;
+    if (container) {
+      const containerRect = container.getBoundingClientRect();
+      const clipLeft = Math.max(containerRect.left, iframeRect.left);
+      const clipTop = Math.max(containerRect.top, iframeRect.top);
+      const clipRight = Math.min(containerRect.right, iframeRect.right);
+      const clipBottom = Math.min(containerRect.bottom, iframeRect.bottom);
+      const visible = rawRects
+        .map((rect) => {
+          const absLeft = iframeRect.left + rect.left;
+          const absTop = iframeRect.top + rect.top;
+          const absRight = iframeRect.left + rect.right;
+          const absBottom = iframeRect.top + rect.bottom;
+          return {
+            left: Math.max(absLeft, clipLeft),
+            top: Math.max(absTop, clipTop),
+            right: Math.min(absRight, clipRight),
+            bottom: Math.min(absBottom, clipBottom),
+          };
+        })
+        .filter(
+          (rect) =>
+            rect.right - rect.left >= 0.5 && rect.bottom - rect.top >= 0.5,
+        )
+        .sort((a, b) => a.top - b.top || a.left - b.left);
+      if (visible.length > 0) {
+        const rect =
+          edge === "start" ? visible[0] : visible[visible.length - 1];
+        return {
+          x: edge === "start" ? rect.left : rect.right,
+          y: rect.top + (rect.bottom - rect.top) / 2,
+        };
+      }
+    }
+    rects = rawRects;
+    const rect = edge === "start" ? rects[0] : rects[rects.length - 1];
     return {
       x: iframeRect.left + (edge === "start" ? rect.left : rect.right),
       y: iframeRect.top + rect.top + rect.height / 2,
@@ -1131,6 +1248,116 @@ export function useHighlights({
     }
   };
 
+  const getSelectionEdgeTurnDirection = (
+    drag: SelectionHandleDragState,
+    clientX: number,
+    clientY: number,
+  ): "prev" | "next" | null => {
+    if (readingModeRef.current !== "paginated") return null;
+    const container = readerViewportRef.current;
+    if (!container) return null;
+    const iframeEl =
+      drag.entry.iframeEl ??
+      resolveSelectionIframe(drag.entry.contents, drag.entry.doc);
+    if (!iframeEl) return null;
+    const containerRect = container.getBoundingClientRect();
+    const iframeRect = iframeEl.getBoundingClientRect();
+    const left = Math.max(containerRect.left, iframeRect.left);
+    const right = Math.min(containerRect.right, iframeRect.right);
+    const top = Math.max(containerRect.top, iframeRect.top);
+    const bottom = Math.min(containerRect.bottom, iframeRect.bottom);
+    if (right - left <= 0 || bottom - top <= 0) return null;
+    if (clientY < top - 12 || clientY > bottom + 12) return null;
+    if (clientX >= right - PAGED_EDGE_ZONE_PX) return "next";
+    if (clientX <= left + PAGED_EDGE_ZONE_PX) return "prev";
+    return null;
+  };
+
+  const armSelectionEdgeTurn = (
+    drag: SelectionHandleDragState,
+    direction: "prev" | "next",
+    delayMs: number,
+  ) => {
+    clearSelectionEdgeTimer(drag);
+    drag.edgeDir = direction;
+    drag.edgeTimer = setTimeout(() => {
+      drag.edgeTimer = null;
+      void performSelectionEdgeTurn(drag);
+    }, delayMs);
+  };
+
+  const updateSelectionEdgeAutoTurn = (
+    drag: SelectionHandleDragState,
+    clientX: number,
+    clientY: number,
+  ) => {
+    if (drag.cancelled || !drag.hasMoved) return;
+    const direction = getSelectionEdgeTurnDirection(drag, clientX, clientY);
+    if (!direction) {
+      clearSelectionEdgeTimer(drag);
+      drag.edgeDir = null;
+      drag.edgeBlockedDir = null;
+      return;
+    }
+    if (drag.edgeBlockedDir === direction) return;
+    if (drag.edgeTurnInFlight) {
+      drag.edgeDir = direction;
+      return;
+    }
+    if (drag.edgeDir === direction && drag.edgeTimer) return;
+    clearSelectionEdgeTimer(drag);
+    armSelectionEdgeTurn(drag, direction, PAGED_EDGE_FIRST_TURN_MS);
+  };
+
+  const performSelectionEdgeTurn = async (
+    drag: SelectionHandleDragState,
+  ) => {
+    if (
+      selectionDragRef.current !== drag ||
+      drag.cancelled ||
+      !drag.hasMoved ||
+      drag.edgeTurnInFlight
+    ) {
+      return;
+    }
+    const direction = drag.edgeDir;
+    if (!direction) return;
+    drag.edgeTurnInFlight = true;
+    let result: SelectionPageTurnResult = "unavailable";
+    try {
+      result = await turnPaginatedPageWithinChapterRef.current(direction);
+    } catch {
+      result = "unavailable";
+    }
+    drag.edgeTurnInFlight = false;
+    if (
+      selectionDragRef.current !== drag ||
+      drag.cancelled ||
+      !drag.hasMoved
+    ) {
+      return;
+    }
+    if (result !== "turned") {
+      clearSelectionEdgeTimer(drag);
+      drag.edgeDir = null;
+      drag.edgeBlockedDir = direction;
+      return;
+    }
+    applySelectionDragPoint(drag, drag.lastClientX, drag.lastClientY);
+    drag.edgeBlockedDir = null;
+    const currentDir = getSelectionEdgeTurnDirection(
+      drag,
+      drag.lastClientX,
+      drag.lastClientY,
+    );
+    if (currentDir) {
+      armSelectionEdgeTurn(drag, currentDir, PAGED_EDGE_REPEAT_TURN_MS);
+    } else {
+      clearSelectionEdgeTimer(drag);
+      drag.edgeDir = null;
+    }
+  };
+
   const beginSelectionHandleDrag = (
     edge: SelectionHandleEdge,
     clientX: number,
@@ -1145,6 +1372,10 @@ export function useHighlights({
       edge === "start" ? range.endContainer : range.startContainer;
     const fixedOffset =
       edge === "start" ? range.endOffset : range.startOffset;
+    if (selectionDragRef.current) {
+      selectionDragRef.current.cancelled = true;
+      clearSelectionEdgeTimer(selectionDragRef.current);
+    }
     selectionDragRef.current = {
       edge,
       entry,
@@ -1158,6 +1389,13 @@ export function useHighlights({
       moveThreshold: pointerType === "touch" ? 5 : 3,
       hasMoved: false,
       movingSide: null,
+      lastClientX: clientX,
+      lastClientY: clientY,
+      edgeDir: null,
+      edgeBlockedDir: null,
+      edgeTimer: null,
+      edgeTurnInFlight: false,
+      cancelled: false,
     };
     clearPendingBarToggleTimer();
   };
@@ -1169,6 +1407,8 @@ export function useHighlights({
   ) => {
     const drag = selectionDragRef.current;
     if (!drag || drag.edge !== edge) return;
+    drag.lastClientX = clientX;
+    drag.lastClientY = clientY;
     if (!drag.hasMoved) {
       const distance = Math.hypot(
         clientX - drag.pointerStartX,
@@ -1184,6 +1424,7 @@ export function useHighlights({
       setContextCardAnchor(null);
     }
     applySelectionDragPoint(drag, clientX, clientY);
+    updateSelectionEdgeAutoTurn(drag, clientX, clientY);
   };
 
   const endSelectionHandleDrag = (
@@ -1194,10 +1435,14 @@ export function useHighlights({
   ) => {
     const drag = selectionDragRef.current;
     if (!drag || drag.edge !== edge) return;
+    drag.cancelled = true;
+    clearSelectionEdgeTimer(drag);
     if (!drag.hasMoved) {
       selectionDragRef.current = null;
       return;
     }
+    drag.lastClientX = clientX;
+    drag.lastClientY = clientY;
     if (cancelled) {
       drag.entry.range = drag.originalRange.cloneRange();
       customSelectionRef.current = drag.entry;
@@ -1223,8 +1468,6 @@ export function useHighlights({
     committedSelectionCfiRef.current = cfi;
     pendingSelectionRef.current = null;
     pendingHighlight.current = { cfi, contents: entry.contents };
-    setDeleteMenu(null);
-    setSelectionText(text);
     lastSelectedAtRef.current = Date.now();
     lastSelectionChangeAtRef.current = Date.now();
     const rect =
@@ -1235,9 +1478,29 @@ export function useHighlights({
       ) ||
       entry.range.getBoundingClientRect?.() ||
       entry.range.getClientRects?.()?.[0];
-    setContextCardAnchor(
-      getCardAnchorFromRect(readerViewportRef.current, rect, iframeEl),
+    const anchor = getCardAnchorFromRect(
+      readerViewportRef.current,
+      rect,
+      iframeEl,
     );
+    setContextCardAnchor(anchor);
+
+    const activeEdit = activeHighlightEditRef.current;
+    if (activeEdit && activeEdit.entry === entry) {
+      activeEdit.dirty = cfi !== activeEdit.originalCfi;
+      setSelectionText("");
+      setDeleteMenu({
+        cfi: activeEdit.originalCfi,
+        hasNote: Boolean(activeEdit.originalHighlight.note?.trim()),
+        color: normalizeHighlightColor(activeEdit.originalHighlight.color),
+        showColors: false,
+      });
+      entry.doc.defaultView?.getSelection()?.removeAllRanges();
+      return;
+    }
+
+    setDeleteMenu(null);
+    setSelectionText(text);
     entry.doc.defaultView?.getSelection()?.removeAllRanges();
   };
 
@@ -1257,7 +1520,13 @@ export function useHighlights({
       setContextCardAnchor(null);
       return;
     }
-    setSelectionGeometry(measureSelectionGeometry(entry));
+    const nextGeometry = measureSelectionGeometry(entry);
+    if (!nextGeometry && selectionDragRef.current?.entry === entry) {
+      // Keep the overlay mounted while a page turn temporarily moves the
+      // dragged range offscreen; unmounting would drop pointer capture.
+      return;
+    }
+    setSelectionGeometry(nextGeometry);
   };
 
   const scheduleSelectionCommit = (
@@ -1445,24 +1714,84 @@ export function useHighlights({
         pendingHighlight.current?.contents?.window
           ?.getSelection()
           ?.removeAllRanges();
-        pendingHighlight.current = null;
+        clearCustomSelection();
         clearPreviewHighlight();
         restoreHiddenExistingAnnotation();
         applyExtendSelectionTint(null);
+        activeHighlightEditRef.current = null;
         extendedExistingHighlightRef.current = null;
         setIsExtendingExisting(false);
+        setExtendSelection(null);
+        pendingHighlight.current = null;
         activeDoc?.defaultView?.getSelection()?.removeAllRanges();
         (activeDoc?.activeElement as HTMLElement | null)?.blur?.();
-        clearCustomSelection();
         setSelectionText("");
-        const existingHighlight = highlightsByCfiRef.current.get(cfi);
+
+        const existingHighlight = highlightsByCfiRef.current.get(cfi) ?? {
+          cfi,
+          text: "",
+          color: resolvedColor,
+        };
+        const annotationDoc = targetEl?.ownerDocument;
+        const targetContents =
+          (annotationDoc && annotationDoc !== document
+            ? getContentsForDoc(annotationDoc)
+            : null) ??
+          getContentsForDoc(activeDoc) ??
+          activeContentsRef.current;
+        const targetDoc = targetContents?.document ?? activeDoc ?? null;
+        const previewRange =
+          targetDoc && targetContents
+            ? resolveRangeInDoc(cfi, targetDoc, targetContents)
+            : null;
+        let previewAnchor: ContextCardAnchor | null = null;
+
+        if (previewRange && targetDoc && targetContents) {
+          const previewIframeEl = resolveSelectionIframe(
+            targetContents,
+            targetDoc,
+          );
+          activateCustomSelection(
+            previewRange,
+            targetDoc,
+            targetContents,
+            previewIframeEl,
+            resolvedColor,
+          );
+          const previewEntry = customSelectionRef.current;
+          extendedExistingHighlightRef.current = existingHighlight;
+          setIsExtendingExisting(true);
+          hideExistingAnnotationForPreview(existingHighlight);
+          pendingHighlight.current = { cfi, contents: targetContents };
+          applyExtendSelectionTint(resolvedColor, targetDoc);
+          if (previewEntry) {
+            activeHighlightEditRef.current = {
+              originalCfi: cfi,
+              originalRange: previewRange.cloneRange(),
+              originalHighlight: existingHighlight,
+              entry: previewEntry,
+              dirty: false,
+            };
+          }
+          const previewRect = getVisibleRectForRange(
+            previewRange,
+            readerViewportRef.current,
+            previewIframeEl,
+          );
+          previewAnchor = getCardAnchorFromRect(
+            readerViewportRef.current,
+            previewRect,
+            previewIframeEl,
+          );
+        }
+
         setDeleteMenu({
           cfi,
-          hasNote: Boolean(existingHighlight?.note?.trim()),
-          color: normalizeHighlightColor(existingHighlight?.color),
+          hasNote: Boolean(existingHighlight.note?.trim()),
+          color: normalizeHighlightColor(existingHighlight.color),
           showColors: false,
         });
-        setContextCardAnchor(anchor);
+        setContextCardAnchor(previewAnchor ?? anchor);
       },
       "epubjs-hl",
       {
@@ -1799,6 +2128,7 @@ export function useHighlights({
   const handleRemoveHighlight = async (cfi: string) => {
     if (!rendition) return;
 
+    discardActiveHighlightPreview(false);
     rendition.annotations.remove(cfi, "highlight");
     renderedHighlightColorsRef.current.delete(cfi);
     highlightsByCfiRef.current.delete(cfi);
@@ -1824,6 +2154,7 @@ export function useHighlights({
   ) => {
     if (!rendition) return;
 
+    discardActiveHighlightPreview(false);
     attachHighlightAnnotation(rendition, cfi, color);
     setDeleteMenu(null);
     setContextCardAnchor(null);
@@ -1884,13 +2215,7 @@ export function useHighlights({
       existing = map.get(cfi);
     }
 
-    clearCustomSelection();
-    setDeleteMenu(null);
-    setContextCardAnchor(null);
-    clearSelectionCommitTimer();
-    clearSelectionEmptyTimer();
-    clearPointerSelectionDismissTimer();
-    dismissedSelectionOnPointerRef.current = false;
+    closeContextUI();
     clearPendingBarToggleTimer();
     onPrepareNoteOverlay();
 
@@ -1941,6 +2266,7 @@ export function useHighlights({
     clearSelectionCommitTimer();
     clearSelectionEmptyTimer();
     clearPointerSelectionDismissTimer();
+    clearPendingBarToggleTimer();
     dismissedSelectionOnPointerRef.current = false;
     pendingSelectionRef.current = null;
     committedSelectionCfiRef.current = null;
@@ -1948,6 +2274,7 @@ export function useHighlights({
     clearPreviewHighlight();
     restoreHiddenExistingAnnotation();
     applyExtendSelectionTint(null);
+    activeHighlightEditRef.current = null;
     extendedExistingHighlightRef.current = null;
     setIsExtendingExisting(false);
     setExtendSelection(null);
@@ -1958,6 +2285,7 @@ export function useHighlights({
 
     pendingHighlight.current = null;
     setSelectionText("");
+    setDeleteMenu(null);
     setContextCardAnchor(null);
   };
   const closeContextUIRef = useRef(closeContextUI);
@@ -1984,6 +2312,7 @@ export function useHighlights({
     const hiddenOld = hiddenExistingForPreviewRef.current;
     hiddenExistingForPreviewRef.current = null;
     const oldHighlight = extendedExistingHighlightRef.current || hiddenOld;
+    activeHighlightEditRef.current = null;
     extendedExistingHighlightRef.current = null;
     setIsExtendingExisting(false);
     setExtendSelection(null);
@@ -2045,6 +2374,7 @@ export function useHighlights({
     clearCustomSelection();
     clearPreviewHighlight();
     applyExtendSelectionTint(null);
+    activeHighlightEditRef.current = null;
     hiddenExistingForPreviewRef.current = null;
     extendedExistingHighlightRef.current = null;
     setIsExtendingExisting(false);
@@ -2062,6 +2392,7 @@ export function useHighlights({
     clearCustomSelection();
     applyExtendSelectionTint(null);
     previewHighlightCfiRef.current = null;
+    activeHighlightEditRef.current = null;
     hiddenExistingForPreviewRef.current = null;
     extendedExistingHighlightRef.current = null;
     setIsExtendingExisting(false);

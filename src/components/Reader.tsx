@@ -3,7 +3,11 @@ import { useRef, useState, useEffect, useCallback } from "react";
 import ePub from "epubjs";
 import localforage from "localforage";
 import { touchProgressMeta, touchSettingsMeta } from "../utils/sync";
-import type { ReadingMode, TocItem } from "./reader/readerUtils";
+import type {
+  ReadingMode,
+  SelectionPageTurnResult,
+  TocItem,
+} from "./reader/readerUtils";
 import { useReadAloud } from "./reader/useReadAloud";
 import { applyThemeToDocument } from "./reader/readerTheme";
 import {
@@ -164,6 +168,9 @@ export default function Reader({
   const tocLookupBuiltRef = useRef<boolean>(false);
   const lastWrittenProgressCfiRef = useRef<string | null>(null);
   const activeContentsRef = useRef<any>(null);
+  const turnPaginatedPageWithinChapterRef = useRef<
+    (dir: "prev" | "next") => Promise<SelectionPageTurnResult>
+  >(async () => "unavailable");
   const pendingBarToggleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
@@ -660,6 +667,8 @@ export default function Reader({
     viewerRef,
     readerViewportRef,
     activeContentsRef,
+    readingModeRef,
+    turnPaginatedPageWithinChapterRef,
     showSidebar,
     sidebarTab,
     clearPendingBarToggleTimer,
@@ -766,7 +775,7 @@ export default function Reader({
     clearPendingBarToggleTimer,
   });
 
-  const turnPaginatedPage = (dir: "prev" | "next") => {
+  const turnPaginatedPage = (dir: "prev" | "next"): Promise<unknown> | undefined => {
     if (ttsBarOpenRef.current) {
       pauseReadAloudRef.current(true);
     }
@@ -774,13 +783,58 @@ export default function Reader({
     hasUserInputRef.current = true;
     scrollAnimTargetRef.current = null;
     if (dir === "next") {
-      activeRenditionRef.current?.next?.();
-    } else {
-      activeRenditionRef.current?.prev?.();
+      return activeRenditionRef.current?.next?.();
     }
+    return activeRenditionRef.current?.prev?.();
   };
   const onPaginatedTurnRef = useRef(turnPaginatedPage);
   onPaginatedTurnRef.current = turnPaginatedPage;
+
+  const turnPaginatedPageWithinChapter = async (
+    dir: "prev" | "next",
+  ): Promise<SelectionPageTurnResult> => {
+    if (readingModeRef.current !== "paginated") return "unavailable";
+    const currentRendition = activeRenditionRef.current;
+    if (!currentRendition) return "unavailable";
+    let location: any = null;
+    try {
+      location = currentRendition.currentLocation?.();
+    } catch {
+      location = null;
+    }
+    const startDisplayed = location?.start?.displayed;
+    const endDisplayed = location?.end?.displayed;
+    const startPage = Number(startDisplayed?.page);
+    const endPage = Number(endDisplayed?.page);
+    const total = Number(endDisplayed?.total ?? startDisplayed?.total);
+    if (
+      !Number.isFinite(startPage) ||
+      !Number.isFinite(endPage) ||
+      !Number.isFinite(total) ||
+      total <= 0
+    ) {
+      return "unavailable";
+    }
+    if (dir === "next" && endPage >= total) return "boundary";
+    if (dir === "prev" && startPage <= 1) return "boundary";
+
+    const turnResult = turnPaginatedPage(dir);
+    try {
+      if (turnResult && typeof turnResult.then === "function") {
+        await turnResult;
+      }
+    } catch {
+      return "unavailable";
+    }
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => resolve());
+      });
+    });
+    return "turned";
+  };
+  turnPaginatedPageWithinChapterRef.current =
+    turnPaginatedPageWithinChapter;
 
   const closeSearchOverlayRef = useRef(() =>
     closeOverlayAndRestore(setShowSearch),
@@ -2808,10 +2862,7 @@ export default function Reader({
               onExtendExistingHighlight={(cfi) =>
                 void handleStartExtendHighlight(cfi)
               }
-              onCloseDeleteMenu={() => {
-                setDeleteMenu(null);
-                setContextCardAnchor(null);
-              }}
+              onCloseDeleteMenu={closeContextUI}
               onDefine={handleDictionaryLookup}
               onCopySelection={handleCopySelection}
               onSearchSelection={handleSearchSelection}

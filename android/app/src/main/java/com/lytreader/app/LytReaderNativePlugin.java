@@ -7,6 +7,7 @@ import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.content.Intent;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
@@ -16,6 +17,7 @@ import android.provider.MediaStore;
 import android.provider.Settings;
 import android.util.Base64;
 import android.view.View;
+import android.webkit.WebView;
 import androidx.core.view.WindowCompat;
 import androidx.core.content.FileProvider;
 import com.getcapacitor.JSObject;
@@ -38,6 +40,9 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.List;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 @CapacitorPlugin(
@@ -924,5 +929,51 @@ public class LytReaderNativePlugin extends Plugin {
                 (error.getMessage() != null ? error.getMessage() : "unknown error")
             );
         }
+    }
+
+    @PluginMethod
+    public void setSelectionGestureExclusion(PluginCall call) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            call.resolve();
+            return;
+        }
+        final JSONArray rects = call.getData().optJSONArray("rects");
+        final double viewportWidth = call.getData().optDouble("viewportWidth", 0);
+        final double viewportHeight = call.getData().optDouble("viewportHeight", 0);
+        getBridge().executeOnMainThread(() -> {
+            try {
+                WebView webView = getBridge().getWebView();
+                if (webView == null) {
+                    call.resolve();
+                    return;
+                }
+                List<Rect> out = new ArrayList<>();
+                int width = webView.getWidth();
+                int height = webView.getHeight();
+                if (rects != null && viewportWidth > 0 && viewportHeight > 0 && width > 0 && height > 0) {
+                    double scaleX = width / viewportWidth;
+                    double scaleY = height / viewportHeight;
+                    for (int i = 0; i < rects.length(); i++) {
+                        JSONObject rect = rects.optJSONObject(i);
+                        if (rect == null) continue;
+                        int left = (int) Math.round(rect.optDouble("left", 0) * scaleX);
+                        int top = (int) Math.round(rect.optDouble("top", 0) * scaleY);
+                        int right = (int) Math.round(rect.optDouble("right", 0) * scaleX);
+                        int bottom = (int) Math.round(rect.optDouble("bottom", 0) * scaleY);
+                        left = Math.max(0, Math.min(width, left));
+                        right = Math.max(0, Math.min(width, right));
+                        top = Math.max(0, Math.min(height, top));
+                        bottom = Math.max(0, Math.min(height, bottom));
+                        if (right > left && bottom > top) {
+                            out.add(new Rect(left, top, right, bottom));
+                        }
+                    }
+                }
+                webView.setSystemGestureExclusionRects(out);
+            } catch (Exception ignored) {
+                // Gesture exclusion is best-effort.
+            }
+            call.resolve();
+        });
     }
 }

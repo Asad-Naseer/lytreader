@@ -5,6 +5,17 @@ import type { ShelfTheme } from "../theme";
 
 export { APP_TARGET, APP_VERSION, isAndroid, isDesktop, isNative, isWeb };
 
+export function setSelectionGestureExclusionRects(
+  rects: Array<{ left: number; top: number; right: number; bottom: number }>,
+): void {
+  if (!isAndroid) return;
+  void LytReaderNative.setSelectionGestureExclusion({
+    rects,
+    viewportWidth: window.innerWidth,
+    viewportHeight: window.innerHeight,
+  }).catch(() => {});
+}
+
 export interface SaveResult {
   saved: boolean;
   canceled?: boolean;

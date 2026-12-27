@@ -1,5 +1,9 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { HighlightColor } from "../../utils/sync";
+import {
+  isAndroid,
+  setSelectionGestureExclusionRects,
+} from "../../platform";
 import {
   HIGHLIGHT_COLOR_CONFIG,
   normalizeHighlightColor,
@@ -41,6 +45,31 @@ export default function SelectionOverlay({
   const [activeEdge, setActiveEdge] = useState<SelectionHandleEdge | null>(
     null,
   );
+
+  // Exclude visible handle hit areas from Android's system edge-back gesture.
+  useEffect(() => {
+    if (!isAndroid || activeEdge) return;
+    setSelectionGestureExclusionRects(
+      (["start", "end"] as const).map((edge) => {
+        const point = geometry[edge];
+        const top =
+          point.placement === "above" ? point.y - 44 : point.y;
+        return {
+          left: point.x - 24,
+          top: top - 4,
+          right: point.x + 24,
+          bottom: top + 48,
+        };
+      }),
+    );
+  }, [geometry, activeEdge]);
+
+  useEffect(() => {
+    if (!isAndroid) return;
+    return () => {
+      setSelectionGestureExclusionRects([]);
+    };
+  }, []);
 
   const handlePointerDown =
     (edge: SelectionHandleEdge) =>
