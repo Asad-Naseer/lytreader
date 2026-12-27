@@ -1,0 +1,14 @@
+{
+  "version": "2026.12",
+  "file": "dictionary-en-2026.12.pack",
+  "size": 6932360,
+  "sizeLabel": "6.6 MB",
+  "sha256": "b17d82e74f1677e2f1bcb7a274a238c991f750aa1d370080e699e5cf886603cc",
+  "entryCount": 84765,
+  "format": 1,
+  "sources": [
+    "Open English WordNet 2026 (CC BY 4.0; derived from Princeton WordNet)",
+    "CMU Pronouncing Dictionary (BSD-style license)"
+  ],
+  "notice": "NOTICE.txt"
+}
