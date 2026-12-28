@@ -34,14 +34,6 @@ export interface HighlightItem {
   createdAt?: number;
 }
 
-export interface ExtendSelectionState {
-  anchorCfi: string;
-  spineIndex: number | null;
-  isPicking: boolean;
-  existingHighlight: HighlightItem | null;
-  chapterMismatchNotice?: boolean;
-}
-
 export interface SearchResult {
   cfi: string;
   excerpt: string;

@@ -20,9 +20,10 @@ import {
 } from "./readerUtils";
 
 interface SelectionOverlayProps {
-  geometry: SelectionOverlayGeometry;
+  geometry?: SelectionOverlayGeometry | null;
   highlightColor?: HighlightColor | null;
   edgeTurnIndicator?: SelectionEdgeTurnIndicator | null;
+  hideHandles?: boolean;
   onDragStart: (
     edge: SelectionHandleEdge,
     clientX: number,
@@ -47,9 +48,10 @@ interface SelectionDragPointer {
 }
 
 export default function SelectionOverlay({
-  geometry,
+  geometry = null,
   highlightColor = null,
   edgeTurnIndicator = null,
+  hideHandles = false,
   onDragStart,
   onDragMove,
   onDragEnd,
@@ -77,7 +79,12 @@ export default function SelectionOverlay({
 
   // Exclude visible handle hit areas from Android's system edge-back gesture.
   useEffect(() => {
-    if (!isAndroid || activeEdge) return;
+    if (!isAndroid) return;
+    if (activeEdge) return;
+    if (hideHandles || !geometry) {
+      setSelectionGestureExclusionRects([]);
+      return;
+    }
     const points = [geometry.start, geometry.end].filter(
       (point): point is SelectionHandlePoint => point !== null,
     );
@@ -97,7 +104,7 @@ export default function SelectionOverlay({
         };
       }),
     );
-  }, [geometry, activeEdge]);
+  }, [geometry, activeEdge, hideHandles]);
 
   useEffect(() => {
     if (!isAndroid) return;
@@ -265,7 +272,7 @@ export default function SelectionOverlay({
     };
 
   const renderHandle = (edge: SelectionHandleEdge) => {
-    const point = edge === "start" ? geometry.start : geometry.end;
+    const point = edge === "start" ? geometry?.start : geometry?.end;
     if (!point) return null;
     return (
       <button
@@ -348,7 +355,7 @@ export default function SelectionOverlay({
 
   return (
     <div className="pointer-events-none absolute inset-0 z-[14]">
-      {geometry.rects.map((rect, index) => (
+      {geometry?.rects.map((rect, index) => (
         <div
           key={`${index}-${rect.left}-${rect.top}-${rect.width}-${rect.height}`}
           className="neo-selection-highlight"
@@ -363,8 +370,12 @@ export default function SelectionOverlay({
           }}
         />
       ))}
-      {renderHandle("start")}
-      {renderHandle("end")}
+      {!hideHandles && (
+        <>
+          {renderHandle("start")}
+          {renderHandle("end")}
+        </>
+      )}
       {renderEdgeTurnIndicator()}
     </div>
   );

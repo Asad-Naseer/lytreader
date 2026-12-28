@@ -16,18 +16,17 @@ interface ReaderContextCardProps {
   selectionText: string;
   deleteMenu: DeleteMenuState | null;
   isLight: boolean;
-  isExtendingExisting?: boolean;
+  isModifiedHighlight?: boolean;
   onOpenNote: (cfi: string) => void;
   onToggleColors: () => void;
   onChangeColor: (cfi: string, color: HighlightColor) => void;
   onDeleteHighlight: (cfi: string) => void;
-  onExtendExistingHighlight?: (cfi: string) => void;
+  onSaveHighlightChanges?: () => void;
   onCloseDeleteMenu: () => void;
   onDefine: (forceOnline: boolean) => void;
   onCopySelection: () => Promise<boolean> | boolean;
   onSearchSelection: () => void;
   onHighlightSelection: () => void;
-  onExtendSelection?: () => void;
   onCloseSelection: () => void;
 }
 
@@ -207,18 +206,17 @@ export default function ReaderContextCard({
   showTtsBar,
   selectionText,
   deleteMenu,
-  isExtendingExisting = false,
+  isModifiedHighlight = false,
   onOpenNote,
   onToggleColors,
   onChangeColor,
   onDeleteHighlight,
-  onExtendExistingHighlight,
+  onSaveHighlightChanges,
   onCloseDeleteMenu,
   onDefine,
   onCopySelection,
   onSearchSelection,
   onHighlightSelection,
-  onExtendSelection,
   onCloseSelection,
 }: ReaderContextCardProps) {
   const contextCardRef = useRef<HTMLDivElement>(null);
@@ -293,7 +291,7 @@ export default function ReaderContextCard({
     selectionText,
     deleteMenu,
     copied,
-    isExtendingExisting,
+    isModifiedHighlight,
     containerRef,
   ]);
 
@@ -323,6 +321,49 @@ export default function ReaderContextCard({
       className="absolute z-[15] max-w-[calc(100%-16px)] p-1.5 neo-floating"
     >
       {deleteMenu ? (
+        isModifiedHighlight ? (
+          <div className="flex flex-wrap items-center justify-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                clearCopiedTimer();
+                onSaveHighlightChanges?.();
+              }}
+              className="neo-btn neo-btn--sm"
+            >
+              <svg
+                className="w-3.5 h-3.5"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <polyline points="20 6 9 17 4 12" />
+              </svg>
+              <span>Save Highlight</span>
+            </button>
+            <button
+              onClick={onCloseDeleteMenu}
+              aria-label="Close context card"
+              className="neo-btn neo-btn--icon-sm neo-btn--danger-hover"
+            >
+              <svg
+                className="w-3.5 h-3.5"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
+            </button>
+          </div>
+        ) : (
         <div className="flex flex-col gap-1.5">
           <div className="flex flex-wrap items-center justify-center gap-1.5">
             <button
@@ -357,30 +398,6 @@ export default function ReaderContextCard({
               />
               <span>Change Color</span>
             </button>
-
-            {onExtendExistingHighlight && (
-              <button
-                type="button"
-                onClick={() => onExtendExistingHighlight(deleteMenu.cfi)}
-                className="neo-btn neo-btn--sm"
-              >
-                <svg
-                  className="w-3.5 h-3.5"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <polyline points="15 3 21 3 21 9" />
-                  <polyline points="9 21 3 21 3 15" />
-                  <line x1="21" y1="3" x2="14" y2="10" />
-                  <line x1="3" y1="21" x2="10" y2="14" />
-                </svg>
-                <span>Extend</span>
-              </button>
-            )}
 
             <button
               onClick={() => onDeleteHighlight(deleteMenu.cfi)}
@@ -447,6 +464,7 @@ export default function ReaderContextCard({
             </div>
           )}
         </div>
+        )
       ) : (
         <div className="flex flex-wrap items-center justify-center gap-1.5">
           <DefineButton
@@ -535,35 +553,8 @@ export default function ReaderContextCard({
               <path d="M12 20h9" />
               <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
             </svg>
-            <span>{isExtendingExisting ? "Save Highlight" : "Highlight"}</span>
+            <span>Highlight</span>
           </button>
-          {onExtendSelection && (
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
-                clearCopiedTimer();
-                onExtendSelection();
-              }}
-              className="neo-btn neo-btn--sm"
-            >
-              <svg
-                className="w-3.5 h-3.5"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <polyline points="15 3 21 3 21 9" />
-                <polyline points="9 21 3 21 3 15" />
-                <line x1="21" y1="3" x2="14" y2="10" />
-                <line x1="3" y1="21" x2="10" y2="14" />
-              </svg>
-              <span>Extend</span>
-            </button>
-          )}
           <button
             onClick={() => {
               clearCopiedTimer();

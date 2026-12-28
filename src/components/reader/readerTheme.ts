@@ -3,6 +3,7 @@ import {
   READER_THEME_COLORS,
   type ShelfTheme,
 } from "../../theme";
+import { isAndroid } from "../../platform";
 
 const READER_THEME_STYLE_ID = "lyt-reader-theme-style";
 export const READER_THEME_SELECTOR = "html:not(#__lyt_0):not(#__lyt_1)";
@@ -682,6 +683,17 @@ ${READER_THEME_SELECTOR} body *:not(img):not(picture):not(video):not(canvas):not
 }
 ${READER_THEME_SELECTOR} ::selection {
   background-color: var(${READER_SELECTION_TINT_PROPERTY}, ${hexToRgba(selectionColors.accent, 0.35)}) !important;
+}${
+  isAndroid
+    ? `
+${READER_THEME_SELECTOR},
+${READER_THEME_SELECTOR} body,
+${READER_THEME_SELECTOR} body * {
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  -webkit-touch-callout: none !important;
+}`
+    : ""
 }
 `.trim();
   docAppliedTheme.set(doc, activeTheme);

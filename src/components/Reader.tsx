@@ -55,7 +55,6 @@ import ChapterOverscrollIndicator from "./reader/ChapterOverscrollIndicator";
 import ReaderTopBar from "./reader/ReaderTopBar";
 import ReaderFooter from "./reader/ReaderFooter";
 import ReadAloudPlayer from "./reader/ReadAloudPlayer";
-import ExtendSelectionBar from "./reader/ExtendSelectionBar";
 import ReturnPositionBar from "./reader/ReturnPositionBar";
 import ReaderSyncToast from "./reader/ReaderSyncToast";
 import HighlightNoteModal from "./reader/HighlightNoteModal";
@@ -601,16 +600,27 @@ export default function Reader({
     scheduleCfiRestore(cfi);
   };
 
-  // Selection, highlights, colors, extend & notes modal
+  // Selection, highlights, colors & notes modal
   const {
     selectionText,
     setSelectionText,
     selectionGeometry,
     selectionHighlightColor,
     selectionEdgeTurnIndicator,
+    selectionHandlesHidden,
+    isHighlightModified,
     clearCustomSelection,
     hasCustomSelection,
     promoteTouchSelection,
+    startTouchSelectionDragFromRange,
+    moveTouchSelectionDrag,
+    endTouchSelectionDrag,
+    cancelTouchSelectionDrag,
+    updateNativeMouseSelectionDrag,
+    finishMouseSelectionDrag,
+    isTouchSelectionDragActive,
+    isCustomSelectionDragActive,
+    abandonHighlightPreview,
     beginSelectionHandleDrag,
     moveSelectionHandleDrag,
     endSelectionHandleDrag,
@@ -626,9 +636,6 @@ export default function Reader({
     noteModalRef,
     contextCardAnchor,
     setContextCardAnchor,
-    extendSelection,
-    extendSelectionPickingRef,
-    isExtendingExisting,
     pendingHighlight,
     lastTapViewportRef,
     highlightGestureRef,
@@ -656,11 +663,6 @@ export default function Reader({
     closeNoteModalRef,
     closeContextUI,
     closeContextUIRef,
-    handleStartExtendSelection,
-    handleStartExtendHighlight,
-    handlePickExtendPoint,
-    cancelExtendSelection,
-    cancelExtendSelectionRef,
     handleFinalizePendingHighlight,
     clearSelectionAndMenusForSync,
     resetHighlightsForNewBook,
@@ -679,10 +681,6 @@ export default function Reader({
     showSidebar,
     sidebarTab,
     clearPendingBarToggleTimer,
-    onEnterExtendMode: () => {
-      setShowFontMenu(false);
-      setShowHeaderFooter(false);
-    },
     onPrepareNoteOverlay: () => {
       if (restoreTimerRef.current) {
         clearTimeout(restoreTimerRef.current);
@@ -713,9 +711,6 @@ export default function Reader({
   const openHighlightNoteModal = useCallback((cfi: string) => {
     void handleOpenNoteModalRef.current(cfi);
   }, []);
-
-  const handlePickExtendPointRef = useRef(handlePickExtendPoint);
-  handlePickExtendPointRef.current = handlePickExtendPoint;
 
   // Live Dropbox sync updates & toast notice
   const {
@@ -881,8 +876,6 @@ export default function Reader({
     closeSearchOverlayRef,
     showSidebarRef,
     closeSidebarOverlayRef,
-    extendSelectionPickingRef,
-    cancelExtendSelectionRef,
     handleCloseRef,
     toggleThemeRef,
     ttsBarOpenRef,
@@ -920,15 +913,10 @@ export default function Reader({
 
   const hasContextBackTarget =
     Boolean(contextCardAnchor && (selectionText || deleteMenu)) ||
-    Boolean(extendSelection?.isPicking) ||
     showFontMenu;
   useEffect(() => {
     if (!hasContextBackTarget) return;
     return registerBackHandler(() => {
-      if (extendSelectionPickingRef.current) {
-        cancelExtendSelectionRef.current();
-        return true;
-      }
       closeContextUIRef.current();
       setShowFontMenu(false);
       return true;
@@ -1087,8 +1075,7 @@ export default function Reader({
       ttsBarOpenRef.current &&
       !ttsIsPlayingRef.current &&
       !ttsAudioUnlockedRef.current &&
-      !pendingHighlight.current &&
-      !extendSelectionPickingRef.current
+      !pendingHighlight.current
     ) {
       unlockTtsAudioRef.current();
     }
@@ -1099,47 +1086,6 @@ export default function Reader({
         highlightClickClaimedRef.current ||
         Date.now() < suppressImageTapUntilRef.current
       ) {
-        return;
-      }
-
-      if (extendSelectionPickingRef.current) {
-        clearPendingBarToggleTimer();
-        if (params.clickDoc) {
-          const iframeWindow = params.clickDoc.defaultView;
-          if (iframeWindow?.getSelection()?.toString().trim()) {
-            return;
-          }
-          const g = highlightGestureRef.current;
-          const touchJustEnded =
-            g.activeTouch || Date.now() - g.lastTouchEndAt < 1000;
-          const scrollNow = getScrollOffsets(viewerRef.current, params.clickDoc);
-          const scrollChangedSinceTouch =
-            touchJustEnded &&
-            (Math.abs(scrollNow.top - g.startScrollTop) > 2 ||
-              Math.abs(scrollNow.left - g.startScrollLeft) > 2);
-          const isHoldOrScroll = touchJustEnded
-            ? g.movedOrScrolled ||
-            scrollChangedSinceTouch ||
-            g.lastTouchHoldMs > 320
-            : g.pointerMoved || g.lastMouseHoldMs > 320;
-          const isPrimaryButton =
-            typeof params.button !== "number" || params.button === 0;
-          const recentlySelected = Date.now() - lastSelectedAtRef.current < 400;
-
-          if (
-            isPrimaryButton &&
-            !isHoldOrScroll &&
-            !recentlySelected &&
-            typeof params.clientX === "number" &&
-            typeof params.clientY === "number"
-          ) {
-            handlePickExtendPointRef.current(
-              params.clickDoc,
-              params.clientX,
-              params.clientY,
-            );
-          }
-        }
         return;
       }
 
@@ -1280,8 +1226,7 @@ export default function Reader({
           Date.now() - lastSelectedAtRef.current < 400 ||
           pendingHighlight.current ||
           deleteMenuRef.current ||
-          isMouseDownRef.current ||
-          extendSelectionPickingRef.current
+          isMouseDownRef.current
         ) {
           return;
         }
@@ -1372,7 +1317,6 @@ export default function Reader({
       committedSelectionCfiRef,
       dismissedSelectionOnPointerRef,
       deleteMenuRef,
-      extendSelectionPickingRef,
       setSelectionText,
       setDeleteMenu,
       setContextCardAnchor,
@@ -1390,6 +1334,15 @@ export default function Reader({
       clearCustomSelection,
       hasCustomSelection,
       promoteTouchSelection,
+      startTouchSelectionDragFromRange,
+      moveTouchSelectionDrag,
+      endTouchSelectionDrag,
+      cancelTouchSelectionDrag,
+      isTouchSelectionDragActive,
+      isCustomSelectionDragActive,
+      updateNativeMouseSelectionDrag,
+      finishMouseSelectionDrag,
+      abandonHighlightPreview,
       chapterOverscrollRef,
       resetChapterOverscrollRef,
       handleBoundaryWheelRef,
@@ -2408,7 +2361,6 @@ export default function Reader({
     if (nextMode === readingMode) return;
     readingModeUserChangedRef.current = true;
     clearPendingBarToggleTimer();
-    cancelExtendSelection();
     clearSelectionAndMenusForSync();
     if (ttsBarOpenRef.current) {
       resetReadAloud();
@@ -2435,7 +2387,7 @@ export default function Reader({
   };
 
   const openOverlayWithCfi = (setOverlayOpen: (open: boolean) => void) => {
-    cancelExtendSelection();
+    closeContextUI();
     clearSelectionCommitTimer();
     clearSelectionEmptyTimer();
     clearPointerSelectionDismissTimer();
@@ -2464,7 +2416,7 @@ export default function Reader({
     isClosingRef.current = true;
     clearAnchorTimers();
     clearPendingBarToggleTimer();
-    cancelExtendSelection();
+    closeContextUI();
     stopImageScrollMomentum(imageJsScrollRef.current);
     clearHeldImageState(heldImageRef);
     closeReadAloud();
@@ -2676,17 +2628,11 @@ export default function Reader({
       ttsBarRect.bottom >
       Math.max(approxViewportHeight * 0.5, approxViewportHeight - 135)),
   );
-  const showExtendBar =
-    Boolean(extendSelection?.isPicking) &&
-    !showSidebar &&
-    !showSearch &&
-    !noteModal;
   const showReturnPositionBar =
     Boolean(returnOriginCfi) &&
     !showSidebar &&
     !showSearch &&
-    !noteModal &&
-    !showExtendBar;
+    !noteModal;
 
   return (
     <div
@@ -2807,9 +2753,7 @@ export default function Reader({
           theme={theme}
           showHeaderFooter={showHeaderFooter}
           showTtsBar={ttsOccupyingBottom}
-          hidden={
-            showSidebar || showSearch || Boolean(noteModal) || showExtendBar
-          }
+          hidden={showSidebar || showSearch || Boolean(noteModal)}
           hasContextCard={Boolean(
             contextCardAnchor && (selectionText || deleteMenu),
           )}
@@ -2824,16 +2768,16 @@ export default function Reader({
           showTtsBar={ttsOccupyingBottom}
         />
 
-        {/* CUSTOM THEMED SELECTION HIGHLIGHT + EXTENSION HANDLES */}
-        {selectionGeometry &&
+        {/* CUSTOM THEMED SELECTION HIGHLIGHT + DRAG HANDLES */}
+        {(selectionGeometry || selectionEdgeTurnIndicator) &&
           !showSidebar &&
           !showSearch &&
-          !noteModal &&
-          !showExtendBar && (
+          !noteModal && (
             <SelectionOverlay
               geometry={selectionGeometry}
               highlightColor={selectionHighlightColor}
               edgeTurnIndicator={selectionEdgeTurnIndicator}
+              hideHandles={selectionHandlesHidden}
               onDragStart={beginSelectionHandleDrag}
               onDragMove={moveSelectionHandleDrag}
               onDragEnd={endSelectionHandleDrag}
@@ -2841,23 +2785,10 @@ export default function Reader({
             />
           )}
 
-        {/* CROSS-PAGE EXTEND HIGHLIGHT BAR */}
-        {showExtendBar && (
-          <ExtendSelectionBar
-            isLight={isLight}
-            readingMode={readingMode}
-            chapterMismatchNotice={extendSelection?.chapterMismatchNotice}
-            onPrevPage={() => turnPaginatedPage("prev")}
-            onNextPage={() => turnPaginatedPage("next")}
-            onCancel={cancelExtendSelection}
-          />
-        )}
-
         {/* FLOATING CONTEXT CARD FOR SELECTED TEXT / CLICKED HIGHLIGHT */}
         {!showSidebar &&
           !showSearch &&
           !noteModal &&
-          !showExtendBar &&
           contextCardAnchor &&
           (selectionText || deleteMenu) && (
             <ReaderContextCard
@@ -2868,7 +2799,7 @@ export default function Reader({
               selectionText={selectionText}
               deleteMenu={deleteMenu}
               isLight={isLight}
-              isExtendingExisting={isExtendingExisting}
+              isModifiedHighlight={isHighlightModified}
               onOpenNote={openHighlightNoteModal}
               onToggleColors={() =>
                 setDeleteMenu((prev) =>
@@ -2879,15 +2810,12 @@ export default function Reader({
                 void handleChangeHighlightColor(cfi, color)
               }
               onDeleteHighlight={(cfi) => void handleRemoveHighlight(cfi)}
-              onExtendExistingHighlight={(cfi) =>
-                void handleStartExtendHighlight(cfi)
-              }
+              onSaveHighlightChanges={handleFinalizePendingHighlight}
               onCloseDeleteMenu={closeContextUI}
               onDefine={handleDictionaryLookup}
               onCopySelection={handleCopySelection}
               onSearchSelection={handleSearchSelection}
               onHighlightSelection={handleFinalizePendingHighlight}
-              onExtendSelection={handleStartExtendSelection}
               onCloseSelection={closeContextUI}
             />
           )}
@@ -2919,7 +2847,7 @@ export default function Reader({
             containerRef={readerViewportRef}
             readingMode={readingMode}
             isDoublePage={isDoublePage}
-            hasTopOverlay={showHeaderFooter || showExtendBar}
+            hasTopOverlay={showHeaderFooter}
             hasBottomOverlay={
               readingMode === "paginated" && showHeaderFooter
             }

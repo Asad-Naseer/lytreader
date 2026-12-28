@@ -27,8 +27,6 @@ interface UseReaderNavigationParams {
   closeSearchOverlayRef: { readonly current: () => void };
   showSidebarRef: { readonly current: boolean };
   closeSidebarOverlayRef: { readonly current: () => void };
-  extendSelectionPickingRef: { readonly current: boolean };
-  cancelExtendSelectionRef: { readonly current: () => void };
   handleCloseRef: { readonly current: () => Promise<void> | void };
   toggleThemeRef: { readonly current: () => void };
   ttsBarOpenRef: { readonly current: boolean };
@@ -58,8 +56,6 @@ export function useReaderNavigation({
   closeSearchOverlayRef,
   showSidebarRef,
   closeSidebarOverlayRef,
-  extendSelectionPickingRef,
-  cancelExtendSelectionRef,
   handleCloseRef,
   toggleThemeRef,
   ttsBarOpenRef,
@@ -234,10 +230,6 @@ export function useReaderNavigation({
           closeSidebarOverlayRef.current();
           return;
         }
-        if (extendSelectionPickingRef.current) {
-          cancelExtendSelectionRef.current();
-          return;
-        }
         void handleCloseRef.current();
         return;
       }
@@ -305,9 +297,7 @@ export function useReaderNavigation({
       }
 
       const isTtsKeyboardActive =
-        ttsBarOpenRef.current &&
-        !isAnyModalOpen &&
-        !extendSelectionPickingRef.current;
+        ttsBarOpenRef.current && !isAnyModalOpen;
 
       if (e.code === "Space") {
         if (

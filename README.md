@@ -21,8 +21,8 @@ Linux and Android builds update from within the app (**Library sidebar → Updat
 ## Features
 
 * **Reading modes & themes:** Paged (with two-page spreads on wide screens) and Scrolled modes, adjustable font size and justification, and 9 themes (Light, Dark, Soft Dark, plus Sakura, Christmas, and Catppuccin light/dark). Tap or hold the sidebar theme button to switch or pick light/dark themes.
-* **Annotations & navigation:** Multi-color highlights with notes, Copy/Define/Extend, in-book search, TOC/Highlights/Photos sidebar, and return-to-position after jumps.
-* **Selection:** Custom theme-matched highlight and draggable start/end handles, with native selection handles suppressed.
+* **Annotations & navigation:** Multi-color highlights with notes, Copy/Define, in-book search, TOC/Highlights/Photos sidebar, and return-to-position after jumps.
+* **Selection:** Custom theme-matched highlight and draggable start/end handles, long-press drag selection on touch, selection drags that auto-turn pages at screen edges, with native selection handles suppressed.
 * **Offline dictionary:** Single-word Define uses the offline English dictionary (Open English WordNet 2026 + CMU Pronouncing Dictionary, ~84k words). Download once from the reader prompt or Library sidebar → Offline Dictionary; web, Linux, and Android verify SHA-256 on download. Multi-word selections and holding Define still use Google.
 * **Image viewer:** Full-screen zoom and pan for illustrations, with right-click or long-press actions to copy to the clipboard or save.
 * **Read Aloud:** Offline neural Piper TTS with sentence highlighting, tap-to-jump, auto-advance, speed control, and lock-screen/headset controls.

@@ -16,6 +16,7 @@ import {
   clearHeldImageState,
   getImageTarget,
   getScrollOffsets,
+  getWordRangeAtPoint,
   lockScrollForHeldImage,
   stopImageScrollMomentum,
   suppressImageOnlyLinkNavigation,
@@ -34,6 +35,7 @@ import type {
 
 const IMAGE_HOLD_MS = 320;
 const TOUCH_EDITABLE_DELAY_MS = 260;
+const TOUCH_LONG_PRESS_SELECT_MS = 420;
 const PAGINATED_SWIPE_MIN_PX = 42;
 const PAGINATED_SWIPE_MAX_MS = 600;
 const PAGINATED_SWIPE_MAX_HOLD_MS = 220;
@@ -68,7 +70,6 @@ export interface ReaderGesturesContext {
   committedSelectionCfiRef: { current: string | null };
   dismissedSelectionOnPointerRef: { current: boolean };
   deleteMenuRef: { readonly current: DeleteMenuState | null };
-  extendSelectionPickingRef: { readonly current: boolean };
   setSelectionText: (text: string) => void;
   setDeleteMenu: (menu: DeleteMenuState | null) => void;
   setContextCardAnchor: (anchor: ContextCardAnchor | null) => void;
@@ -86,12 +87,36 @@ export interface ReaderGesturesContext {
   ) => void;
   scheduleSelectionEmptyCleanup: (doc: Document | null) => void;
   schedulePointerSelectionDismissReset: () => void;
-  clearCustomSelection: () => void;
+  clearCustomSelection: (options?: {
+    preserveNativeMouseEdge?: boolean;
+  }) => void;
   hasCustomSelection: () => boolean;
   promoteTouchSelection: (
     doc: Document | null | undefined,
     contents: any,
   ) => boolean;
+  startTouchSelectionDragFromRange: (
+    doc: Document | null | undefined,
+    contents: any,
+    range: Range,
+  ) => boolean;
+  moveTouchSelectionDrag: (clientX: number, clientY: number) => void;
+  endTouchSelectionDrag: () => boolean;
+  cancelTouchSelectionDrag: () => void;
+  isTouchSelectionDragActive: () => boolean;
+  isCustomSelectionDragActive: () => boolean;
+  updateNativeMouseSelectionDrag: (
+    doc: Document | null | undefined,
+    contents: any,
+    clientX: number,
+    clientY: number,
+  ) => void;
+  finishMouseSelectionDrag: (
+    clientX?: number,
+    clientY?: number,
+    cancelled?: boolean,
+  ) => "none" | "cancelled" | "finalized";
+  abandonHighlightPreview: () => void;
   chapterOverscrollRef: {
     readonly current: {
       touchActive: boolean;
@@ -245,6 +270,8 @@ const finishMouseUpGesture = (
   ctx: ReaderGesturesContext,
   targetDoc: Document | null = ctx.lastTapDocRef.current,
   targetContents: any = ctx.activeContentsRef.current,
+  viewportX?: number,
+  viewportY?: number,
 ) => {
   const g = ctx.highlightGestureRef.current;
   if (g.mouseDownAt > 0) {
@@ -253,7 +280,11 @@ const finishMouseUpGesture = (
   }
   if (!ctx.isMouseDownRef.current) return;
   ctx.isMouseDownRef.current = false;
+  const dragResult = ctx.finishMouseSelectionDrag(viewportX, viewportY);
   kickPinGuard(ctx, targetDoc, 450);
+  if (dragResult === "finalized") {
+    return;
+  }
   const sel = targetDoc?.defaultView?.getSelection();
   const selText = sel && !sel.isCollapsed ? sel.toString().trim() : "";
   if (targetDoc && targetContents && sel && !sel.isCollapsed && selText) {
@@ -388,6 +419,7 @@ export const attachViewerInputListeners = (
   };
 
   const handleViewerTouchStart = (e: TouchEvent) => {
+    if (!e.touches) return;
     stopImageScrollMomentum(ctx.imageJsScrollRef.current);
     ctx.scrollAnimTargetRef.current = null;
     kickPinGuard(ctx, ctx.lastTapDocRef.current, 600);
@@ -435,6 +467,7 @@ export const attachViewerInputListeners = (
   };
 
   const handleViewerTouchMove = (e: TouchEvent) => {
+    if (!e.touches) return;
     enforcePin(ctx);
     if (ctx.heldImageRef.current?.ready) {
       if (e.cancelable) {
@@ -482,6 +515,7 @@ export const attachViewerInputListeners = (
   };
 
   const handleViewerTouchEnd = (e: TouchEvent) => {
+    if (!e.touches) return;
     enforcePin(ctx);
     const v = ctx.viewerGestureRef.current;
     const isHeldImageReady = Boolean(ctx.heldImageRef.current?.ready);
@@ -537,7 +571,8 @@ export const attachViewerInputListeners = (
     }
   };
 
-  const handleViewerTouchCancel = () => {
+  const handleViewerTouchCancel = (e: TouchEvent) => {
+    if (!e.touches) return;
     const v = ctx.viewerGestureRef.current;
     v.activeTouch = false;
     v.touchMoved = true;
@@ -585,8 +620,25 @@ export const attachViewerInputListeners = (
     }
   };
 
-  const handleWindowMouseUp = () => {
-    finishMouseUpGesture(ctx);
+  const handleWindowMouseMove = (e: MouseEvent) => {
+    if (!(e.buttons & 1) || !ctx.isMouseDownRef.current) return;
+    if (e.target instanceof Element && e.target.closest("iframe")) return;
+    ctx.updateNativeMouseSelectionDrag(
+      ctx.lastTapDocRef.current,
+      ctx.activeContentsRef.current,
+      e.clientX,
+      e.clientY,
+    );
+  };
+
+  const handleWindowMouseUp = (e: MouseEvent) => {
+    finishMouseUpGesture(
+      ctx,
+      ctx.lastTapDocRef.current,
+      ctx.activeContentsRef.current,
+      e.clientX,
+      e.clientY,
+    );
   };
 
   viewportEl?.addEventListener("scroll", handleViewportScroll, {
@@ -622,6 +674,7 @@ export const attachViewerInputListeners = (
   viewerEl.addEventListener("click", handleViewerClick);
   viewerEl.addEventListener("dblclick", handleViewerDblClick);
   document.addEventListener("visibilitychange", handleHeldImageVisibility);
+  window.addEventListener("mousemove", handleWindowMouseMove, true);
   window.addEventListener("mouseup", handleWindowMouseUp, true);
 
   return () => {
@@ -634,6 +687,7 @@ export const attachViewerInputListeners = (
       "visibilitychange",
       handleHeldImageVisibility,
     );
+    window.removeEventListener("mousemove", handleWindowMouseMove, true);
     window.removeEventListener("mouseup", handleWindowMouseUp, true);
     viewportEl?.removeEventListener("scroll", handleViewportScroll, true);
     viewerEl.removeEventListener("scroll", handleViewerScroll, true);
@@ -786,10 +840,17 @@ export const registerDocContentHooks = (
     }
 
     let touchEditableTimer: ReturnType<typeof setTimeout> | null = null;
+    let touchLongPressTimer: ReturnType<typeof setTimeout> | null = null;
     const clearTouchEditableTimer = () => {
       if (touchEditableTimer !== null) {
         clearTimeout(touchEditableTimer);
         touchEditableTimer = null;
+      }
+    };
+    const clearTouchLongPressTimer = () => {
+      if (touchLongPressTimer !== null) {
+        clearTimeout(touchLongPressTimer);
+        touchLongPressTimer = null;
       }
     };
     const hasActiveDocSelection = (): boolean => {
@@ -853,6 +914,11 @@ export const registerDocContentHooks = (
 
     const handleTouchStart = (e: TouchEvent) => {
       clearTouchEditableTimer();
+      clearTouchLongPressTimer();
+      if (ctx.isTouchSelectionDragActive()) {
+        ctx.cancelTouchSelectionDrag();
+        setBodyEditable(false);
+      }
       stopImageScrollMomentum(ctx.imageJsScrollRef.current);
       ctx.scrollAnimTargetRef.current = null;
       ctx.clearPendingBarToggleTimer();
@@ -992,6 +1058,8 @@ export const registerDocContentHooks = (
           scrollLock: null,
         };
       } else if (!imgTarget && !isLinkTarget && !isOverlayOpen) {
+        const startClientX = t.clientX;
+        const startClientY = t.clientY;
         touchEditableTimer = setTimeout(() => {
           touchEditableTimer = null;
           if (
@@ -1005,6 +1073,31 @@ export const registerDocContentHooks = (
           }
           setBodyEditable(true);
         }, TOUCH_EDITABLE_DELAY_MS);
+        touchLongPressTimer = setTimeout(() => {
+          touchLongPressTimer = null;
+          const gest = ctx.highlightGestureRef.current;
+          if (
+            ctx.isDestroyed() ||
+            !gest.activeTouch ||
+            gest.movedOrScrolled ||
+            ctx.heldImageRef.current ||
+            ctx.imageJsScrollRef.current.active ||
+            ctx.isTouchSelectionDragActive()
+          ) {
+            return;
+          }
+          const wordRange = getWordRangeAtPoint(
+            doc,
+            startClientX,
+            startClientY,
+          );
+          if (!wordRange) return;
+          if (ctx.startTouchSelectionDragFromRange(doc, contents, wordRange)) {
+            clearTouchEditableTimer();
+            setBodyEditable(false);
+            doc.defaultView?.getSelection()?.removeAllRanges();
+          }
+        }, TOUCH_LONG_PRESS_SELECT_MS);
       }
     };
 
@@ -1014,6 +1107,29 @@ export const registerDocContentHooks = (
       if (held?.ready) {
         if (e.cancelable) {
           e.preventDefault();
+        }
+        return;
+      }
+
+      if (ctx.isTouchSelectionDragActive()) {
+        const t = e.touches[0] ?? e.changedTouches?.[0];
+        if (t) {
+          const iframeRect =
+            doc.defaultView?.frameElement?.getBoundingClientRect();
+          ctx.moveTouchSelectionDrag(
+            (iframeRect?.left ?? 0) + t.clientX,
+            (iframeRect?.top ?? 0) + t.clientY,
+          );
+        }
+        if (e.cancelable) {
+          e.preventDefault();
+        }
+        clearTouchEditableTimer();
+        clearTouchLongPressTimer();
+        const dragG = ctx.highlightGestureRef.current;
+        dragG.movedOrScrolled = true;
+        if (ctx.hasCompletedInitialDisplayRef.current) {
+          ctx.hasUserInputRef.current = true;
         }
         return;
       }
@@ -1104,6 +1220,7 @@ export const registerDocContentHooks = (
         if (e.touches.length > 1) {
           g.movedOrScrolled = true;
           clearTouchEditableTimer();
+          clearTouchLongPressTimer();
           if (!hasActiveDocSelection()) {
             setBodyEditable(false);
           }
@@ -1123,6 +1240,7 @@ export const registerDocContentHooks = (
           if (dist > moveSlop) {
             g.movedOrScrolled = true;
             clearTouchEditableTimer();
+            clearTouchLongPressTimer();
             if (!hasActiveDocSelection()) {
               setBodyEditable(false);
             }
@@ -1177,6 +1295,7 @@ export const registerDocContentHooks = (
             ) {
               g.movedOrScrolled = true;
               clearTouchEditableTimer();
+              clearTouchLongPressTimer();
               if (!hasActiveDocSelection()) {
                 setBodyEditable(false);
               }
@@ -1204,6 +1323,31 @@ export const registerDocContentHooks = (
         if (e.cancelable) {
           e.preventDefault();
         }
+        return;
+      }
+
+      if (ctx.isTouchSelectionDragActive()) {
+        if (e.touches.length > 0) return;
+        clearTouchEditableTimer();
+        clearTouchLongPressTimer();
+        const now = Date.now();
+        g.activeTouch = false;
+        g.lastTouchEndAt = now;
+        g.lastTouchHoldMs = g.touchStartAt > 0 ? now - g.touchStartAt : 0;
+        g.touchStartAt = 0;
+        g.movedOrScrolled = true;
+        docSwipe.active = false;
+        docSwipe.selectionSeenDuringTouch = true;
+        setBodyEditable(false);
+        const finalized = ctx.endTouchSelectionDrag();
+        kickPinGuard(ctx, doc, 500);
+        if (e.cancelable) {
+          e.preventDefault();
+        }
+        if (finalized) {
+          ctx.suppressImageTapUntilRef.current = now + 450;
+        }
+        ctx.handleBoundaryTouchEndRef.current(false);
         return;
       }
 
@@ -1258,6 +1402,7 @@ export const registerDocContentHooks = (
           g.lastTouchEndAt = now;
           g.touchStartAt = 0;
           clearTouchEditableTimer();
+          clearTouchLongPressTimer();
           if (!hasActiveDocSelection()) {
             setBodyEditable(false);
           }
@@ -1299,6 +1444,7 @@ export const registerDocContentHooks = (
 
       if (e.touches.length === 0 || (isHeldImageReady && heldTouchEnded)) {
         clearTouchEditableTimer();
+        clearTouchLongPressTimer();
         g.activeTouch = false;
         const now = Date.now();
         g.lastTouchEndAt = now;
@@ -1394,6 +1540,10 @@ export const registerDocContentHooks = (
         }
       }
       clearTouchEditableTimer();
+      clearTouchLongPressTimer();
+      if (ctx.isTouchSelectionDragActive()) {
+        ctx.cancelTouchSelectionDrag();
+      }
       docSwipe.active = false;
       kickPinGuard(ctx, doc, 1500);
       const jsScroll = ctx.imageJsScrollRef.current;
@@ -1437,6 +1587,7 @@ export const registerDocContentHooks = (
       const g = ctx.highlightGestureRef.current;
       if (!g.activeTouch && Date.now() - g.lastTouchEndAt > 600) {
         clearTouchEditableTimer();
+        clearTouchLongPressTimer();
         if (!hasActiveDocSelection()) {
           setBodyEditable(false);
         }
@@ -1473,10 +1624,26 @@ export const registerDocContentHooks = (
       ) {
         g.pointerMoved = true;
       }
+      if ((e.buttons & 1) && ctx.isMouseDownRef.current) {
+        const iframeRect = doc.defaultView?.frameElement?.getBoundingClientRect();
+        ctx.updateNativeMouseSelectionDrag(
+          doc,
+          contents,
+          (iframeRect?.left ?? 0) + e.clientX,
+          (iframeRect?.top ?? 0) + e.clientY,
+        );
+      }
     };
 
-    const handleMouseUp = () => {
-      finishMouseUpGesture(ctx, doc, contents);
+    const handleMouseUp = (e: MouseEvent) => {
+      const iframeRect = doc.defaultView?.frameElement?.getBoundingClientRect();
+      finishMouseUpGesture(
+        ctx,
+        doc,
+        contents,
+        (iframeRect?.left ?? 0) + e.clientX,
+        (iframeRect?.top ?? 0) + e.clientY,
+      );
     };
 
     const handleDocDblClick = (e: MouseEvent) => {
@@ -1516,6 +1683,14 @@ export const registerDocContentHooks = (
         return;
       }
 
+      if (ctx.isCustomSelectionDragActive()) {
+        const activeSel = doc.defaultView?.getSelection();
+        if (activeSel && !activeSel.isCollapsed) {
+          activeSel.removeAllRanges();
+        }
+        return;
+      }
+
       const sel = doc.defaultView?.getSelection();
       const text = sel && !sel.isCollapsed ? sel.toString().trim() : "";
 
@@ -1530,6 +1705,9 @@ export const registerDocContentHooks = (
         ) {
           setBodyEditable(false);
         }
+        if (!ctx.highlightGestureRef.current.activeTouch) {
+          clearTouchLongPressTimer();
+        }
         ctx.clearSelectionCommitTimer();
         ctx.pendingSelectionRef.current = null;
         ctx.committedSelectionCfiRef.current = null;
@@ -1539,7 +1717,12 @@ export const registerDocContentHooks = (
         return;
       }
 
-      ctx.clearCustomSelection();
+      const range = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
+      const preserveNativeMouseEdge =
+        ctx.isMouseDownRef.current && !ctx.isTouchSelectingRef.current;
+      clearTouchLongPressTimer();
+      ctx.clearCustomSelection({ preserveNativeMouseEdge });
+      ctx.abandonHighlightPreview();
 
       if (ctx.isTouchSelectingRef.current) {
         clearTouchEditableTimer();
@@ -1563,11 +1746,19 @@ export const registerDocContentHooks = (
       ctx.setSelectionText("");
       ctx.setContextCardAnchor(null);
 
-      if (
-        ctx.isTouchSelectingRef.current &&
-        ctx.promoteTouchSelection(doc, contents)
-      ) {
-        return;
+      if (ctx.isTouchSelectingRef.current) {
+        const gesture = ctx.highlightGestureRef.current;
+        if (gesture.activeTouch && range) {
+          if (ctx.startTouchSelectionDragFromRange(doc, contents, range)) {
+            clearTouchEditableTimer();
+            clearTouchLongPressTimer();
+            setBodyEditable(false);
+            doc.defaultView?.getSelection()?.removeAllRanges();
+            return;
+          }
+        } else if (ctx.promoteTouchSelection(doc, contents)) {
+          return;
+        }
       }
 
       if (
@@ -1628,6 +1819,7 @@ export const registerDocContentHooks = (
       if (ctx.highlightGestureRef.current.activeTouch) {
         ctx.highlightGestureRef.current.movedOrScrolled = true;
         clearTouchEditableTimer();
+        clearTouchLongPressTimer();
       }
     };
 
@@ -1647,6 +1839,10 @@ export const registerDocContentHooks = (
     if (typeof contents?.on === "function") {
       contents.on("unload", () => {
         clearTouchEditableTimer();
+        clearTouchLongPressTimer();
+        if (ctx.isTouchSelectionDragActive()) {
+          ctx.cancelTouchSelectionDrag();
+        }
         if (expandRafId !== null) {
           (doc.defaultView || window).cancelAnimationFrame(expandRafId);
           expandRafId = null;
