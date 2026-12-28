@@ -8,12 +8,12 @@ Project guidance for AI coding agents working in this repo. Keep this file short
 - Develop app/native changes on `feature`; merge into `main` when ready. Local commits are allowed at sensible checkpoints unless explicitly prohibited ("don't commit"/"you can't commit"). Never `git push`, tag, deploy, or publish a GitHub release without explicit user approval after testing.
 - **Plan-first loop:** for any fix or feature, first ask any clarifying questions through the OpenCode `question` tool (before presenting the plan), then give a short plan and wait for explicit permission before implementing — unless the user explicitly says to execute without permission.
 - **"Don't push, commit, or release"** only forbids those named operations. It does NOT forbid bumping the version: still bump `package.json` `version` and Android `versionName`/`versionCode`, and build local new-version AppImage/APK artifacts in `release/`.
-- `promo/` holds local promotional videos/renders/source (gitignored); never commit or push it. The README embeds the compressed 60s square promo as `lytreader.mp4` via a GitHub user-attachment URL (10 MB limit; upload only the video file; GitHub shows the uploaded filename, so upload with `name=lytreader.mp4`).
+- `promo/` is local-only (gitignored); never commit or push it. It holds promotional videos/renders, source projects (`source*`), promo `README.md`, posters/contact sheets, and `feature-demos/`. The README embeds the compressed 60s square promo as `lytreader.mp4` via a GitHub user-attachment URL (10 MB limit; upload only the video file; GitHub shows the uploaded filename, so upload with `name=lytreader.mp4`).
 
 ## Communication / browser tools
 
 - Keep responses succinct.
-- User wants screen recordings of finalized features and bug fixes.
+- User wants screen recordings of finalized features and bug fixes. Feature/fix proofs go in `promo/feature-demos/` (local only, gitignored); if it does not exist (e.g. user has not used this machine before / fresh clone), simply create it.
 - Browser automation: use **browse MCP** (`tools.browse.*`, connected Chrome `chrome-cachyos-x8664`), never the built-in experimental `browser.*` tools. Close tabs you open.
 - Linux clipboard verification: no `xclip`/`wl-paste`; use Electron 45 `clipboard.read()`/`ClipboardItem` (old `readImage`/`writeImage` were removed) or paste into a Chrome contenteditable via `browse.press`.
 
