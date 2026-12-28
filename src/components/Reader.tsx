@@ -2796,6 +2796,7 @@ export default function Reader({
               anchor={contextCardAnchor}
               selectionGeometry={selectionGeometry}
               showTtsBar={ttsOccupyingBottom}
+              showHeaderFooter={showHeaderFooter}
               selectionText={selectionText}
               deleteMenu={deleteMenu}
               isLight={isLight}

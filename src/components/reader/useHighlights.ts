@@ -82,6 +82,7 @@ interface ActiveHighlightEdit {
 const PAGED_EDGE_ZONE_PX = 32;
 const PAGED_EDGE_FIRST_TURN_MS = 3000;
 const PAGED_EDGE_REPEAT_TURN_MS = 1500;
+const POINTER_EDGE_SLOP_PX = 3;
 
 interface SelectionEdgeTurnTarget {
   direction: "prev" | "next";
@@ -1098,19 +1099,40 @@ export function useHighlights({
     }
   };
 
-  const isSelectionDragPointerWithinBounds = (
+  const normalizeSelectionDragPointer = (
     clientX: number,
     clientY: number,
-  ): boolean => {
+  ) => {
     const viewportWidth =
       window.innerWidth || document.documentElement.clientWidth || 0;
     const viewportHeight =
       window.innerHeight || document.documentElement.clientHeight || 0;
+    const normalizeAxis = (value: number, max: number) => {
+      // Window borders, fractional layout offsets, and iframe coordinate
+      // rounding can report a pointer resting at the viewport edge as a few
+      // pixels outside it (e.g. -0.5 or -1). Treat that as the edge itself.
+      if (value < 0 && value >= -POINTER_EDGE_SLOP_PX) return 0;
+      if (value > max && value <= max + POINTER_EDGE_SLOP_PX) return max;
+      return value;
+    };
+    return {
+      clientX: normalizeAxis(clientX, viewportWidth),
+      clientY: normalizeAxis(clientY, viewportHeight),
+      viewportWidth,
+      viewportHeight,
+    };
+  };
+
+  const isSelectionDragPointerWithinBounds = (
+    clientX: number,
+    clientY: number,
+  ): boolean => {
+    const pointer = normalizeSelectionDragPointer(clientX, clientY);
     if (
-      clientX < 0 ||
-      clientY < 0 ||
-      clientX > viewportWidth ||
-      clientY > viewportHeight
+      pointer.clientX < 0 ||
+      pointer.clientY < 0 ||
+      pointer.clientX > pointer.viewportWidth ||
+      pointer.clientY > pointer.viewportHeight
     ) {
       return false;
     }
@@ -1118,10 +1140,10 @@ export function useHighlights({
     if (!container) return true;
     const containerRect = container.getBoundingClientRect();
     return (
-      clientX >= containerRect.left - 1 &&
-      clientX <= containerRect.right + 1 &&
-      clientY >= containerRect.top - 1 &&
-      clientY <= containerRect.bottom + 1
+      pointer.clientX >= containerRect.left - 2 &&
+      pointer.clientX <= containerRect.right + 2 &&
+      pointer.clientY >= containerRect.top - 2 &&
+      pointer.clientY <= containerRect.bottom + 2
     );
   };
 
@@ -1139,26 +1161,24 @@ export function useHighlights({
       drag.entry.iframeEl ??
       resolveSelectionIframe(drag.entry.contents, drag.entry.doc);
     if (!iframeEl) return null;
+    const pointer = normalizeSelectionDragPointer(clientX, clientY);
     const containerRect = container.getBoundingClientRect();
     const iframeRect = iframeEl.getBoundingClientRect();
-    const left = Math.max(containerRect.left, iframeRect.left);
-    const right = Math.min(containerRect.right, iframeRect.right);
     const top = Math.max(containerRect.top, iframeRect.top);
     const bottom = Math.min(containerRect.bottom, iframeRect.bottom);
-    if (right - left <= 0 || bottom - top <= 0) return null;
-    if (clientY < top - 12 || clientY > bottom + 12) return null;
-    if (clientX < left - 1 || clientX > right + 1) return null;
-    if (clientX >= right - PAGED_EDGE_ZONE_PX) {
-      return {
-        direction: "next",
-        edgeOffset: Math.max(0, containerRect.right - right),
-      };
+    if (bottom <= top) return null;
+    if (pointer.clientY < top - 12 || pointer.clientY > bottom + 12) {
+      return null;
     }
-    if (clientX <= left + PAGED_EDGE_ZONE_PX) {
-      return {
-        direction: "prev",
-        edgeOffset: Math.max(0, left - containerRect.left),
-      };
+    const left = containerRect.left;
+    const right = containerRect.right;
+    if (right <= left) return null;
+    const edgeX = Math.max(left, Math.min(right, pointer.clientX));
+    if (edgeX >= right - PAGED_EDGE_ZONE_PX) {
+      return { direction: "next", edgeOffset: 0 };
+    }
+    if (edgeX <= left + PAGED_EDGE_ZONE_PX) {
+      return { direction: "prev", edgeOffset: 0 };
     }
     return null;
   };
@@ -1407,12 +1427,15 @@ export function useHighlights({
   ) => {
     const drag = selectionDragRef.current;
     if (!drag || drag.kind !== "handle" || drag.edge !== edge) return;
-    drag.lastClientX = clientX;
-    drag.lastClientY = clientY;
+    const pointer = normalizeSelectionDragPointer(clientX, clientY);
+    const pointerX = pointer.clientX;
+    const pointerY = pointer.clientY;
+    drag.lastClientX = pointerX;
+    drag.lastClientY = pointerY;
     if (!drag.hasMoved) {
       const distance = Math.hypot(
-        clientX - drag.pointerStartX,
-        clientY - drag.pointerStartY,
+        pointerX - drag.pointerStartX,
+        pointerY - drag.pointerStartY,
       );
       if (distance < drag.moveThreshold) return;
       drag.hasMoved = true;
@@ -1423,8 +1446,8 @@ export function useHighlights({
       setDeleteMenu(null);
       setContextCardAnchor(null);
     }
-    applySelectionDragPoint(drag, clientX, clientY);
-    updateSelectionEdgeAutoTurn(drag, clientX, clientY);
+    applySelectionDragPoint(drag, pointerX, pointerY);
+    updateSelectionEdgeAutoTurn(drag, pointerX, pointerY);
   };
 
   const endSelectionHandleDrag = (
@@ -1444,13 +1467,14 @@ export function useHighlights({
       selectionDragRef.current = null;
       return;
     }
-    drag.lastClientX = clientX;
-    drag.lastClientY = clientY;
+    const pointer = normalizeSelectionDragPointer(clientX, clientY);
+    drag.lastClientX = pointer.clientX;
+    drag.lastClientY = pointer.clientY;
     if (cancelled) {
       drag.entry.range = drag.originalRange.cloneRange();
       customSelectionRef.current = drag.entry;
     } else {
-      applySelectionDragPoint(drag, clientX, clientY);
+      applySelectionDragPoint(drag, drag.lastClientX, drag.lastClientY);
     }
     const entry = customSelectionRef.current ?? drag.entry;
     let text = entry.range.toString().trim();
@@ -1517,29 +1541,35 @@ export function useHighlights({
     clientY: number,
   ) => {
     if (readingModeRef.current !== "paginated") return;
+    const pointer = normalizeSelectionDragPointer(clientX, clientY);
+    const pointerX = pointer.clientX;
+    const pointerY = pointer.clientY;
+    const existing = selectionDragRef.current;
+    if (existing && existing.kind !== "mouse") return;
+    if (existing?.activated) {
+      // Once an edge turn promotes the drag to a custom selection, the native
+      // range is cleared. Keep tracking pointer movement anyway so leaving the
+      // edge still cancels the repeat turn while the button is held.
+      existing.lastClientX = pointerX;
+      existing.lastClientY = pointerY;
+      applySelectionDragPoint(existing, pointerX, pointerY);
+      updateSelectionEdgeAutoTurn(existing, pointerX, pointerY);
+      return;
+    }
     if (!doc) return;
     const sel = doc.defaultView?.getSelection();
     const nativeRange =
       sel && !sel.isCollapsed && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
     const text = nativeRange ? nativeRange.toString().trim() : "";
-    const existing = selectionDragRef.current;
     if (!nativeRange || !text) {
-      if (existing && existing.kind === "mouse" && !existing.activated) {
+      if (existing) {
         existing.cancelled = true;
         clearSelectionEdgeHold(existing);
         selectionDragRef.current = null;
       }
       return;
     }
-    if (existing && existing.kind !== "mouse") return;
-    if (existing?.activated) {
-      existing.lastClientX = clientX;
-      existing.lastClientY = clientY;
-      applySelectionDragPoint(existing, clientX, clientY);
-      updateSelectionEdgeAutoTurn(existing, clientX, clientY);
-      return;
-    }
-    let drag = existing ?? null;
+    let drag = existing;
     if (!drag) {
       const targetContents = contents ?? getContentsForDoc(doc);
       const iframeEl = resolveSelectionIframe(targetContents, doc);
@@ -1557,15 +1587,15 @@ export function useHighlights({
         fixedNode: nativeRange.startContainer,
         fixedOffset: nativeRange.startOffset,
         originalRange: nativeRange.cloneRange(),
-        pointerStartX: clientX,
-        pointerStartY: clientY,
+        pointerStartX: pointerX,
+        pointerStartY: pointerY,
         offsetX: 0,
         offsetY: 0,
         moveThreshold: 0,
         hasMoved: true,
         movingSide: null,
-        lastClientX: clientX,
-        lastClientY: clientY,
+        lastClientX: pointerX,
+        lastClientY: pointerY,
         edgeDir: null,
         edgeBlockedDir: null,
         edgeTimer: null,
@@ -1581,10 +1611,10 @@ export function useHighlights({
       selectionDragRef.current = drag;
     } else {
       drag.nativeRange = nativeRange.cloneRange();
-      drag.lastClientX = clientX;
-      drag.lastClientY = clientY;
+      drag.lastClientX = pointerX;
+      drag.lastClientY = pointerY;
     }
-    updateSelectionEdgeAutoTurn(drag, clientX, clientY);
+    updateSelectionEdgeAutoTurn(drag, pointerX, pointerY);
   };
 
   const finishMouseSelectionDrag = (
@@ -1594,11 +1624,25 @@ export function useHighlights({
   ): "none" | "cancelled" | "finalized" => {
     const drag = selectionDragRef.current;
     if (!drag || drag.kind !== "mouse") return "none";
-    if (typeof clientX === "number" && Number.isFinite(clientX)) {
-      drag.lastClientX = clientX;
-    }
-    if (typeof clientY === "number" && Number.isFinite(clientY)) {
-      drag.lastClientY = clientY;
+    if (
+      (typeof clientX === "number" && Number.isFinite(clientX)) ||
+      (typeof clientY === "number" && Number.isFinite(clientY))
+    ) {
+      const nextX =
+        typeof clientX === "number" && Number.isFinite(clientX)
+          ? clientX
+          : drag.lastClientX;
+      const nextY =
+        typeof clientY === "number" && Number.isFinite(clientY)
+          ? clientY
+          : drag.lastClientY;
+      const pointer = normalizeSelectionDragPointer(nextX, nextY);
+      if (typeof clientX === "number" && Number.isFinite(clientX)) {
+        drag.lastClientX = pointer.clientX;
+      }
+      if (typeof clientY === "number" && Number.isFinite(clientY)) {
+        drag.lastClientY = pointer.clientY;
+      }
     }
     drag.cancelled = true;
     clearSelectionEdgeHold(drag);
@@ -1743,11 +1787,12 @@ export function useHighlights({
   const moveTouchSelectionDrag = (clientX: number, clientY: number) => {
     const drag = selectionDragRef.current;
     if (!drag || drag.kind !== "touch" || drag.cancelled) return;
+    const pointer = normalizeSelectionDragPointer(clientX, clientY);
     drag.hasMoved = true;
-    drag.lastClientX = clientX;
-    drag.lastClientY = clientY;
-    applySelectionDragPoint(drag, clientX, clientY);
-    updateSelectionEdgeAutoTurn(drag, clientX, clientY);
+    drag.lastClientX = pointer.clientX;
+    drag.lastClientY = pointer.clientY;
+    applySelectionDragPoint(drag, pointer.clientX, pointer.clientY);
+    updateSelectionEdgeAutoTurn(drag, pointer.clientX, pointer.clientY);
   };
 
   const endTouchSelectionDrag = (): boolean => {
