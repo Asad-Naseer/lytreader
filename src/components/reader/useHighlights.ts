@@ -77,8 +77,8 @@ interface ActiveHighlightEdit {
 }
 
 const PAGED_EDGE_ZONE_PX = 32;
-const PAGED_EDGE_FIRST_TURN_MS = 5000;
-const PAGED_EDGE_REPEAT_TURN_MS = 3000;
+const PAGED_EDGE_FIRST_TURN_MS = 3000;
+const PAGED_EDGE_REPEAT_TURN_MS = 1500;
 
 interface SelectionEdgeTurnTarget {
   direction: "prev" | "next";
