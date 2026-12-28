@@ -2,7 +2,7 @@
 
 A minimal, local-first EPUB reader featuring Paged & Scrolled modes, 9 themes, offline PWA support, Dropbox sync, an offline dictionary, and neural Read Aloud.
 
-https://github.com/user-attachments/assets/df471eff-dffd-42a1-9b80-a51c0aeb5e37
+https://github.com/user-attachments/assets/19e4b915-eff9-4020-a797-39f3bbad0f04
 
 ## Download / Try Online
 
