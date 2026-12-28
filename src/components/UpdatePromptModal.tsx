@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { isAndroid, registerBackHandler } from "../platform";
 import type { AppUpdaterController } from "../platform/useAppUpdater";
 import type { ShelfTheme } from "../theme";
+import { useBackdropDismiss } from "../utils/backdropDismiss";
 
 interface UpdatePromptModalProps {
   theme: ShelfTheme;
@@ -22,6 +23,8 @@ export default function UpdatePromptModal({
       return true;
     });
   }, [promptOpen, dismissPrompt]);
+
+  const backdropDismissProps = useBackdropDismiss(dismissPrompt);
 
   if (!promptOpen) return null;
 
@@ -53,7 +56,7 @@ export default function UpdatePromptModal({
 
   return (
     <div
-      onClick={dismissPrompt}
+      {...backdropDismissProps}
       className={`theme-${theme} fixed inset-0 z-[90] neo-overlay p-4 flex items-center justify-center`}
       style={{
         paddingTop: "max(1rem, env(safe-area-inset-top))",

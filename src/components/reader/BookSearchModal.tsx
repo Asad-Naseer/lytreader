@@ -7,6 +7,7 @@ import {
   normalizeSearchText,
   searchSectionForMatches,
 } from "./readerSearch";
+import { useBackdropDismiss } from "../../utils/backdropDismiss";
 
 interface BookSearchModalProps {
   book: any;
@@ -91,6 +92,7 @@ export default function BookSearchModal({
   const prevSearchQueryRef = useRef<string>(searchQuery);
   const onSelectResultRef = useRef(onSelectResult);
   onSelectResultRef.current = onSelectResult;
+  const backdropDismissProps = useBackdropDismiss(onClose);
 
   const handleSelectResult = useCallback(
     (cfi: string) => onSelectResultRef.current(cfi),
@@ -316,7 +318,7 @@ export default function BookSearchModal({
 
   return (
     <div
-      onClick={onClose}
+      {...backdropDismissProps}
       className="absolute inset-0 z-30 flex items-center justify-center neo-overlay p-4"
     >
       <div

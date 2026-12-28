@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { NoteModalState } from "./readerUtils";
+import { useBackdropDismiss } from "../../utils/backdropDismiss";
 
 interface HighlightNoteModalProps {
   noteModal: NoteModalState;
@@ -17,6 +18,7 @@ export default function HighlightNoteModal({
 }: HighlightNoteModalProps) {
   const [noteDraft, setNoteDraft] = useState<string>(noteModal.initialNote);
   const noteTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const backdropDismissProps = useBackdropDismiss(onClose);
 
   useEffect(() => {
     setNoteDraft(noteModal.initialNote);
@@ -28,7 +30,7 @@ export default function HighlightNoteModal({
 
   return (
     <div
-      onClick={onClose}
+      {...backdropDismissProps}
       className="absolute inset-0 z-30 flex items-center justify-center neo-overlay p-4"
     >
       <div

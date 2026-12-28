@@ -13,6 +13,7 @@ import Shelf from "./components/Shelf.tsx";
 import localforage from "localforage";
 import UpdatePromptModal from "./components/UpdatePromptModal";
 import ThemeModal from "./components/ThemeModal";
+import WebInstallModal from "./components/WebInstallModal";
 import AppDialogHost from "./components/AppDialogHost";
 import ThemeParticles from "./components/ThemeParticles";
 import { showAppConfirm } from "./utils/appDialog";
@@ -48,6 +49,16 @@ import {
 } from "./utils/dropbox";
 import { extractEpubCover, isValidImageDataUrl } from "./utils/cover";
 import {
+  HIGHLIGHT_COLOR_ORDER_KEY,
+  normalizeHighlightColorOrder,
+  type HighlightColor,
+} from "./utils/highlightColors";
+import {
+  detectWebInstallTarget,
+  downloadWebNativeApp,
+  type WebInstallTarget,
+} from "./utils/webInstall";
+import {
   syncWithDropbox,
   deleteBookLocally,
   touchBookLastOpenedMeta,
@@ -80,6 +91,7 @@ export interface ReaderSyncUpdate {
   progressCfi?: string;
   highlightsUpdated?: boolean;
   theme?: ShelfTheme;
+  highlightColorOrder?: HighlightColor[];
 }
 
 interface SyncToastState {
@@ -213,6 +225,16 @@ function App() {
     useState<DarkShelfTheme>("dark");
   const [showKeybinds, setShowKeybinds] = useState<boolean>(false);
   const [showThemeModal, setShowThemeModal] = useState<boolean>(false);
+  const [highlightColorOrder, setHighlightColorOrder] = useState<
+    HighlightColor[]
+  >(() => normalizeHighlightColorOrder(null));
+  const webInstallTarget = useMemo<WebInstallTarget | null>(
+    () => detectWebInstallTarget(),
+    [],
+  );
+  const [showWebInstallModal, setShowWebInstallModal] = useState<boolean>(
+    () => webInstallTarget !== null,
+  );
 
   const [isLoggedInDropbox, setIsLoggedInDropbox] = useState<boolean>(false);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
@@ -453,6 +475,13 @@ function App() {
           void localforage.setItem(LEGACY_LAST_DARK_THEME_KEY, nextTheme);
         }
       }
+      if (result.appliedChanges.highlightColorOrder) {
+        setHighlightColorOrder(
+          normalizeHighlightColorOrder(
+            result.appliedChanges.highlightColorOrder,
+          ),
+        );
+      }
 
       const deletedSet = new Set(result.deletedBookIds);
       setBooks((prev) => {
@@ -493,13 +522,16 @@ function App() {
       if (currentActive) {
         const bookUpdate = result.appliedChanges.bookUpdates[currentActive.id];
         const hasThemeUpdate = result.appliedChanges.theme !== undefined;
+        const hasColorOrderUpdate =
+          result.appliedChanges.highlightColorOrder !== undefined;
         const hasProgressUpdate = bookUpdate?.progressCfi !== undefined;
         const hasHighlightsUpdate = Boolean(bookUpdate?.highlightsUpdated);
 
         if (
           hasProgressUpdate ||
           hasHighlightsUpdate ||
-          hasThemeUpdate
+          hasThemeUpdate ||
+          hasColorOrderUpdate
         ) {
           setReaderSyncUpdate({
             id: ++readerSyncIdRef.current,
@@ -510,6 +542,12 @@ function App() {
             ...(hasHighlightsUpdate ? { highlightsUpdated: true } : {}),
             ...(hasThemeUpdate
               ? { theme: result.appliedChanges.theme }
+              : {}),
+            ...(hasColorOrderUpdate
+              ? {
+                  highlightColorOrder:
+                    result.appliedChanges.highlightColorOrder,
+                }
               : {}),
           });
         }
@@ -582,6 +620,7 @@ function App() {
           savedLightTheme,
           savedDarkTheme,
           savedLegacyDarkTheme,
+          savedHighlightColorOrder,
         ] = await Promise.all([
           localforage.keys(),
           localforage.getItem<ShelfTheme>(THEME_KEY),
@@ -589,6 +628,7 @@ function App() {
           localforage.getItem<LightShelfTheme>(SELECTED_LIGHT_THEME_KEY),
           localforage.getItem<DarkShelfTheme>(SELECTED_DARK_THEME_KEY),
           localforage.getItem<DarkShelfTheme>(LEGACY_LAST_DARK_THEME_KEY),
+          localforage.getItem<unknown>(HIGHLIGHT_COLOR_ORDER_KEY),
         ]);
 
         if (!active) return;
@@ -615,13 +655,20 @@ function App() {
           void localforage.removeItem(LEGACY_SHELF_THEME_KEY);
         }
         if (!active) return;
+        const resolvedHighlightColorOrder =
+          normalizeHighlightColorOrder(savedHighlightColorOrder);
         setTheme(resolvedTheme);
         setSelectedLightTheme(resolvedLight);
         setSelectedDarkTheme(resolvedDark);
+        setHighlightColorOrder(resolvedHighlightColorOrder);
         void localforage.setItem(THEME_KEY, resolvedTheme);
         void localforage.setItem(SELECTED_LIGHT_THEME_KEY, resolvedLight);
         void localforage.setItem(SELECTED_DARK_THEME_KEY, resolvedDark);
         void localforage.setItem(LEGACY_LAST_DARK_THEME_KEY, resolvedDark);
+        void localforage.setItem(
+          HIGHLIGHT_COLOR_ORDER_KEY,
+          resolvedHighlightColorOrder,
+        );
 
         const [savedSummaries, { timestamps, pinnedIds: pinned }, stats] =
           await Promise.all([
@@ -752,6 +799,21 @@ function App() {
     void localforage.setItem(THEME_KEY, next);
     void touchSettingsMeta("theme");
   }, [theme, selectedLightTheme, selectedDarkTheme]);
+
+  const handleHighlightColorOrderChange = useCallback(
+    (nextOrder: HighlightColor[]) => {
+      const normalized = normalizeHighlightColorOrder(nextOrder);
+      setHighlightColorOrder(normalized);
+      void localforage.setItem(HIGHLIGHT_COLOR_ORDER_KEY, normalized);
+      void touchSettingsMeta("highlightColorOrder");
+    },
+    [],
+  );
+
+  const handleInstallNativeApp = useCallback(async () => {
+    if (!webInstallTarget) return;
+    await downloadWebNativeApp(webInstallTarget);
+  }, [webInstallTarget]);
 
   const handleReaderThemeChange = useCallback(
     (nextTheme: ShelfTheme) => {
@@ -1126,6 +1188,8 @@ function App() {
             onConnectDropbox={handleConnectDropbox}
             onOpenKeybinds={handleOpenKeybinds}
             updater={updater}
+            webInstallTarget={webInstallTarget}
+            onInstallNativeApp={handleInstallNativeApp}
           />
 
           <Shelf
@@ -1224,7 +1288,9 @@ function App() {
             initialTheme={theme}
             selectedLightTheme={selectedLightTheme}
             selectedDarkTheme={selectedDarkTheme}
+            highlightColorOrder={highlightColorOrder}
             onThemeChange={handleReaderThemeChange}
+            onHighlightColorOrderChange={handleHighlightColorOrderChange}
           />
         </Suspense>
       ) : (
@@ -1247,6 +1313,14 @@ function App() {
       />
 
       <UpdatePromptModal theme={theme} updater={updater} />
+      {showWebInstallModal && webInstallTarget && (
+        <WebInstallModal
+          theme={theme}
+          target={webInstallTarget}
+          onInstall={handleInstallNativeApp}
+          onClose={() => setShowWebInstallModal(false)}
+        />
+      )}
       <AppDialogHost theme={theme} />
       <InAppBrowserBar theme={theme} />
     </>

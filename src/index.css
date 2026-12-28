@@ -632,6 +632,13 @@ html:not(.using-touch) .neo-option--selected:hover {
   will-change: transform;
 }
 
+.neo-dict-selectable,
+.neo-dict-selectable * {
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  -webkit-touch-callout: none !important;
+}
+
 .neo-selection-highlight {
   position: absolute;
   background-color: var(--neo-accent);

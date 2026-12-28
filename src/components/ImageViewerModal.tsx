@@ -113,6 +113,7 @@ export default function ImageViewerModal({
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
   const longPressFiredRef = useRef(false);
+  const backdropClosePendingRef = useRef(false);
   const lastPointerTypeRef = useRef<string>("mouse");
   const lastTouchAtRef = useRef<number>(0);
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -233,6 +234,7 @@ export default function ImageViewerModal({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === "mouse" && e.button !== 0) return;
+    backdropClosePendingRef.current = false;
     if (menu) setMenu(null);
 
     lastPointerTypeRef.current = e.pointerType;
@@ -397,9 +399,16 @@ export default function ImageViewerModal({
         !wasLongPress &&
         !drag.startedOnImage
       ) {
-        onCloseRef.current();
+        backdropClosePendingRef.current = true;
       }
     }
+  };
+
+  const handleBackdropClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!backdropClosePendingRef.current) return;
+    backdropClosePendingRef.current = false;
+    e.stopPropagation();
+    onCloseRef.current();
   };
 
   const handleContextMenu = (e: React.MouseEvent) => {
@@ -502,6 +511,7 @@ export default function ImageViewerModal({
       role="dialog"
       aria-modal="true"
       aria-label="Image viewer"
+      onClick={handleBackdropClick}
     >
       <div
         ref={stageRef}

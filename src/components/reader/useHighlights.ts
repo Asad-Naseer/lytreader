@@ -109,6 +109,7 @@ interface UseHighlightsParams {
   };
   showSidebar: boolean;
   sidebarTab: "toc" | "highlights" | "photos";
+  highlightColorOrder: HighlightColor[];
   clearPendingBarToggleTimer: () => void;
   onPrepareNoteOverlay: () => void;
   onCloseNoteOverlay: (closeFn: () => void) => void;
@@ -264,11 +265,15 @@ export function useHighlights({
   canTurnPaginatedPageWithinChapterRef,
   showSidebar,
   sidebarTab,
+  highlightColorOrder,
   clearPendingBarToggleTimer,
   onPrepareNoteOverlay,
   onCloseNoteOverlay,
 }: UseHighlightsParams) {
   const bookHighlightsKey = `highlights-${bookId}`;
+  const defaultHighlightColor = highlightColorOrder[0] ?? "blue";
+  const defaultHighlightColorRef = useRef<HighlightColor>(defaultHighlightColor);
+  defaultHighlightColorRef.current = defaultHighlightColor;
 
   const [selectionText, setSelectionText] = useState<string>("");
   const [highlightsList, setHighlightsList] = useState<HighlightItem[]>([]);
@@ -2268,7 +2273,10 @@ export function useHighlights({
     return { text, chapter, percentage };
   };
 
-  const finalizeHighlight = async (cfiRange: string) => {
+  const finalizeHighlight = async (
+    cfiRange: string,
+    color: HighlightColor = defaultHighlightColorRef.current,
+  ) => {
     if (!renditionRef.current || !bookRef.current) return;
 
     const { text, chapter, percentage } =
@@ -2283,7 +2291,7 @@ export function useHighlights({
         text: text,
         chapter,
         percentage,
-        color: "blue",
+        color,
         createdAt: Date.now(),
       };
       existingHighlights.push(newHighlight);
@@ -2703,9 +2711,10 @@ export function useHighlights({
       return;
     }
 
-    attachHighlightAnnotation(activeRendition, cfi, "blue");
+    const defaultColor = defaultHighlightColorRef.current;
+    attachHighlightAnnotation(activeRendition, cfi, defaultColor);
 
-    const savePromise = finalizeHighlight(cfi).finally(() => {
+    const savePromise = finalizeHighlight(cfi, defaultColor).finally(() => {
       if (pendingHighlightSaveRef.current.get(cfi) === savePromise) {
         pendingHighlightSaveRef.current.delete(cfi);
       }
@@ -2716,7 +2725,7 @@ export function useHighlights({
     setDeleteMenu({
       cfi,
       hasNote: false,
-      color: "blue",
+      color: defaultColor,
       showColors: true,
     });
   };

@@ -117,6 +117,9 @@ export function useReaderSync({
       ...(existing.highlightsUpdated || incoming.highlightsUpdated
         ? { highlightsUpdated: true }
         : {}),
+      ...(incoming.highlightColorOrder
+        ? { highlightColorOrder: incoming.highlightColorOrder }
+        : {}),
     };
   };
 
@@ -134,6 +137,10 @@ export function useReaderSync({
       syncAppliedThemeRef.current = true;
       setTheme(update.theme);
       updatedItems.push("theme");
+    }
+
+    if (update.highlightColorOrder) {
+      updatedItems.push("highlight colors");
     }
 
     if (update.highlightsUpdated) {

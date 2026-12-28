@@ -11,6 +11,7 @@ import {
   getDictionarySnapshot,
   useDictionaryState,
 } from "../dictionary/store";
+import { useBackdropDismiss } from "../utils/backdropDismiss";
 
 interface DictionaryPromptModalProps {
   theme: ShelfTheme;
@@ -33,6 +34,10 @@ export default function DictionaryPromptModal({
 
   const isDownloading = state.phase === "downloading";
   const isError = state.phase === "error";
+  const backdropDismissProps = useBackdropDismiss(
+    onCancel,
+    busy || isDownloading,
+  );
 
   useEffect(() => {
     return registerBackHandler(() => {
@@ -103,11 +108,8 @@ export default function DictionaryPromptModal({
 
   return (
     <div
-      onPointerDown={(event) => {
-        if (event.button !== 0) return;
-        handleRequestClose();
-      }}
-      className={`theme-${theme} fixed inset-0 z-[80] neo-overlay p-4 flex items-center justify-center`}
+      {...backdropDismissProps}
+      className={`theme-${theme} fixed inset-0 z-[85] neo-overlay p-4 flex items-center justify-center`}
       style={{
         paddingTop: "max(1rem, env(safe-area-inset-top))",
         paddingBottom: "max(1rem, var(--neo-safe-bottom))",

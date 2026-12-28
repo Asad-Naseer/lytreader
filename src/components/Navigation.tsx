@@ -19,6 +19,11 @@ import type { Book, BookSummary, ShelfTheme } from "../App";
 import ThemeHoldButton from "./ThemeHoldButton";
 import DictionarySection from "./DictionarySection";
 import { showAppAlert, showAppConfirm } from "../utils/appDialog";
+import {
+  getWebInstallLabel,
+  type WebInstallTarget,
+} from "../utils/webInstall";
+import { useBackdropDismiss } from "../utils/backdropDismiss";
 
 interface NavigationProps {
   setBooks: React.Dispatch<React.SetStateAction<BookSummary[]>>;
@@ -35,6 +40,8 @@ interface NavigationProps {
   onConnectDropbox: () => void | Promise<void>;
   onOpenKeybinds: () => void;
   updater: AppUpdaterController;
+  webInstallTarget: WebInstallTarget | null;
+  onInstallNativeApp: () => void | Promise<void>;
 }
 
 interface KeybindsModalProps {
@@ -70,6 +77,8 @@ export function KeybindsModal({ isOpen, onClose, theme }: KeybindsModalProps) {
       return true;
     });
   }, [isOpen, onClose]);
+
+  const backdropDismissProps = useBackdropDismiss(onClose, !isOpen);
 
   if (!isOpen) return null;
 
@@ -139,7 +148,7 @@ export function KeybindsModal({ isOpen, onClose, theme }: KeybindsModalProps) {
 
   return (
     <div
-      onClick={onClose}
+      {...backdropDismissProps}
       className={`theme-${theme} fixed inset-0 z-[60] neo-overlay p-4 flex items-center justify-center`}
       style={{
         paddingTop: "max(1rem, env(safe-area-inset-top))",
@@ -221,6 +230,8 @@ function Navigation({
   onConnectDropbox,
   onOpenKeybinds,
   updater,
+  webInstallTarget,
+  onInstallNativeApp,
 }: NavigationProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const restoreInputRef = useRef<HTMLInputElement>(null);
@@ -633,6 +644,38 @@ function Navigation({
 
             {/* Sidebar Body */}
             <div className="neo-scroll flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 space-y-5 bg-neo-surface">
+              {/* Native App Install (web only) */}
+              {webInstallTarget && (
+                <div className="space-y-2">
+                  <p className="neo-label px-1">Native App</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowSidebar(false);
+                      void onInstallNativeApp();
+                    }}
+                    className="neo-btn neo-btn--start w-full"
+                  >
+                    <svg
+                      className="w-4 h-4 shrink-0"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                      <polyline points="7 10 12 15 17 10" />
+                      <line x1="12" y1="15" x2="12" y2="3" />
+                    </svg>
+                    <span className="truncate">
+                      {getWebInstallLabel(webInstallTarget)}
+                    </span>
+                  </button>
+                </div>
+              )}
+
               {/* Library Section */}
               <div className="space-y-2">
                 <p className="neo-label px-1">Library</p>

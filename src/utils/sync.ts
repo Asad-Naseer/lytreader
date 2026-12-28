@@ -2,6 +2,12 @@ import localforage from "localforage";
 import type { Dropbox, files } from "dropbox";
 import type { Book, BookSummary } from "../App";
 import { isShelfTheme, type ShelfTheme } from "../theme";
+import {
+  HIGHLIGHT_COLOR_ORDER_KEY,
+  isHighlightColor,
+  normalizeHighlightColorOrder,
+  type HighlightColor,
+} from "./highlightColors";
 import { extractEpubDetails } from "./cover";
 import {
   getDropboxClient,
@@ -27,7 +33,7 @@ export const toBookSummary = (book: Book): BookSummary => ({
   byteLength: book.data?.byteLength ?? book.byteLength ?? 0,
 });
 
-export type HighlightColor = "blue" | "yellow" | "orange" | "pink";
+export type { HighlightColor } from "./highlightColors";
 
 export interface BookDailyStat {
   date: string; // YYYY-MM-DD (local date)
@@ -75,6 +81,10 @@ export interface SyncSettings {
     value: ShelfTheme;
     updatedAt: number;
   };
+  highlightColorOrder?: {
+    value: HighlightColor[];
+    updatedAt: number;
+  };
 }
 
 export interface CloudData {
@@ -92,6 +102,7 @@ interface LocalSyncMeta {
   progressUpdatedAt: Record<string, number>;
   deletedHighlights: Record<string, Record<string, number>>;
   themeUpdatedAt: number;
+  highlightColorOrderUpdatedAt: number;
 }
 
 interface StoredHighlightItem {
@@ -114,6 +125,7 @@ export interface SyncBookUpdates {
 
 export interface SyncAppliedChanges {
   theme?: ShelfTheme;
+  highlightColorOrder?: HighlightColor[];
   bookUpdates: Record<string, SyncBookUpdates>;
 }
 
@@ -127,12 +139,7 @@ export interface SyncResult {
 }
 
 const normalizeHighlightColor = (color: unknown): HighlightColor | undefined =>
-  color === "blue" ||
-  color === "yellow" ||
-  color === "orange" ||
-  color === "pink"
-    ? color
-    : undefined;
+  isHighlightColor(color) ? color : undefined;
 
 // Serialize local sync-meta and reading-stats updates so rapid scrolled `relocated` events never race
 let metaWriteQueue: Promise<void> = Promise.resolve();
@@ -166,6 +173,7 @@ const getSyncMeta = async (): Promise<LocalSyncMeta> => {
     progressUpdatedAt: { ...(saved?.progressUpdatedAt ?? {}) },
     deletedHighlights: { ...(saved?.deletedHighlights ?? {}) },
     themeUpdatedAt: saved?.themeUpdatedAt ?? 0,
+    highlightColorOrderUpdatedAt: saved?.highlightColorOrderUpdatedAt ?? 0,
   };
 };
 
@@ -493,11 +501,15 @@ export const clearHighlightTombstone = (
   });
 };
 
-export const touchSettingsMeta = (setting: "theme"): Promise<void> => {
+export const touchSettingsMeta = (
+  setting: "theme" | "highlightColorOrder",
+): Promise<void> => {
   const now = Date.now();
   return updateSyncMeta((meta) => {
     if (setting === "theme") {
       meta.themeUpdatedAt = now;
+    } else if (setting === "highlightColorOrder") {
+      meta.highlightColorOrderUpdatedAt = now;
     }
   });
 };
@@ -625,6 +637,7 @@ const buildLocalCloudData = async (): Promise<{
   const localHighlights: Record<string, StoredHighlightItem[]> = {};
   const localStats: Record<string, BookDailyStat[]> = {};
   let localTheme: ShelfTheme | null = null;
+  let localHighlightColorOrder: HighlightColor[] | null = null;
 
   const [summaries] = await Promise.all([
     getBookSummaries(keys),
@@ -646,6 +659,11 @@ const buildLocalCloudData = async (): Promise<{
         } else if (key === "reader-theme") {
           const th = await localforage.getItem<ShelfTheme>(key);
           if (isShelfTheme(th)) localTheme = th;
+        } else if (key === HIGHLIGHT_COLOR_ORDER_KEY) {
+          const order = await localforage.getItem(key);
+          if (Array.isArray(order)) {
+            localHighlightColorOrder = normalizeHighlightColorOrder(order);
+          }
         }
       }),
     ),
@@ -762,6 +780,12 @@ const buildLocalCloudData = async (): Promise<{
       updatedAt: meta.themeUpdatedAt ?? 0,
     };
   }
+  if (localHighlightColorOrder !== null) {
+    settings.highlightColorOrder = {
+      value: localHighlightColorOrder,
+      updatedAt: meta.highlightColorOrderUpdatedAt ?? 0,
+    };
+  }
 
   return {
     localData: {
@@ -859,6 +883,20 @@ const mergeCloudData = (
       settings.theme = l;
     } else {
       settings.theme = l.updatedAt > r.updatedAt ? l : r;
+    }
+  }
+  if (
+    local.settings.highlightColorOrder ||
+    remote.settings?.highlightColorOrder
+  ) {
+    const l = local.settings.highlightColorOrder;
+    const r = remote.settings?.highlightColorOrder;
+    const picked = !l ? r : !r ? l : l.updatedAt > r.updatedAt ? l : r;
+    if (picked) {
+      settings.highlightColorOrder = {
+        value: normalizeHighlightColorOrder(picked.value),
+        updatedAt: picked.updatedAt ?? 0,
+      };
     }
   }
 
@@ -1063,9 +1101,15 @@ const applyMergedStateLocally = (
   appliedChanges: SyncAppliedChanges;
 }> =>
   runSerializedForSyncApply(async () => {
-    const [freshMeta, freshTheme, existingKeysList] = await Promise.all([
+    const [
+      freshMeta,
+      freshTheme,
+      freshHighlightColorOrderRaw,
+      existingKeysList,
+    ] = await Promise.all([
       getSyncMeta(),
       localforage.getItem<ShelfTheme>("reader-theme"),
+      localforage.getItem(HIGHLIGHT_COLOR_ORDER_KEY),
       localforage.keys(),
     ]);
     const existingKeys = new Set(existingKeysList);
@@ -1078,6 +1122,8 @@ const applyMergedStateLocally = (
       progressUpdatedAt: {},
       deletedHighlights: {},
       themeUpdatedAt: freshMeta.themeUpdatedAt,
+      highlightColorOrderUpdatedAt:
+        freshMeta.highlightColorOrderUpdatedAt,
     };
 
     const appliedChanges: SyncAppliedChanges = {
@@ -1093,6 +1139,29 @@ const applyMergedStateLocally = (
         if (merged.settings.theme.value !== freshTheme) {
           await localforage.setItem("reader-theme", merged.settings.theme.value);
           appliedChanges.theme = merged.settings.theme.value;
+        }
+      }
+    }
+
+    if (merged.settings.highlightColorOrder) {
+      const mergedOrder = normalizeHighlightColorOrder(
+        merged.settings.highlightColorOrder.value,
+      );
+      const mergedOrderTs =
+        merged.settings.highlightColorOrder.updatedAt ?? 0;
+      if (
+        freshMeta.highlightColorOrderUpdatedAt > mergedOrderTs
+      ) {
+        newMeta.highlightColorOrderUpdatedAt =
+          freshMeta.highlightColorOrderUpdatedAt;
+      } else {
+        newMeta.highlightColorOrderUpdatedAt = mergedOrderTs;
+        const freshOrder = normalizeHighlightColorOrder(
+          freshHighlightColorOrderRaw,
+        );
+        if (!canonicalEqual(mergedOrder, freshOrder)) {
+          await localforage.setItem(HIGHLIGHT_COLOR_ORDER_KEY, mergedOrder);
+          appliedChanges.highlightColorOrder = mergedOrder;
         }
       }
     }
@@ -1386,6 +1455,9 @@ const mergeAppliedChanges = (
   if (next.theme !== undefined) {
     target.theme = next.theme;
   }
+  if (next.highlightColorOrder !== undefined) {
+    target.highlightColorOrder = next.highlightColorOrder;
+  }
   for (const [bookId, upd] of Object.entries(next.bookUpdates)) {
     const prev = target.bookUpdates[bookId] ?? {};
     target.bookUpdates[bookId] = {
@@ -1429,6 +1501,7 @@ const syncMetadataFile = async (dbx: Dropbox): Promise<{
 
     const hasAppliedLocalChanges =
       combinedAppliedChanges.theme !== undefined ||
+      combinedAppliedChanges.highlightColorOrder !== undefined ||
       Object.keys(combinedAppliedChanges.bookUpdates).length > 0 ||
       combinedDeletedBookIds.size > 0;
 

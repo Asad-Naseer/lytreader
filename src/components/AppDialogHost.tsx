@@ -6,6 +6,7 @@ import {
   settleAppDialog,
   subscribeAppDialog,
 } from "../utils/appDialog";
+import { useBackdropDismiss } from "../utils/backdropDismiss";
 
 interface AppDialogHostProps {
   theme: ShelfTheme;
@@ -26,14 +27,16 @@ export default function AppDialogHost({ theme }: AppDialogHostProps) {
     });
   }, [dialog]);
 
+  const backdropDismissProps = useBackdropDismiss(
+    () => settleAppDialog(false),
+    !dialog,
+  );
+
   if (!dialog) return null;
 
   return (
     <div
-      onPointerDown={(event) => {
-        if (event.button !== 0) return;
-        settleAppDialog(false);
-      }}
+      {...backdropDismissProps}
       className={`theme-${theme} fixed inset-0 z-[100] neo-overlay p-4 flex items-center justify-center`}
       style={{
         paddingTop: "max(1rem, env(safe-area-inset-top))",

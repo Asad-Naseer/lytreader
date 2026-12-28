@@ -2,6 +2,7 @@ import { useState, useEffect, memo } from "react";
 import type { BookSummary, ShelfTheme } from "../App";
 import type { BookDailyStat } from "../utils/sync";
 import { registerBackHandler } from "../platform";
+import { useBackdropDismiss } from "../utils/backdropDismiss";
 
 interface ShelfProps {
   books: BookSummary[];
@@ -98,6 +99,11 @@ function Shelf({
       window.removeEventListener("click", handleOutsideClick);
     };
   }, [openMenu]);
+
+  const infoBackdropProps = useBackdropDismiss(
+    () => setInfoBook(null),
+    !infoBook,
+  );
 
   if (totalBooksCount === 0) {
     return (
@@ -340,7 +346,7 @@ function Shelf({
       {/* BOOK INFORMATION MODAL */}
       {infoBook && (
         <div
-          onClick={() => setInfoBook(null)}
+          {...infoBackdropProps}
           className="fixed inset-0 z-50 neo-overlay p-4 flex items-center justify-center"
           style={{
             paddingTop: "max(1rem, env(safe-area-inset-top))",

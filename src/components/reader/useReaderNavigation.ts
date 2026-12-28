@@ -205,10 +205,13 @@ export function useReaderNavigation({
   useEffect(() => {
     if (!rendition) return;
 
-    const handleKeyDown = (e: KeyboardEvent) => {
+    const handleKeyDown = (e: KeyboardEvent, allowPreventDefault = true) => {
+      const preventDefault = () => {
+        if (allowPreventDefault) e.preventDefault();
+      };
       if (e.key === "Escape") {
         if (e.repeat) return;
-        e.preventDefault();
+        preventDefault();
         if (dispatchBackHandler()) {
           e.stopPropagation();
           return;
@@ -248,7 +251,7 @@ export function useReaderNavigation({
 
       if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === "/") {
         if (e.repeat) return;
-        e.preventDefault();
+        preventDefault();
         e.stopPropagation();
         onOpenKeybindsRef.current();
         return;
@@ -263,7 +266,7 @@ export function useReaderNavigation({
             (e.shiftKey || e.getModifierState?.("CapsLock"))));
       if (isToggleThemeKey) {
         if (e.repeat) return;
-        e.preventDefault();
+        preventDefault();
         toggleThemeRef.current();
         return;
       }
@@ -284,7 +287,7 @@ export function useReaderNavigation({
         if (isAnyModalOpen) {
           return;
         }
-        e.preventDefault();
+        preventDefault();
         if (readingModeRef.current === "paginated") {
           turnPaginatedPageByKey(lowerKey === "a" ? "prev" : "next", e.repeat);
           return;
@@ -307,20 +310,20 @@ export function useReaderNavigation({
           !e.altKey &&
           !e.shiftKey
         ) {
-          e.preventDefault();
+          preventDefault();
           e.stopPropagation();
           if (e.repeat) return;
           ttsToggleRef.current();
           return;
         }
         if (showKeybindsRef.current) {
-          e.preventDefault();
+          preventDefault();
           return;
         }
         if (isAnyModalOpen) {
           return;
         }
-        e.preventDefault();
+        preventDefault();
         if (ttsBarOpenRef.current) {
           pauseReadAloudRef.current(true);
         }
@@ -338,7 +341,7 @@ export function useReaderNavigation({
         !e.altKey &&
         (e.code === "ArrowLeft" || e.code === "ArrowRight")
       ) {
-        e.preventDefault();
+        preventDefault();
         e.stopPropagation();
         const now = Date.now();
         if (e.repeat && now - lastTtsKeyStepAtRef.current < 180) {
@@ -357,7 +360,7 @@ export function useReaderNavigation({
           e.code === "PageUp" ||
           e.code === "PageDown")
       ) {
-        e.preventDefault();
+        preventDefault();
         turnPaginatedPageByKey(
           e.code === "ArrowLeft" || e.code === "PageUp" ? "prev" : "next",
           e.repeat,
@@ -404,13 +407,19 @@ export function useReaderNavigation({
       });
     };
 
+    const handleRenditionKeyDown = (e: KeyboardEvent) => {
+      // epub.js binds iframe keydown as passive, so preventDefault() there is
+      // ignored and logs a console warning.
+      handleKeyDown(e, false);
+    };
+
     document.addEventListener("keydown", handleKeyDown);
-    rendition.on("keydown", handleKeyDown);
+    rendition.on("keydown", handleRenditionKeyDown);
     rendition.on("click", handleClick);
 
     return () => {
       document.removeEventListener("keydown", handleKeyDown);
-      rendition.off("keydown", handleKeyDown);
+      rendition.off("keydown", handleRenditionKeyDown);
       rendition.off("click", handleClick);
     };
   }, [rendition]);

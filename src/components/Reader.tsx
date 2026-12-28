@@ -1,13 +1,20 @@
 import type { Book, ReaderSyncUpdate } from "../App";
-import { useRef, useState, useEffect, useCallback } from "react";
+import { useRef, useState, useEffect, useCallback, useMemo } from "react";
 import ePub from "epubjs";
 import localforage from "localforage";
 import { touchProgressMeta, touchSettingsMeta } from "../utils/sync";
-import type {
-  ReadingMode,
-  SelectionPageTurnAvailability,
-  SelectionPageTurnResult,
-  TocItem,
+import {
+  HIGHLIGHT_COLOR_ORDER_HINT_SEEN_KEY,
+  normalizeHighlightColorOrder,
+  reorderHighlightColors,
+  type HighlightColor,
+} from "../utils/highlightColors";
+import {
+  HIGHLIGHT_COLOR_CONFIG,
+  type ReadingMode,
+  type SelectionPageTurnAvailability,
+  type SelectionPageTurnResult,
+  type TocItem,
 } from "./reader/readerUtils";
 import { useReadAloud } from "./reader/useReadAloud";
 import { applyThemeToDocument } from "./reader/readerTheme";
@@ -66,6 +73,7 @@ import SelectionOverlay from "./reader/SelectionOverlay";
 import ImageViewerModal from "./ImageViewerModal";
 import DictionaryPromptModal from "./DictionaryPromptModal";
 import DictionaryDefinitionModal from "./DictionaryDefinitionModal";
+import HighlightColorInfoModal from "./reader/HighlightColorInfoModal";
 import {
   getDictionarySnapshot,
   initDictionary,
@@ -94,7 +102,9 @@ interface readerProps {
   initialTheme?: ShelfTheme;
   selectedLightTheme?: LightShelfTheme;
   selectedDarkTheme?: DarkShelfTheme;
+  highlightColorOrder?: HighlightColor[];
   onThemeChange?: (theme: ShelfTheme) => void;
+  onHighlightColorOrderChange?: (order: HighlightColor[]) => void;
 }
 
 const MOUSE_DBLCLICK_GUARD_MS = 150;
@@ -135,8 +145,14 @@ export default function Reader({
   initialTheme,
   selectedLightTheme = "light",
   selectedDarkTheme = "dark",
+  highlightColorOrder,
   onThemeChange,
+  onHighlightColorOrderChange,
 }: readerProps) {
+  const colorOrder = useMemo(
+    () => normalizeHighlightColorOrder(highlightColorOrder),
+    [highlightColorOrder],
+  );
   // Global book search states
   const lookupCfiRef = useRef<string | null>(null);
   const lookupScrollLeftRef = useRef<number | null>(null);
@@ -250,6 +266,13 @@ export default function Reader({
   fontSizeRef.current = fontSize;
   const appliedRenditionFontSizeRef = useRef<number | null>(null);
   const [showFontMenu, setShowFontMenu] = useState<boolean>(false);
+  const [showHighlightColorInfo, setShowHighlightColorInfo] =
+    useState<boolean>(false);
+  const [colorNotice, setColorNotice] = useState<string | null>(null);
+  const highlightColorHintSeenRef = useRef<boolean>(false);
+  const colorNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
   const [theme, setTheme] = useState<ShelfTheme>(
     initialTheme ?? "dark",
   );
@@ -680,6 +703,7 @@ export default function Reader({
     canTurnPaginatedPageWithinChapterRef,
     showSidebar,
     sidebarTab,
+    highlightColorOrder: colorOrder,
     clearPendingBarToggleTimer,
     onPrepareNoteOverlay: () => {
       if (restoreTimerRef.current) {
@@ -922,6 +946,25 @@ export default function Reader({
       return true;
     });
   }, [hasContextBackTarget]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void localforage
+      .getItem<boolean>(HIGHLIGHT_COLOR_ORDER_HINT_SEEN_KEY)
+      .then((seen) => {
+        if (!cancelled) {
+          highlightColorHintSeenRef.current = seen === true;
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      if (colorNoticeTimerRef.current) {
+        clearTimeout(colorNoticeTimerRef.current);
+        colorNoticeTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!onRegisterClose) return;
@@ -2476,6 +2519,71 @@ export default function Reader({
     void completeSingleWordDictionaryLookup(query, true);
   };
 
+  const handleDefinitionModalLookup = (
+    rawQuery: string,
+    forceOnline: boolean,
+  ) => {
+    const query = rawQuery.replace(/\s+/g, " ").trim();
+    if (!query) return;
+    if (forceOnline || /\s/.test(query)) {
+      openGoogleDictionarySearch(query);
+      return;
+    }
+    void completeSingleWordDictionaryLookup(query, true);
+  };
+
+  const showColorNotice = (message: string) => {
+    if (colorNoticeTimerRef.current) {
+      clearTimeout(colorNoticeTimerRef.current);
+    }
+    setColorNotice(message);
+    colorNoticeTimerRef.current = setTimeout(() => {
+      colorNoticeTimerRef.current = null;
+      setColorNotice(null);
+    }, 3600);
+  };
+
+  const dismissColorNotice = () => {
+    if (colorNoticeTimerRef.current) {
+      clearTimeout(colorNoticeTimerRef.current);
+      colorNoticeTimerRef.current = null;
+    }
+    setColorNotice(null);
+  };
+
+  const handleChangeHighlightColorWithHint = (
+    cfi: string,
+    color: HighlightColor,
+  ) => {
+    void handleChangeHighlightColor(cfi, color);
+    if (!highlightColorHintSeenRef.current) {
+      highlightColorHintSeenRef.current = true;
+      void localforage
+        .setItem(HIGHLIGHT_COLOR_ORDER_HINT_SEEN_KEY, true)
+        .catch(() => {});
+      setShowHighlightColorInfo(true);
+    }
+  };
+
+  const handleReorderHighlightColors = (
+    fromIndex: number,
+    toIndex: number,
+  ) => {
+    const nextOrder = reorderHighlightColors(colorOrder, fromIndex, toIndex);
+    if (
+      nextOrder.length === colorOrder.length &&
+      nextOrder.every((color, index) => color === colorOrder[index])
+    ) {
+      return;
+    }
+    onHighlightColorOrderChange?.(nextOrder);
+    if (nextOrder[0] !== colorOrder[0]) {
+      showColorNotice(
+        `Default color changed to ${HIGHLIGHT_COLOR_CONFIG[nextOrder[0]].label} color`,
+      );
+    }
+  };
+
   const handleDictionaryPromptDownloaded = () => {
     const query = dictionaryPromptQuery;
     setDictionaryPromptQuery(null);
@@ -2807,9 +2915,9 @@ export default function Reader({
                   prev ? { ...prev, showColors: !prev.showColors } : prev,
                 )
               }
-              onChangeColor={(cfi, color) =>
-                void handleChangeHighlightColor(cfi, color)
-              }
+              colorOrder={colorOrder}
+              onChangeColor={handleChangeHighlightColorWithHint}
+              onReorderColors={handleReorderHighlightColors}
               onDeleteHighlight={(cfi) => void handleRemoveHighlight(cfi)}
               onSaveHighlightChanges={handleFinalizePendingHighlight}
               onCloseDeleteMenu={closeContextUI}
@@ -2919,6 +3027,60 @@ export default function Reader({
         }}
         onOpenSearch={handleSearchSelection}
       />
+
+      {/* HIGHLIGHT COLOR DEFAULT NOTIFICATION (above reader bars/Read Aloud) */}
+      {colorNotice && (
+        <div
+          className="absolute left-1/2 -translate-x-1/2 z-50 px-4 w-full max-w-md pointer-events-none"
+          style={{
+            bottom: ttsOccupyingBottom
+              ? 190
+              : showHeaderFooter
+                ? 88
+                : 40,
+          }}
+        >
+          <div
+            role="status"
+            aria-live="polite"
+            className="pointer-events-auto neo-floating flex items-center gap-3 px-4 py-3 text-xs sm:text-sm font-bold"
+          >
+            <span className="w-6 h-6 rounded-neo border-2 border-neo-border bg-neo-success-soft text-neo-success-soft-ink flex items-center justify-center shrink-0">
+              <svg
+                className="w-3.5 h-3.5"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <polyline points="20 6 9 17 4 12" />
+              </svg>
+            </span>
+            <span className="flex-1 leading-snug">{colorNotice}</span>
+            <button
+              type="button"
+              aria-label="Dismiss notification"
+              onClick={dismissColorNotice}
+              className="neo-btn neo-btn--icon-sm neo-btn--danger-hover shrink-0"
+            >
+              <svg
+                className="w-3.5 h-3.5"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
+            </button>
+          </div>
+        </div>
+      )}
       </div>
 
       {photoViewerUrl && (
@@ -2940,10 +3102,18 @@ export default function Reader({
         />
       )}
 
+      <HighlightColorInfoModal
+        isOpen={showHighlightColorInfo}
+        theme={theme}
+        colorOrder={colorOrder}
+        onClose={() => setShowHighlightColorInfo(false)}
+      />
+
       {definitionResult && (
         <DictionaryDefinitionModal
           theme={theme}
           result={definitionResult}
+          onDefine={handleDefinitionModalLookup}
           onClose={() => setDefinitionResult(null)}
         />
       )}

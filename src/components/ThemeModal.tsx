@@ -9,6 +9,7 @@ import {
   type LightShelfTheme,
   type ShelfTheme,
 } from "../theme";
+import { useBackdropDismiss } from "../utils/backdropDismiss";
 
 interface ThemeModalProps {
   isOpen: boolean;
@@ -75,6 +76,8 @@ function ThemeModalContent({
     });
   }, [onClose, openDropdown]);
 
+  const backdropDismissProps = useBackdropDismiss(onClose);
+
   const activeIsLight = isLightShelfTheme(theme);
   const lightOpen = openDropdown === "light";
   const darkOpen = openDropdown === "dark";
@@ -86,10 +89,7 @@ function ThemeModalContent({
 
   return (
     <div
-      onPointerDown={(event) => {
-        if (event.button !== 0) return;
-        onClose();
-      }}
+      {...backdropDismissProps}
       className={`theme-${theme} fixed inset-0 z-[70] neo-overlay p-4 flex items-center justify-center`}
       style={{
         paddingTop: "max(1rem, env(safe-area-inset-top))",

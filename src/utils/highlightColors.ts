@@ -1,0 +1,61 @@
+export type HighlightColor = "blue" | "yellow" | "orange" | "pink";
+
+export const DEFAULT_HIGHLIGHT_COLORS: readonly HighlightColor[] = [
+  "blue",
+  "yellow",
+  "orange",
+  "pink",
+];
+
+export const HIGHLIGHT_COLOR_ORDER_KEY = "reader-highlight-color-order";
+export const HIGHLIGHT_COLOR_ORDER_HINT_SEEN_KEY =
+  "reader-highlight-color-order-hint-seen";
+
+export const isHighlightColor = (value: unknown): value is HighlightColor =>
+  value === "blue" ||
+  value === "yellow" ||
+  value === "orange" ||
+  value === "pink";
+
+export const normalizeHighlightColorOrder = (
+  value: unknown,
+): HighlightColor[] => {
+  const result: HighlightColor[] = [];
+  const seen = new Set<HighlightColor>();
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (isHighlightColor(item) && !seen.has(item)) {
+        seen.add(item);
+        result.push(item);
+      }
+    }
+  }
+  for (const fallback of DEFAULT_HIGHLIGHT_COLORS) {
+    if (!seen.has(fallback)) {
+      seen.add(fallback);
+      result.push(fallback);
+    }
+  }
+  return result;
+};
+
+export const reorderHighlightColors = (
+  order: readonly HighlightColor[],
+  fromIndex: number,
+  toIndex: number,
+): HighlightColor[] => {
+  const normalized = normalizeHighlightColorOrder(order);
+  if (
+    fromIndex < 0 ||
+    fromIndex >= normalized.length ||
+    toIndex < 0 ||
+    toIndex >= normalized.length ||
+    fromIndex === toIndex
+  ) {
+    return normalized;
+  }
+  const next = [...normalized];
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, moved);
+  return next;
+};
