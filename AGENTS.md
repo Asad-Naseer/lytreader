@@ -7,7 +7,7 @@ Project guidance for AI coding agents working in this repo. Keep this file short
 - Name: lytreader — Vite + React 19 + TypeScript + Bun.
 - Develop app/native changes on `feature`; merge into `main` when ready. Local commits are allowed at sensible checkpoints unless explicitly prohibited ("don't commit"/"you can't commit"). Never `git push`, tag, deploy, or publish a GitHub release without explicit user approval after testing.
 - **"Don't push, commit, or release"** only forbids those named operations. It does NOT forbid bumping the version: still bump `package.json` `version` and Android `versionName`/`versionCode`, and build local new-version AppImage/APK artifacts in `release/`.
-- `promo/` holds local promotional videos/renders/source (gitignored); never commit or push it. README screenshots live in `docs/screenshots/`.
+- `promo/` holds local promotional videos/renders/source (gitignored); never commit or push it. The README embeds the 60s square promo via a GitHub user-attachment URL (GitHub's 10 MB limit; upload only the video file).
 
 ## Communication / browser tools
 
