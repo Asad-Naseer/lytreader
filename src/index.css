@@ -696,6 +696,67 @@ html:not(.using-touch) .neo-option--selected:hover {
   transform: rotate(-45deg) scale(1.12);
 }
 
+.neo-selection-edge-turn {
+  --neo-edge-turn-ms: 5000ms;
+  position: absolute;
+  top: 50%;
+  z-index: 15;
+  width: 34px;
+  height: 58px;
+  overflow: hidden;
+  border: 2px solid var(--neo-border);
+  border-radius: 17px;
+  background-color: var(--neo-surface);
+  color: var(--neo-ink);
+  box-shadow: 3px 3px 0 0 var(--neo-shadow);
+  transform: translateY(-50%);
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.neo-selection-edge-turn__arrow {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.neo-selection-edge-turn__arrow svg {
+  display: block;
+  width: 22px;
+  height: 22px;
+}
+
+.neo-selection-edge-turn__arrow--base {
+  color: var(--neo-ink);
+}
+
+.neo-selection-edge-turn__fill {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--neo-accent);
+  clip-path: inset(100% 0 0 0);
+  animation: neo-selection-edge-turn-fill var(--neo-edge-turn-ms, 5000ms) linear forwards;
+}
+
+.neo-selection-edge-turn__arrow--fill {
+  color: var(--neo-accent-ink);
+}
+
+@keyframes neo-selection-edge-turn-fill {
+  from {
+    clip-path: inset(100% 0 0 0);
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+  }
+}
+
 .neo-theme-btn {
   touch-action: manipulation;
   -webkit-touch-callout: none;

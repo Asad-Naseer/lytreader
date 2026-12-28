@@ -16,6 +16,7 @@ import {
   type HighlightItem,
   type NoteModalState,
   type ReadingMode,
+  type SelectionEdgeTurnIndicator,
   type SelectionHandleEdge,
   type SelectionHandlePoint,
   type SelectionOverlayGeometry,
@@ -61,6 +62,8 @@ interface SelectionHandleDragState {
   edgeBlockedDir: "prev" | "next" | null;
   edgeTimer: ReturnType<typeof setTimeout> | null;
   edgeTurnInFlight: boolean;
+  edgeTurnDir: "prev" | "next" | null;
+  edgeHoldBroken: boolean;
   edgePaused: boolean;
   cancelled: boolean;
 }
@@ -74,8 +77,13 @@ interface ActiveHighlightEdit {
 }
 
 const PAGED_EDGE_ZONE_PX = 32;
-const PAGED_EDGE_FIRST_TURN_MS = 300;
-const PAGED_EDGE_REPEAT_TURN_MS = 1500;
+const PAGED_EDGE_FIRST_TURN_MS = 5000;
+const PAGED_EDGE_REPEAT_TURN_MS = 3000;
+
+interface SelectionEdgeTurnTarget {
+  direction: "prev" | "next";
+  edgeOffset: number;
+}
 
 interface UseHighlightsParams {
   bookId: string;
@@ -91,6 +99,9 @@ interface UseHighlightsParams {
     readonly current: (
       dir: "prev" | "next",
     ) => Promise<SelectionPageTurnResult>;
+  };
+  canTurnPaginatedPageWithinChapterRef: {
+    readonly current: (dir: "prev" | "next") => boolean;
   };
   showSidebar: boolean;
   sidebarTab: "toc" | "highlights" | "photos";
@@ -247,6 +258,7 @@ export function useHighlights({
   activeContentsRef,
   readingModeRef,
   turnPaginatedPageWithinChapterRef,
+  canTurnPaginatedPageWithinChapterRef,
   showSidebar,
   sidebarTab,
   clearPendingBarToggleTimer,
@@ -327,6 +339,9 @@ export function useHighlights({
   };
   const [selectionHighlightColor, setSelectionHighlightColor] =
     useState<HighlightColor | null>(null);
+  const [selectionEdgeTurnIndicator, setSelectionEdgeTurnIndicator] =
+    useState<SelectionEdgeTurnIndicator | null>(null);
+  const edgeTurnIndicatorTokenRef = useRef(0);
   const [customSelectionActive, setCustomSelectionActive] = useState(false);
   const customSelectionRef = useRef<CustomSelectionEntry | null>(null);
   const selectionDragRef = useRef<SelectionHandleDragState | null>(null);
@@ -342,13 +357,24 @@ export function useHighlights({
     }
   };
 
+  const clearSelectionEdgeHold = (
+    drag: SelectionHandleDragState | null | undefined,
+    blockedDir: "prev" | "next" | null = null,
+  ) => {
+    if (drag) {
+      clearSelectionEdgeTimer(drag);
+      drag.edgeDir = null;
+      drag.edgeBlockedDir = blockedDir;
+    }
+    setSelectionEdgeTurnIndicator(null);
+  };
+
   const pauseSelectionEdgeAutoTurn = () => {
     const drag = selectionDragRef.current;
     if (!drag) return;
     drag.edgePaused = true;
-    clearSelectionEdgeTimer(drag);
-    drag.edgeDir = null;
-    drag.edgeBlockedDir = null;
+    if (drag.edgeTurnInFlight) drag.edgeHoldBroken = true;
+    clearSelectionEdgeHold(drag);
   };
 
   const syncNotedHighlightsFromMap = (map: Map<string, HighlightItem>) => {
@@ -667,10 +693,14 @@ export function useHighlights({
     const drag = selectionDragRef.current;
     if (drag) {
       drag.cancelled = true;
-      clearSelectionEdgeTimer(drag);
+      clearSelectionEdgeHold(drag);
+      drag.edgeTurnInFlight = false;
+      drag.edgeTurnDir = null;
+      drag.edgeHoldBroken = false;
     }
     selectionDragRef.current = null;
     customSelectionRef.current = null;
+    setSelectionEdgeTurnIndicator(null);
     setSelectionGeometryState(null);
     setSelectionHighlightColor(null);
     setCustomSelectionActive(false);
@@ -691,7 +721,13 @@ export function useHighlights({
       contents,
       iframeEl,
     };
+    const activeDrag = selectionDragRef.current;
+    if (activeDrag) {
+      activeDrag.cancelled = true;
+      clearSelectionEdgeTimer(activeDrag);
+    }
     selectionDragRef.current = null;
+    setSelectionEdgeTurnIndicator(null);
     customSelectionRef.current = entry;
     setSelectionGeometryState(measureSelectionGeometry(entry));
     setSelectionHighlightColor(
@@ -1359,11 +1395,11 @@ export function useHighlights({
     );
   };
 
-  const getSelectionEdgeTurnDirection = (
+  const getSelectionEdgeTurnTarget = (
     drag: SelectionHandleDragState,
     clientX: number,
     clientY: number,
-  ): "prev" | "next" | null => {
+  ): SelectionEdgeTurnTarget | null => {
     if (readingModeRef.current !== "paginated") return null;
     if (drag.edgePaused) return null;
     if (!isSelectionDragPointerWithinBounds(clientX, clientY)) return null;
@@ -1382,18 +1418,44 @@ export function useHighlights({
     if (right - left <= 0 || bottom - top <= 0) return null;
     if (clientY < top - 12 || clientY > bottom + 12) return null;
     if (clientX < left - 1 || clientX > right + 1) return null;
-    if (clientX >= right - PAGED_EDGE_ZONE_PX) return "next";
-    if (clientX <= left + PAGED_EDGE_ZONE_PX) return "prev";
+    if (clientX >= right - PAGED_EDGE_ZONE_PX) {
+      return {
+        direction: "next",
+        edgeOffset: Math.max(0, containerRect.right - right),
+      };
+    }
+    if (clientX <= left + PAGED_EDGE_ZONE_PX) {
+      return {
+        direction: "prev",
+        edgeOffset: Math.max(0, left - containerRect.left),
+      };
+    }
     return null;
+  };
+
+  const canTurnSelectionEdgeDirection = (direction: "prev" | "next") => {
+    try {
+      return canTurnPaginatedPageWithinChapterRef.current(direction);
+    } catch {
+      return false;
+    }
   };
 
   const armSelectionEdgeTurn = (
     drag: SelectionHandleDragState,
-    direction: "prev" | "next",
+    target: SelectionEdgeTurnTarget,
     delayMs: number,
   ) => {
     clearSelectionEdgeTimer(drag);
-    drag.edgeDir = direction;
+    drag.edgeDir = target.direction;
+    drag.edgeBlockedDir = null;
+    edgeTurnIndicatorTokenRef.current += 1;
+    setSelectionEdgeTurnIndicator({
+      direction: target.direction,
+      durationMs: delayMs,
+      edgeOffset: target.edgeOffset,
+      token: edgeTurnIndicatorTokenRef.current,
+    });
     drag.edgeTimer = setTimeout(() => {
       drag.edgeTimer = null;
       void performSelectionEdgeTurn(drag);
@@ -1406,22 +1468,35 @@ export function useHighlights({
     clientY: number,
   ) => {
     if (drag.cancelled || !drag.hasMoved) return;
-    drag.edgePaused = !isSelectionDragPointerWithinBounds(clientX, clientY);
-    const direction = getSelectionEdgeTurnDirection(drag, clientX, clientY);
-    if (!direction) {
+    const withinBounds = isSelectionDragPointerWithinBounds(clientX, clientY);
+    drag.edgePaused = !withinBounds;
+    const target = withinBounds
+      ? getSelectionEdgeTurnTarget(drag, clientX, clientY)
+      : null;
+    if (drag.edgeTurnInFlight) {
+      if (!target || target.direction !== drag.edgeTurnDir) {
+        drag.edgeHoldBroken = true;
+      }
+      return;
+    }
+    if (!target) {
+      clearSelectionEdgeHold(drag);
+      return;
+    }
+    if (drag.edgeBlockedDir === target.direction) {
       clearSelectionEdgeTimer(drag);
       drag.edgeDir = null;
-      drag.edgeBlockedDir = null;
+      setSelectionEdgeTurnIndicator(null);
       return;
     }
-    if (drag.edgeBlockedDir === direction) return;
-    if (drag.edgeTurnInFlight) {
-      drag.edgeDir = direction;
-      return;
-    }
-    if (drag.edgeDir === direction && drag.edgeTimer) return;
+    if (drag.edgeDir === target.direction && drag.edgeTimer) return;
     clearSelectionEdgeTimer(drag);
-    armSelectionEdgeTurn(drag, direction, PAGED_EDGE_FIRST_TURN_MS);
+    drag.edgeDir = null;
+    if (!canTurnSelectionEdgeDirection(target.direction)) {
+      clearSelectionEdgeHold(drag, target.direction);
+      return;
+    }
+    armSelectionEdgeTurn(drag, target, PAGED_EDGE_FIRST_TURN_MS);
   };
 
   const performSelectionEdgeTurn = async (
@@ -1437,7 +1512,25 @@ export function useHighlights({
     }
     const direction = drag.edgeDir;
     if (!direction) return;
+    const armedTarget = getSelectionEdgeTurnTarget(
+      drag,
+      drag.lastClientX,
+      drag.lastClientY,
+    );
+    if (!armedTarget || armedTarget.direction !== direction) {
+      clearSelectionEdgeHold(drag);
+      return;
+    }
+    if (!canTurnSelectionEdgeDirection(direction)) {
+      clearSelectionEdgeHold(drag, direction);
+      return;
+    }
     drag.edgeTurnInFlight = true;
+    drag.edgeTurnDir = direction;
+    drag.edgeHoldBroken = false;
+    clearSelectionEdgeTimer(drag);
+    drag.edgeDir = null;
+    setSelectionEdgeTurnIndicator(null);
     let result: SelectionPageTurnResult = "unavailable";
     try {
       result = await turnPaginatedPageWithinChapterRef.current(direction);
@@ -1445,6 +1538,7 @@ export function useHighlights({
       result = "unavailable";
     }
     drag.edgeTurnInFlight = false;
+    drag.edgeTurnDir = null;
     if (
       selectionDragRef.current !== drag ||
       drag.cancelled ||
@@ -1453,29 +1547,41 @@ export function useHighlights({
       return;
     }
     if (drag.edgePaused) {
-      clearSelectionEdgeTimer(drag);
-      drag.edgeDir = null;
+      drag.edgeHoldBroken = false;
+      clearSelectionEdgeHold(drag);
       return;
     }
     if (result !== "turned") {
-      clearSelectionEdgeTimer(drag);
-      drag.edgeDir = null;
-      drag.edgeBlockedDir = direction;
+      drag.edgeHoldBroken = false;
+      clearSelectionEdgeHold(drag, direction);
       return;
     }
     applySelectionDragPoint(drag, drag.lastClientX, drag.lastClientY);
     drag.edgeBlockedDir = null;
-    const currentDir = getSelectionEdgeTurnDirection(
+    const currentTarget = getSelectionEdgeTurnTarget(
       drag,
       drag.lastClientX,
       drag.lastClientY,
     );
-    if (currentDir) {
-      armSelectionEdgeTurn(drag, currentDir, PAGED_EDGE_REPEAT_TURN_MS);
-    } else {
-      clearSelectionEdgeTimer(drag);
-      drag.edgeDir = null;
+    const continuing = Boolean(
+      currentTarget &&
+        currentTarget.direction === direction &&
+        !drag.edgeHoldBroken,
+    );
+    drag.edgeHoldBroken = false;
+    if (!currentTarget) {
+      clearSelectionEdgeHold(drag);
+      return;
     }
+    if (!canTurnSelectionEdgeDirection(currentTarget.direction)) {
+      clearSelectionEdgeHold(drag, currentTarget.direction);
+      return;
+    }
+    armSelectionEdgeTurn(
+      drag,
+      currentTarget,
+      continuing ? PAGED_EDGE_REPEAT_TURN_MS : PAGED_EDGE_FIRST_TURN_MS,
+    );
   };
 
   const beginSelectionHandleDrag = (
@@ -1494,7 +1600,9 @@ export function useHighlights({
       edge === "start" ? range.endOffset : range.startOffset;
     if (selectionDragRef.current) {
       selectionDragRef.current.cancelled = true;
-      clearSelectionEdgeTimer(selectionDragRef.current);
+      clearSelectionEdgeHold(selectionDragRef.current);
+    } else {
+      setSelectionEdgeTurnIndicator(null);
     }
     selectionDragRef.current = {
       edge,
@@ -1515,6 +1623,8 @@ export function useHighlights({
       edgeBlockedDir: null,
       edgeTimer: null,
       edgeTurnInFlight: false,
+      edgeTurnDir: null,
+      edgeHoldBroken: false,
       edgePaused: false,
       cancelled: false,
     };
@@ -1557,10 +1667,10 @@ export function useHighlights({
     const drag = selectionDragRef.current;
     if (!drag || drag.edge !== edge) return;
     drag.cancelled = true;
-    clearSelectionEdgeTimer(drag);
-    drag.edgeDir = null;
-    drag.edgeBlockedDir = null;
+    clearSelectionEdgeHold(drag);
     drag.edgeTurnInFlight = false;
+    drag.edgeTurnDir = null;
+    drag.edgeHoldBroken = false;
     if (!drag.hasMoved) {
       selectionDragRef.current = null;
       return;
@@ -2621,6 +2731,7 @@ export function useHighlights({
     setSelectionText,
     selectionGeometry,
     selectionHighlightColor,
+    selectionEdgeTurnIndicator,
     clearCustomSelection,
     hasCustomSelection: () => Boolean(customSelectionRef.current),
     promoteTouchSelection,

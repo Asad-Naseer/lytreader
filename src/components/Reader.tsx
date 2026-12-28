@@ -5,6 +5,7 @@ import localforage from "localforage";
 import { touchProgressMeta, touchSettingsMeta } from "../utils/sync";
 import type {
   ReadingMode,
+  SelectionPageTurnAvailability,
   SelectionPageTurnResult,
   TocItem,
 } from "./reader/readerUtils";
@@ -171,6 +172,9 @@ export default function Reader({
   const turnPaginatedPageWithinChapterRef = useRef<
     (dir: "prev" | "next") => Promise<SelectionPageTurnResult>
   >(async () => "unavailable");
+  const canTurnPaginatedPageWithinChapterRef = useRef<
+    (dir: "prev" | "next") => boolean
+  >(() => false);
   const pendingBarToggleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
@@ -603,6 +607,7 @@ export default function Reader({
     setSelectionText,
     selectionGeometry,
     selectionHighlightColor,
+    selectionEdgeTurnIndicator,
     clearCustomSelection,
     hasCustomSelection,
     promoteTouchSelection,
@@ -670,6 +675,7 @@ export default function Reader({
     activeContentsRef,
     readingModeRef,
     turnPaginatedPageWithinChapterRef,
+    canTurnPaginatedPageWithinChapterRef,
     showSidebar,
     sidebarTab,
     clearPendingBarToggleTimer,
@@ -791,9 +797,9 @@ export default function Reader({
   const onPaginatedTurnRef = useRef(turnPaginatedPage);
   onPaginatedTurnRef.current = turnPaginatedPage;
 
-  const turnPaginatedPageWithinChapter = async (
+  const getPaginatedPageTurnAvailability = (
     dir: "prev" | "next",
-  ): Promise<SelectionPageTurnResult> => {
+  ): SelectionPageTurnAvailability => {
     if (readingModeRef.current !== "paginated") return "unavailable";
     const currentRendition = activeRenditionRef.current;
     if (!currentRendition) return "unavailable";
@@ -818,6 +824,15 @@ export default function Reader({
     }
     if (dir === "next" && endPage >= total) return "boundary";
     if (dir === "prev" && startPage <= 1) return "boundary";
+    return "available";
+  };
+  const canTurnPaginatedPageWithinChapter = (dir: "prev" | "next") =>
+    getPaginatedPageTurnAvailability(dir) === "available";
+  const turnPaginatedPageWithinChapter = async (
+    dir: "prev" | "next",
+  ): Promise<SelectionPageTurnResult> => {
+    const availability = getPaginatedPageTurnAvailability(dir);
+    if (availability !== "available") return availability;
 
     const turnResult = turnPaginatedPage(dir);
     try {
@@ -836,6 +851,8 @@ export default function Reader({
   };
   turnPaginatedPageWithinChapterRef.current =
     turnPaginatedPageWithinChapter;
+  canTurnPaginatedPageWithinChapterRef.current =
+    canTurnPaginatedPageWithinChapter;
 
   const closeSearchOverlayRef = useRef(() =>
     closeOverlayAndRestore(setShowSearch),
@@ -2816,6 +2833,7 @@ export default function Reader({
             <SelectionOverlay
               geometry={selectionGeometry}
               highlightColor={selectionHighlightColor}
+              edgeTurnIndicator={selectionEdgeTurnIndicator}
               onDragStart={beginSelectionHandleDrag}
               onDragMove={moveSelectionHandleDrag}
               onDragEnd={endSelectionHandleDrag}

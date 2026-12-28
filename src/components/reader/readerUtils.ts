@@ -4,6 +4,17 @@ export type ReadingMode = "scrolled" | "paginated";
 
 export type SelectionPageTurnResult = "turned" | "boundary" | "unavailable";
 
+export type SelectionPageTurnAvailability =
+  | "available"
+  | Exclude<SelectionPageTurnResult, "turned">;
+
+export interface SelectionEdgeTurnIndicator {
+  direction: "prev" | "next";
+  durationMs: number;
+  edgeOffset: number;
+  token: number;
+}
+
 export interface TocItem {
   id: string;
   href: string;

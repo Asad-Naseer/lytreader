@@ -1,4 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import type { HighlightColor } from "../../utils/sync";
 import {
   isAndroid,
@@ -7,6 +13,7 @@ import {
 import {
   HIGHLIGHT_COLOR_CONFIG,
   normalizeHighlightColor,
+  type SelectionEdgeTurnIndicator,
   type SelectionHandleEdge,
   type SelectionHandlePoint,
   type SelectionOverlayGeometry,
@@ -15,6 +22,7 @@ import {
 interface SelectionOverlayProps {
   geometry: SelectionOverlayGeometry;
   highlightColor?: HighlightColor | null;
+  edgeTurnIndicator?: SelectionEdgeTurnIndicator | null;
   onDragStart: (
     edge: SelectionHandleEdge,
     clientX: number,
@@ -41,6 +49,7 @@ interface SelectionDragPointer {
 export default function SelectionOverlay({
   geometry,
   highlightColor = null,
+  edgeTurnIndicator = null,
   onDragStart,
   onDragMove,
   onDragEnd,
@@ -284,6 +293,59 @@ export default function SelectionOverlay({
     );
   };
 
+  const renderEdgeTurnIndicator = () => {
+    if (!edgeTurnIndicator) return null;
+    const { direction, durationMs, edgeOffset, token } = edgeTurnIndicator;
+    const arrow = (
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <polyline
+          points={
+            direction === "prev"
+              ? "15 5.5 8.5 12 15 18.5"
+              : "9 5.5 15.5 12 9 18.5"
+          }
+        />
+      </svg>
+    );
+    const style: CSSProperties & { "--neo-edge-turn-ms": string } = {
+      ...(direction === "prev"
+        ? { left: `${edgeOffset + 4}px` }
+        : { right: `${edgeOffset + 4}px` }),
+      "--neo-edge-turn-ms": `${durationMs}ms`,
+    };
+    return (
+      <div
+        key={token}
+        className={`neo-selection-edge-turn neo-selection-edge-turn--${direction}`}
+        data-direction={direction}
+        data-turn-token={token}
+        data-duration-ms={durationMs}
+        style={style}
+        aria-hidden="true"
+      >
+        <span className="neo-selection-edge-turn__arrow neo-selection-edge-turn__arrow--base">
+          {arrow}
+        </span>
+        <span
+          className="neo-selection-edge-turn__fill"
+          data-edge-turn-fill
+        >
+          <span className="neo-selection-edge-turn__arrow neo-selection-edge-turn__arrow--fill">
+            {arrow}
+          </span>
+        </span>
+      </div>
+    );
+  };
+
   return (
     <div className="pointer-events-none absolute inset-0 z-[14]">
       {geometry.rects.map((rect, index) => (
@@ -303,6 +365,7 @@ export default function SelectionOverlay({
       ))}
       {renderHandle("start")}
       {renderHandle("end")}
+      {renderEdgeTurnIndicator()}
     </div>
   );
 }
