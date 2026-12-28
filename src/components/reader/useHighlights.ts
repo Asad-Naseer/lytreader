@@ -288,6 +288,14 @@ export function useHighlights({
   const [isHighlightModified, setIsHighlightModified] = useState(false);
   const previewedExistingHighlightRef = useRef<HighlightItem | null>(null);
   const hiddenExistingForPreviewRef = useRef<HighlightItem | null>(null);
+  // Event listeners registered during the reader mount effect close over the
+  // callbacks from that render, when rendition/book state can still be null.
+  // Keep live refs so preview restore/finalize helpers always see the current
+  // rendition even inside those long-lived listeners.
+  const renditionRef = useRef(rendition);
+  renditionRef.current = rendition;
+  const bookRef = useRef(book);
+  bookRef.current = book;
 
   const pendingHighlight = useRef<{ cfi: string; contents: any } | null>(null);
   const pendingHighlightSaveRef = useRef<Map<string, Promise<void>>>(new Map());
@@ -430,7 +438,7 @@ export function useHighlights({
       return activeContentsRef.current;
     }
     try {
-      const raw = rendition?.getContents?.();
+      const raw = renditionRef.current?.getContents?.();
       const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
       return (
         list.find((c: any) => c?.document === targetDoc) ??
@@ -451,7 +459,7 @@ export function useHighlights({
     add(activeContentsRef.current?.document);
     add(pendingHighlight.current?.contents?.document);
     try {
-      const raw = rendition?.getContents?.();
+      const raw = renditionRef.current?.getContents?.();
       const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
       list.forEach((contents: any) => add(contents?.document));
     } catch {
@@ -745,11 +753,12 @@ export function useHighlights({
 
   const restoreHiddenExistingAnnotation = () => {
     const hidden = hiddenExistingForPreviewRef.current;
-    if (!hidden || !rendition) return;
+    const activeRendition = renditionRef.current;
+    if (!hidden || !activeRendition) return;
     hiddenExistingForPreviewRef.current = null;
     try {
       attachHighlightAnnotation(
-        rendition,
+        activeRendition,
         hidden.cfi,
         normalizeHighlightColor(hidden.color),
       );
@@ -764,7 +773,7 @@ export function useHighlights({
     hiddenExistingForPreviewRef.current = hl;
     renderedHighlightColorsRef.current.delete(hl.cfi);
     try {
-      rendition?.annotations?.remove(hl.cfi, "highlight");
+      renditionRef.current?.annotations?.remove(hl.cfi, "highlight");
     } catch {
       // Ignore
     }
@@ -2213,7 +2222,8 @@ export function useHighlights({
   };
 
   const resolveHighlightMetadata = async (cfiRange: string) => {
-    const range = await book.getRange(cfiRange);
+    const activeBook = bookRef.current ?? book;
+    const range = await activeBook.getRange(cfiRange);
     const text = range.toString();
 
     let percentage = 0;
@@ -2222,8 +2232,8 @@ export function useHighlights({
         await locationsPromiseRef.current;
       }
 
-      if (book.locations && book.locations.length() > 0) {
-        const percentCfi = book.locations.percentageFromCfi(cfiRange);
+      if (activeBook.locations && activeBook.locations.length() > 0) {
+        const percentCfi = activeBook.locations.percentageFromCfi(cfiRange);
         if (percentCfi > 0) {
           percentage = Math.round(percentCfi * 100);
         }
@@ -2234,7 +2244,7 @@ export function useHighlights({
 
     let chapter = "Unknown Chapter";
     try {
-      const spineItem = book.spine.get(cfiRange);
+      const spineItem = activeBook.spine.get(cfiRange);
       if (spineItem) {
         const searchToc = (items: TocItem[], href: string): string | null => {
           for (const item of items) {
@@ -2259,7 +2269,7 @@ export function useHighlights({
   };
 
   const finalizeHighlight = async (cfiRange: string) => {
-    if (!rendition || !book) return;
+    if (!renditionRef.current || !bookRef.current) return;
 
     const { text, chapter, percentage } =
       await resolveHighlightMetadata(cfiRange);
@@ -2287,7 +2297,7 @@ export function useHighlights({
     oldHighlight: HighlightItem,
     newCfi: string,
   ) => {
-    if (!rendition || !book) return;
+    if (!renditionRef.current || !bookRef.current) return;
 
     const pendingOldSave = pendingHighlightSaveRef.current.get(oldHighlight.cfi);
     if (pendingOldSave) {
@@ -2469,10 +2479,11 @@ export function useHighlights({
   }, [showSidebar, sidebarTab, bookHighlightsKey]);
 
   const handleRemoveHighlight = async (cfi: string) => {
-    if (!rendition) return;
+    const activeRendition = renditionRef.current;
+    if (!activeRendition) return;
 
     discardActiveHighlightPreview(false);
-    rendition.annotations.remove(cfi, "highlight");
+    activeRendition.annotations.remove(cfi, "highlight");
     renderedHighlightColorsRef.current.delete(cfi);
     highlightsByCfiRef.current.delete(cfi);
     syncNotedHighlightsFromMap(highlightsByCfiRef.current);
@@ -2495,10 +2506,11 @@ export function useHighlights({
     cfi: string,
     color: HighlightColor,
   ) => {
-    if (!rendition) return;
+    const activeRendition = renditionRef.current;
+    if (!activeRendition) return;
 
     discardActiveHighlightPreview(false);
-    attachHighlightAnnotation(rendition, cfi, color);
+    attachHighlightAnnotation(activeRendition, cfi, color);
     setDeleteMenu(null);
     setContextCardAnchor(null);
 
@@ -2633,7 +2645,9 @@ export function useHighlights({
   closeContextUIRef.current = closeContextUI;
 
   const handleFinalizePendingHighlight = () => {
-    if (!pendingHighlight.current || !rendition || !book) return;
+    const activeRendition = renditionRef.current;
+    if (!pendingHighlight.current || !activeRendition || !bookRef.current)
+      return;
     const { cfi, contents } = pendingHighlight.current;
 
     clearCustomSelection();
@@ -2661,7 +2675,7 @@ export function useHighlights({
       const existingColor = normalizeHighlightColor(oldHighlight.color);
       if (oldHighlight.cfi !== cfi) {
         try {
-          rendition.annotations.remove(oldHighlight.cfi, "highlight");
+          activeRendition.annotations.remove(oldHighlight.cfi, "highlight");
         } catch {
           // Ignore
         }
@@ -2669,7 +2683,7 @@ export function useHighlights({
         highlightsByCfiRef.current.delete(oldHighlight.cfi);
         syncNotedHighlightsFromMap(highlightsByCfiRef.current);
 
-        attachHighlightAnnotation(rendition, cfi, existingColor);
+        attachHighlightAnnotation(activeRendition, cfi, existingColor);
 
         const savePromise = updateExtendedHighlight(oldHighlight, cfi).finally(
           () => {
@@ -2680,7 +2694,7 @@ export function useHighlights({
         );
         pendingHighlightSaveRef.current.set(cfi, savePromise);
       } else {
-        attachHighlightAnnotation(rendition, cfi, existingColor);
+        attachHighlightAnnotation(activeRendition, cfi, existingColor);
       }
 
       // Saving changes to an existing highlight dismisses the card and handles.
@@ -2689,7 +2703,7 @@ export function useHighlights({
       return;
     }
 
-    attachHighlightAnnotation(rendition, cfi, "blue");
+    attachHighlightAnnotation(activeRendition, cfi, "blue");
 
     const savePromise = finalizeHighlight(cfi).finally(() => {
       if (pendingHighlightSaveRef.current.get(cfi) === savePromise) {
