@@ -14,7 +14,7 @@ Project guidance for AI coding agents working in this repo. Keep this file short
 ## Communication / browser tools
 
 - Keep responses succinct.
-- User wants screen recordings of finalized features and bug fixes in `promo/feature-demos/` (local only, gitignored; create if missing). Proof videos must have subtitles and no opening title screen or intro.
+- User wants screen recordings of finalized features and bug fixes in `promo/feature-demos/` (local only, gitignored; create if missing). Proof videos must have subtitles and no opening title screen or intro. Showing the user's personal library/device content in proof videos is fine (including Android).
 - Browser automation: use **browse MCP** (`tools.browse.*`, connected Chrome `chrome-cachyos-x8664`), never the built-in experimental `browser.*` tools. Close tabs you open.
 - Linux clipboard verification: no `xclip`/`wl-paste`; use Electron 45 `clipboard.read()`/`ClipboardItem` (old `readImage`/`writeImage` were removed) or paste into a Chrome contenteditable via `browse.press`.
 

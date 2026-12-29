@@ -205,6 +205,21 @@ export const getPdfRangeClientRects = (
   registry: PdfPageRegistry,
 ): DOMRect[] => getRawRangeRects(range, registry);
 
+export const getPdfRangeBoundaryClientPoint = (
+  range: PdfRangeAnchor,
+  registry: PdfPageRegistry,
+  edge: "start" | "end",
+): { x: number; y: number } | null => {
+  const rects = getRawRangeRects(normalizePdfRange(range), registry);
+  if (rects.length === 0) return null;
+  const boundary = edge === "start" ? rects[0] : rects[rects.length - 1];
+  if (!boundary) return null;
+  return {
+    x: edge === "start" ? boundary.left : boundary.right,
+    y: boundary.top + boundary.height / 2,
+  };
+};
+
 export const getPdfRangeClientRectUnion = (
   range: PdfRangeAnchor,
   registry: PdfPageRegistry,

@@ -103,6 +103,7 @@ export default function PdfNoteIndicators({
     registry,
     viewerRef,
     viewportRef,
+    layoutVersion,
   ]);
 
   useEffect(() => {

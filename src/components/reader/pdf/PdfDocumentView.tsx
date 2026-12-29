@@ -182,12 +182,14 @@ export default function PdfDocumentView({
 
     if (readingMode === "paginated") {
       const size = getPageSize(currentPage);
+      const availableWidth = Math.max(1, boxWidth - PAGED_PAD * 2);
+      const availableHeight = Math.max(1, boxHeight - PAGED_PAD * 2);
       const fitScale = Math.min(
-        Math.max(1, boxWidth - PAGED_PAD * 2) / size.width,
-        Math.max(1, boxHeight - PAGED_PAD * 2) / size.height,
+        availableWidth / size.width,
+        availableHeight / size.height,
       );
-      const width = Math.max(1, size.width * fitScale * zoom);
-      const height = Math.max(1, size.height * fitScale * zoom);
+      const width = Math.max(1, Math.floor(size.width * fitScale * zoom));
+      const height = Math.max(1, Math.floor(size.height * fitScale * zoom));
       return {
         layouts: [
           {
@@ -211,8 +213,8 @@ export default function PdfDocumentView({
       const size = pageSizes.get(page) ?? fallbackFirst;
       const fitWidthScale = availableWidth / size.width;
       const scale = fitWidthScale * zoom;
-      const width = Math.max(1, size.width * scale);
-      const height = Math.max(1, size.height * scale);
+      const width = Math.max(1, Math.floor(size.width * scale));
+      const height = Math.max(1, Math.floor(size.height * scale));
       layouts.push({
         pageNumber: page,
         top,
@@ -411,24 +413,30 @@ export default function PdfDocumentView({
     };
   }, [computeScrolledAnchor, emitPosition, scrollElRef]);
 
-  // Reset page scroll position when paged page changes
+  // Reset page scroll position when paged page or reading mode changes.
+  // Do not reset on zoom/layout-only changes; zoom handling preserves focus.
+  const lastPageResetKeyRef = useRef<string>("");
   useEffect(() => {
-    if (readingMode !== "paginated") return;
+    if (readingMode !== "paginated") {
+      lastPageResetKeyRef.current = "";
+      return;
+    }
     const el = scrollElRef.current;
     if (!el) return;
+    const resetKey = `${readingMode}:${currentPage}`;
+    if (resetKey === lastPageResetKeyRef.current) return;
     const layout = layoutResult.layouts[0];
     if (!layout) return;
+    lastPageResetKeyRef.current = resetKey;
     const centerMode = pageResetPendingRef.current === currentPage;
     pageResetPendingRef.current = null;
-    void (async () => {
-      if (centerMode) {
-        // handled by goToAnchor
-        return;
-      }
-      el.scrollTop = 0;
-      const overflowX = Math.max(0, layout.width - el.clientWidth);
-      el.scrollLeft = overflowX > 0 ? Math.round(overflowX / 2) : 0;
-    })();
+    if (centerMode) {
+      // handled by goToAnchor
+      return;
+    }
+    el.scrollTop = 0;
+    const overflowX = Math.max(0, layout.width - el.clientWidth);
+    el.scrollLeft = overflowX > 0 ? Math.round(overflowX / 2) : 0;
   }, [currentPage, layoutResult.layouts, readingMode, scrollElRef]);
 
   // Report position when entering paginated mode or changing current page
@@ -600,7 +608,7 @@ export default function PdfDocumentView({
             total,
           );
           if (nextPage === currentPageRef.current) return false;
-          pageResetPendingRef.current = nextPage;
+          pageResetPendingRef.current = null;
           currentPageRef.current = nextPage;
           setCurrentPage(nextPage);
           return true;
@@ -713,7 +721,7 @@ export default function PdfDocumentView({
   };
 
   return (
-    <div ref={scrollElRef} className="neo-pdf-viewer neo-scroll">
+    <div ref={scrollElRef} className="neo-pdf-viewer">
       {readingMode === "paginated" ? (
         pagedLayout ? (
           <div

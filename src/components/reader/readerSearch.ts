@@ -20,8 +20,8 @@ interface BlockSegment {
   charOffsets: number[];
 }
 
-const LONG_SEGMENT_THRESHOLD = 1200;
-const SNIPPET_RADIUS = 110;
+export const LONG_SEGMENT_THRESHOLD = 1200;
+export const SNIPPET_RADIUS = 110;
 
 const BLOCK_TAGS = new Set([
   "address",
@@ -121,8 +121,16 @@ function normalizeSearchChar(ch: string): string {
   return lower.length === 1 ? lower : lower[0];
 }
 
-export function normalizeSearchText(input: string): string {
-  let result = "";
+export interface NormalizedSearchTextWithMapping {
+  normalized: string;
+  sourceIndices: number[];
+}
+
+export function normalizeSearchTextWithMapping(
+  input: string,
+): NormalizedSearchTextWithMapping {
+  let normalized = "";
+  const sourceIndices: number[] = [];
   let prevWasSpace = true;
 
   for (let i = 0; i < input.length; i++) {
@@ -132,17 +140,28 @@ export function normalizeSearchText(input: string): string {
     const norm = normalizeSearchChar(ch);
     if (norm === " ") {
       if (!prevWasSpace) {
-        result += " ";
+        normalized += " ";
+        sourceIndices.push(i);
         prevWasSpace = true;
       }
       continue;
     }
 
-    result += norm;
+    normalized += norm;
+    sourceIndices.push(i);
     prevWasSpace = false;
   }
 
-  return result.endsWith(" ") ? result.slice(0, -1) : result;
+  if (normalized.endsWith(" ")) {
+    normalized = normalized.slice(0, -1);
+    sourceIndices.pop();
+  }
+
+  return { normalized, sourceIndices };
+}
+
+export function normalizeSearchText(input: string): string {
+  return normalizeSearchTextWithMapping(input).normalized;
 }
 
 function buildQueryPattern(query: string): string | null {
@@ -313,7 +332,7 @@ function createCfiForMatch(
   }
 }
 
-function extractWindowExcerpt(
+export function extractWindowExcerpt(
   displayText: string,
   matchStart: number,
   matchEnd: number,

@@ -38,6 +38,8 @@ import { usePdfDictionary } from "./pdf/usePdfDictionary";
 import { usePdfSessionMetadata } from "./pdf/usePdfSessionMetadata";
 import { usePdfNavigationActions } from "./pdf/usePdfNavigationActions";
 import {
+  PDF_TEXT_SIZE_MAX,
+  PDF_TEXT_SIZE_MIN,
   PDF_ZOOM_MAX,
   PDF_ZOOM_MIN,
   usePdfReaderSettings,
@@ -178,10 +180,21 @@ export default function PdfReader({
     zoomPercent,
     setZoomPercent,
     zoomPercentRef,
+    extractedText,
+    setExtractedText,
+    extractedTextRef,
+    textSizePercent,
+    setTextSizePercent,
+    textSizePercentRef,
     backwardsOnly,
     setBackwardsOnly,
     backwardsOnlyRef,
   } = usePdfReaderSettings();
+  const effectiveReadingMode: ReadingMode = extractedText
+    ? "scrolled"
+    : readingMode;
+  const effectiveReadingModeRef = useRef<ReadingMode>(effectiveReadingMode);
+  effectiveReadingModeRef.current = effectiveReadingMode;
 
   const handleChapterUpdate = useCallback((label: string, href: string) => {
     currentChapterRef.current = label;
@@ -237,7 +250,9 @@ export default function PdfReader({
     Boolean(session) &&
     sessionReadyFor === session &&
     settingsLoaded;
-  const layoutVersion = `${readingMode}:${zoomPercent}`;
+  const layoutVersion = extractedText
+    ? `text:${textSizePercent}`
+    : `${readingMode}:${zoomPercent}`;
 
   const getChapterLabel = useCallback((pageNumber: number): string => {
     const flat = outlineFlatRef.current;
@@ -348,7 +363,7 @@ export default function PdfReader({
     registry,
     viewerRef,
     theme,
-    readingMode,
+    readingMode: effectiveReadingMode,
     bookTitle,
     isClosingRef,
     hasUserInputRef,
@@ -412,7 +427,11 @@ export default function PdfReader({
   });
 
   const setZoomTo = useCallback(
-    (raw: number, anchorOverride?: PdfPointAnchor) => {
+    (
+      raw: number,
+      anchorOverride?: PdfPointAnchor,
+      options?: { skipAnchorRestore?: boolean },
+    ) => {
       const next = Math.min(
         PDF_ZOOM_MAX,
         Math.max(PDF_ZOOM_MIN, Math.round(raw)),
@@ -423,22 +442,40 @@ export default function PdfReader({
         anchorOverride ??
         documentHandleRef.current?.getCurrentAnchor() ??
         currentAnchorRef.current;
-      pendingRelayoutAnchorRef.current = anchor;
+      if (!options?.skipAnchorRestore) {
+        pendingRelayoutAnchorRef.current = anchor;
+      }
       zoomPercentRef.current = next;
       setZoomPercent(next);
       void localforage.setItem("reader-pdf-zoom", next);
     },
-    [],
+    [zoomPercentRef],
   );
   const setZoomToRef = useRef(setZoomTo);
   setZoomToRef.current = setZoomTo;
 
-  const changeZoom = useCallback(
-    (delta: number) => {
-      setZoomToRef.current(zoomPercentRef.current + delta);
-    },
-    [],
-  );
+  const changeZoom = useCallback((delta: number) => {
+    if (extractedTextRef.current) {
+      const next = Math.min(
+        PDF_TEXT_SIZE_MAX,
+        Math.max(PDF_TEXT_SIZE_MIN, textSizePercentRef.current + delta),
+      );
+      if (next === textSizePercentRef.current) return;
+      pendingRelayoutAnchorRef.current =
+        documentHandleRef.current?.getCurrentAnchor() ??
+        currentAnchorRef.current;
+      textSizePercentRef.current = next;
+      setTextSizePercent(next);
+      void localforage.setItem("reader-pdf-text-size", next);
+      return;
+    }
+    setZoomToRef.current(zoomPercentRef.current + delta);
+  }, [
+    extractedTextRef,
+    setTextSizePercent,
+    textSizePercentRef,
+    zoomPercentRef,
+  ]);
 
   // Restore anchor after zoom / reading mode changes
   useEffect(() => {
@@ -454,7 +491,7 @@ export default function PdfReader({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [zoomPercent, readingMode]);
+  }, [extractedText, readingMode, textSizePercent, zoomPercent]);
 
   // Preserve reading position across window / orientation resizes
   useEffect(() => {
@@ -500,6 +537,25 @@ export default function PdfReader({
 
   const handleChangeReadingMode = useCallback(
     (nextMode: ReadingMode) => {
+      if (extractedTextRef.current) {
+        const anchor =
+          documentHandleRef.current?.getCurrentAnchor() ??
+          currentAnchorRef.current;
+        pendingRelayoutAnchorRef.current = anchor;
+        if (ttsHookRef.current.ttsBarOpenRef.current) {
+          ttsHookRef.current.resetReadAloud();
+        }
+        closeContextUI();
+        setShowFontMenu(false);
+        setShowHeaderFooter(false);
+        extractedTextRef.current = false;
+        setExtractedText(false);
+        void localforage.setItem("reader-pdf-extracted-text", false);
+        readingModeRef.current = nextMode;
+        setReadingMode(nextMode);
+        void localforage.setItem("reader-reading-mode", nextMode);
+        return;
+      }
       if (nextMode === readingModeRef.current) return;
       const anchor =
         documentHandleRef.current?.getCurrentAnchor() ??
@@ -517,6 +573,23 @@ export default function PdfReader({
     },
     [closeContextUI],
   );
+
+  const handleToggleExtractedTextMode = useCallback(() => {
+    const next = !extractedTextRef.current;
+    const anchor =
+      documentHandleRef.current?.getCurrentAnchor() ??
+      currentAnchorRef.current;
+    pendingRelayoutAnchorRef.current = anchor;
+    if (ttsHookRef.current.ttsBarOpenRef.current) {
+      ttsHookRef.current.resetReadAloud();
+    }
+    closeContextUI();
+    setShowFontMenu(false);
+    setShowHeaderFooter(false);
+    extractedTextRef.current = next;
+    setExtractedText(next);
+    void localforage.setItem("reader-pdf-extracted-text", next);
+  }, [closeContextUI]);
 
   const turnPage = useCallback((dir: "prev" | "next") => {
     if (isClosingRef.current) return;
@@ -638,7 +711,7 @@ export default function PdfReader({
     noteModalStateRef,
     showSearchRef,
     showSidebarRef,
-    readingModeRef,
+    readingModeRef: effectiveReadingModeRef,
     numPagesRef,
     documentHandleRef,
     hasUserInputRef,
@@ -656,10 +729,12 @@ export default function PdfReader({
     documentHandleRef,
     selectionRef,
     ttsRef: ttsHookRef,
-    readingModeRef,
+    readingModeRef: effectiveReadingModeRef,
     overlayBlockingRef,
     showFontMenuRef,
+    zoomPercent,
     zoomPercentRef,
+    layoutVersion,
     currentAnchorRef,
     pendingBarToggleTimerRef,
     suppressClickUntilRef,
@@ -870,8 +945,10 @@ export default function PdfReader({
       numPages={numPages}
       pageSizes={pageSizes}
       registry={registry}
-      readingMode={readingMode}
+      readingMode={effectiveReadingMode}
       zoomPercent={zoomPercent}
+      extractedTextMode={extractedText}
+      textSizePercent={textSizePercent}
       documentHandleRef={documentHandleRef}
       highlightSegmentsByPage={visibleHighlightSegments}
       ttsHighlight={tts.ttsHighlight}
@@ -924,6 +1001,7 @@ export default function PdfReader({
       onChangeZoom={changeZoom}
       onToggleTheme={toggleLightDarkTheme}
       onChangeReadingMode={handleChangeReadingMode}
+      onToggleExtractedTextMode={handleToggleExtractedTextMode}
       onOpenReadAloud={handleOpenReadAloud}
       onPrevPage={handlePrevPage}
       onNextPage={handleNextPage}

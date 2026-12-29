@@ -22,6 +22,7 @@ import type { PdfSelectionController } from "./usePdfSelection";
 import type { PdfTtsHighlight } from "./usePdfReadAloud";
 import type { PdfThumbnailSource } from "../ReaderSidebar";
 import PdfDocumentView from "./PdfDocumentView";
+import PdfExtractedDocumentView from "./PdfExtractedDocumentView";
 import PdfNoteIndicators from "./PdfNoteIndicators";
 import PdfSearchModal from "./PdfSearchModal";
 import ReaderTopBar from "../ReaderTopBar";
@@ -54,6 +55,8 @@ interface PdfReaderViewProps {
   registry: PdfPageRegistry;
   readingMode: ReadingMode;
   zoomPercent: number;
+  extractedTextMode: boolean;
+  textSizePercent: number;
   documentHandleRef: RefObject<PdfDocumentHandle | null>;
   highlightSegmentsByPage: Map<number, PdfPageHighlightSegment[]>;
   ttsHighlight: PdfTtsHighlight | null;
@@ -111,6 +114,7 @@ interface PdfReaderViewProps {
   onChangeZoom: (delta: number) => void;
   onToggleTheme: () => void;
   onChangeReadingMode: (mode: ReadingMode) => void;
+  onToggleExtractedTextMode: () => void;
   onOpenReadAloud: () => void;
   onPrevPage: () => void;
   onNextPage: () => void;
@@ -171,6 +175,8 @@ export default function PdfReaderView({
   registry,
   readingMode,
   zoomPercent,
+  extractedTextMode,
+  textSizePercent,
   documentHandleRef,
   highlightSegmentsByPage,
   ttsHighlight,
@@ -223,6 +229,7 @@ export default function PdfReaderView({
   onChangeZoom,
   onToggleTheme,
   onChangeReadingMode,
+  onToggleExtractedTextMode,
   onOpenReadAloud,
   onPrevPage,
   onNextPage,
@@ -351,20 +358,34 @@ export default function PdfReaderView({
           className="flex-1 min-h-0 flex flex-col relative z-0 overflow-hidden neo-reader-paper"
         >
           <div className="flex-1 min-h-0 relative">
-            <PdfDocumentView
-              session={session}
-              numPages={numPages}
-              pageSizes={pageSizes}
-              readingMode={readingMode}
-              zoomPercent={zoomPercent}
-              viewerRef={viewerRef}
-              registry={registry}
-              highlightSegmentsByPage={highlightSegmentsByPage}
-              ttsHighlight={ttsHighlight}
-              apiRef={documentHandleRef}
-              onPositionChange={onPositionChange}
-              onLinkClick={onLinkClick}
-            />
+            {extractedTextMode ? (
+              <PdfExtractedDocumentView
+                session={session}
+                numPages={numPages}
+                registry={registry}
+                viewerRef={viewerRef}
+                apiRef={documentHandleRef}
+                highlightSegmentsByPage={highlightSegmentsByPage}
+                ttsHighlight={ttsHighlight}
+                textSizePercent={textSizePercent}
+                onPositionChange={onPositionChange}
+              />
+            ) : (
+              <PdfDocumentView
+                session={session}
+                numPages={numPages}
+                pageSizes={pageSizes}
+                readingMode={readingMode}
+                zoomPercent={zoomPercent}
+                viewerRef={viewerRef}
+                registry={registry}
+                highlightSegmentsByPage={highlightSegmentsByPage}
+                ttsHighlight={ttsHighlight}
+                apiRef={documentHandleRef}
+                onPositionChange={onPositionChange}
+                onLinkClick={onLinkClick}
+              />
+            )}
           </div>
 
           <PdfNoteIndicators
@@ -392,7 +413,7 @@ export default function PdfReaderView({
                 geometry={selection.selectionGeometry}
                 highlightColor={selection.selectionHighlightColor}
                 edgeTurnIndicator={null}
-                hideHandles={false}
+                hideHandles={selection.selectionHandlesHidden}
                 onDragStart={selection.beginSelectionHandleDrag}
                 onDragMove={selection.moveSelectionHandleDrag}
                 onDragEnd={selection.endSelectionHandleDrag}
@@ -489,16 +510,18 @@ export default function PdfReaderView({
           pageInfo={`${currentAnchor.page} / ${Math.max(1, numPages)}`}
           currentChapter={currentChapter}
           currentPercentage={currentPercentage}
-          fontSize={zoomPercent}
+          fontSize={extractedTextMode ? textSizePercent : zoomPercent}
           nextTheme={nextTheme}
           readingMode={readingMode}
           showFontMenu={showFontMenu}
           ttsBarOpen={ttsBarOpen}
+          extractedTextMode={extractedTextMode}
           onExpandFooter={() => setShowHeaderFooter(true)}
           onToggleFontMenu={() => setShowFontMenu((prev) => !prev)}
           onChangeFontSize={onChangeZoom}
           onToggleTheme={onToggleTheme}
           onChangeReadingMode={onChangeReadingMode}
+          onToggleExtractedTextMode={onToggleExtractedTextMode}
           onOpenReadAloud={onOpenReadAloud}
           onPrevPage={onPrevPage}
           onNextPage={onNextPage}

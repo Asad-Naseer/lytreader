@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import localforage from "localforage";
 import type { ReadingMode } from "../readerUtils";
 
-export const PDF_ZOOM_MIN = 50;
+export const PDF_ZOOM_MIN = 10;
 export const PDF_ZOOM_MAX = 300;
+export const PDF_TEXT_SIZE_MIN = 60;
+export const PDF_TEXT_SIZE_MAX = 240;
 
 export function usePdfReaderSettings() {
   const [readingMode, setReadingMode] = useState<ReadingMode>("scrolled");
@@ -11,22 +13,42 @@ export function usePdfReaderSettings() {
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [zoomPercent, setZoomPercent] = useState(100);
   const zoomPercentRef = useRef(zoomPercent);
+  const [extractedText, setExtractedText] = useState(false);
+  const extractedTextRef = useRef(extractedText);
+  const [textSizePercent, setTextSizePercent] = useState(100);
+  const textSizePercentRef = useRef(textSizePercent);
   const [backwardsOnly, setBackwardsOnly] = useState(false);
   const backwardsOnlyRef = useRef(backwardsOnly);
 
   useEffect(() => {
     readingModeRef.current = readingMode;
     zoomPercentRef.current = zoomPercent;
+    extractedTextRef.current = extractedText;
+    textSizePercentRef.current = textSizePercent;
     backwardsOnlyRef.current = backwardsOnly;
-  }, [readingMode, zoomPercent, backwardsOnly]);
+  }, [
+    readingMode,
+    zoomPercent,
+    extractedText,
+    textSizePercent,
+    backwardsOnly,
+  ]);
 
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const [savedMode, savedZoom, savedBackwards] = await Promise.all([
+      const [
+        savedMode,
+        savedZoom,
+        savedBackwards,
+        savedExtractedText,
+        savedTextSize,
+      ] = await Promise.all([
         localforage.getItem<ReadingMode>("reader-reading-mode"),
         localforage.getItem<number>("reader-pdf-zoom"),
         localforage.getItem<boolean>("reader-search-backwards-only"),
+        localforage.getItem<boolean>("reader-pdf-extracted-text"),
+        localforage.getItem<number>("reader-pdf-text-size"),
       ]);
       if (cancelled) return;
       if (savedMode === "paginated" || savedMode === "scrolled") {
@@ -45,6 +67,18 @@ export function usePdfReaderSettings() {
         backwardsOnlyRef.current = savedBackwards;
         setBackwardsOnly(savedBackwards);
       }
+      if (typeof savedExtractedText === "boolean") {
+        extractedTextRef.current = savedExtractedText;
+        setExtractedText(savedExtractedText);
+      }
+      if (typeof savedTextSize === "number" && Number.isFinite(savedTextSize)) {
+        const clamped = Math.min(
+          PDF_TEXT_SIZE_MAX,
+          Math.max(PDF_TEXT_SIZE_MIN, Math.round(savedTextSize)),
+        );
+        textSizePercentRef.current = clamped;
+        setTextSizePercent(clamped);
+      }
       setSettingsLoaded(true);
     })();
     return () => {
@@ -60,6 +94,12 @@ export function usePdfReaderSettings() {
     zoomPercent,
     setZoomPercent,
     zoomPercentRef,
+    extractedText,
+    setExtractedText,
+    extractedTextRef,
+    textSizePercent,
+    setTextSizePercent,
+    textSizePercentRef,
     backwardsOnly,
     setBackwardsOnly,
     backwardsOnlyRef,

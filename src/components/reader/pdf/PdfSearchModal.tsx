@@ -6,15 +6,9 @@ import {
 } from "../readerSearch";
 import SearchModalView from "../SearchModalView";
 import type { PdfSession } from "../../../pdf/pdfSession";
-import {
-  formatPdfPointAnchor,
-  type PdfPointAnchor,
-} from "../../../pdf/pdfText";
-import {
-  findPdfChapterForPage,
-  type FlatOutlineEntry,
-} from "../../../pdf/pdfOutline";
-import { getPdfAnchorPercentage } from "./pdfSelectionUtils";
+import type { PdfPointAnchor } from "../../../pdf/pdfText";
+import type { FlatOutlineEntry } from "../../../pdf/pdfOutline";
+import { searchPdfPageMatches } from "./pdfSearch";
 
 interface PdfSearchModalProps {
   session: PdfSession;
@@ -95,45 +89,17 @@ export default function PdfSearchModal({
         if (currentSearchId !== searchIdRef.current) return;
         const text = model.flatText;
         if (text) {
-          regex.lastIndex = 0;
-          let match: RegExpExecArray | null;
-          while ((match = regex.exec(text)) !== null) {
-            if (match[0].length === 0) {
-              regex.lastIndex += 1;
-              continue;
-            }
-            const offset = match.index;
-            const excerptStart = Math.max(0, offset - 90);
-            const excerptEnd = Math.min(
-              text.length,
-              offset + match[0].length + 130,
-            );
-            const excerpt =
-              (excerptStart > 0 ? "…" : "") +
-              text
-                .slice(excerptStart, excerptEnd)
-                .replace(/\s+/g, " ")
-                .trim() +
-              (excerptEnd < text.length ? "…" : "");
-            const anchor: PdfPointAnchor = { page, offset };
-            const chapterEntry = outlineFlat.length
-              ? findPdfChapterForPage(outlineFlat, page)
-              : null;
-            const chapter =
-              chapterEntry && chapterEntry.href
-                ? chapterEntry.label
-                : `Page ${page}`;
-            results.push({
-              cfi: formatPdfPointAnchor(anchor),
-              excerpt,
-              chapter,
-              percentage: getPdfAnchorPercentage(
-                anchor,
-                totalPages,
-                session,
-              ),
-            });
-            totalOccurrences += 1;
+          const pageResult = searchPdfPageMatches(
+            session,
+            page,
+            model,
+            regex,
+            totalPages,
+            outlineFlat,
+          );
+          totalOccurrences += pageResult.occurrences;
+          if (pageResult.results.length > 0) {
+            results.push(...pageResult.results);
           }
         }
 

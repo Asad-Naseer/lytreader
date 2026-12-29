@@ -1340,6 +1340,14 @@ html.using-touch
   overflow: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.neo-pdf-viewer::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 .neo-pdf-stage {
@@ -1349,6 +1357,81 @@ html.using-touch
   min-width: min-content;
   min-height: 100%;
   box-sizing: border-box;
+}
+
+.neo-pdf-text-stage {
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 20px clamp(18px, 5vw, 48px) 48px;
+  box-sizing: border-box;
+  font-family: Georgia, "Iowan Old Style", "Palatino Linotype", serif;
+  line-height: 1.68;
+  color: var(--neo-ink);
+}
+
+.neo-pdf-text-page {
+  position: relative;
+  padding: 4px 0 22px;
+  -webkit-user-select: none;
+  -moz-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  cursor: text;
+}
+
+.neo-pdf-text-page + .neo-pdf-text-page {
+  margin-top: 22px;
+  padding-top: 20px;
+  border-top: 1px solid
+    color-mix(in srgb, var(--neo-ink) 18%, transparent);
+}
+
+.neo-pdf-text-page__label {
+  display: block;
+  margin-bottom: 10px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--neo-muted);
+  user-select: none;
+}
+
+.neo-pdf-text-page__content {
+  position: relative;
+  z-index: 3;
+}
+
+.neo-pdf-text-page__paragraph {
+  margin: 0 0 1em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.neo-pdf-text-page__paragraph:last-child {
+  margin-bottom: 0;
+}
+
+.neo-pdf-text-page__empty {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 0.85em;
+  color: var(--neo-muted);
+}
+
+.neo-pdf-text-empty-notice {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100%;
+  padding: 32px;
+  text-align: center;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--neo-muted);
 }
 
 .neo-pdf-stage--paginated {

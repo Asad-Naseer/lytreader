@@ -14,11 +14,13 @@ interface ReaderFooterProps {
   readingMode: ReadingMode;
   showFontMenu: boolean;
   ttsBarOpen: boolean;
+  extractedTextMode?: boolean;
   onExpandFooter: () => void;
   onToggleFontMenu: () => void;
   onChangeFontSize: (delta: number) => void;
   onToggleTheme: () => void;
   onChangeReadingMode: (mode: ReadingMode) => void;
+  onToggleExtractedTextMode?: () => void;
   onOpenReadAloud: () => void;
   onPrevPage: () => void;
   onNextPage: () => void;
@@ -36,11 +38,13 @@ export default function ReaderFooter({
   readingMode,
   showFontMenu,
   ttsBarOpen,
+  extractedTextMode = false,
   onExpandFooter,
   onToggleFontMenu,
   onChangeFontSize,
   onToggleTheme,
   onChangeReadingMode,
+  onToggleExtractedTextMode,
   onOpenReadAloud,
   onPrevPage,
   onNextPage,
@@ -121,7 +125,9 @@ export default function ReaderFooter({
                     type="button"
                     onClick={() => onChangeReadingMode("scrolled")}
                     className={`neo-segmented__btn ${
-                      readingMode === "scrolled" ? "is-active" : ""
+                      readingMode === "scrolled" && !extractedTextMode
+                        ? "is-active"
+                        : ""
                     }`}
                   >
                     Scrolled
@@ -130,12 +136,34 @@ export default function ReaderFooter({
                     type="button"
                     onClick={() => onChangeReadingMode("paginated")}
                     className={`neo-segmented__btn ${
-                      readingMode === "paginated" ? "is-active" : ""
+                      readingMode === "paginated" && !extractedTextMode
+                        ? "is-active"
+                        : ""
                     }`}
                   >
                     Paged
                   </button>
                 </div>
+
+                {onToggleExtractedTextMode && (
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={extractedTextMode}
+                    onClick={onToggleExtractedTextMode}
+                    className={`neo-btn neo-btn--between w-full text-xs ${
+                      extractedTextMode ? "neo-btn--active" : ""
+                    }`}
+                  >
+                    <span>Extracted text</span>
+                    <span
+                      className={`neo-switch ${extractedTextMode ? "is-on" : ""}`}
+                      aria-hidden="true"
+                    >
+                      <span className="neo-switch__thumb" />
+                    </span>
+                  </button>
+                )}
 
                 <div className="h-0.5 w-full bg-neo-border" />
 

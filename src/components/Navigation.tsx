@@ -169,15 +169,38 @@ function Navigation({
   const handleFileChange = async (
     event: React.ChangeEvent<HTMLInputElement>,
   ) => {
-    const files = event.target.files;
-    if (!files) return;
+    const input = event.target;
+    const selectedFiles = input.files ? Array.from(input.files) : [];
+    if (selectedFiles.length === 0) return;
 
-    const existingSummaries = await getBookSummaries();
+    let files = selectedFiles.filter((file) =>
+      isSupportedBookFilename(file.name),
+    );
+    const pdfFiles = files.filter(
+      (file) => getBookFormat(file.name) === "pdf",
+    );
+    if (pdfFiles.length > 0) {
+      const isPlural = pdfFiles.length > 1;
+      const confirmed = await showAppConfirm(
+        `PDFs keep their original fixed page layout, but EPUBs provide a much better reading experience with reflowable text, flexible sizing, and themes. Import ${
+          isPlural ? "these PDFs" : "this PDF"
+        } anyway?`,
+        {
+          title: isPlural ? "Import PDFs?" : "Import PDF?",
+          confirmLabel: "Import Anyway",
+          cancelLabel: "Cancel",
+        },
+      );
+      if (!confirmed) {
+        files = files.filter((file) => getBookFormat(file.name) !== "pdf");
+      }
+    }
+
+    const existingSummaries =
+      files.length > 0 ? await getBookSummaries() : [];
 
     const newBooks: BookSummary[] = [];
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i];
-      if (!isSupportedBookFilename(file.name)) continue;
+    for (const file of files) {
       try {
         const arrayBuffer = await file.arrayBuffer();
         const bookId = await computeBookId(file, arrayBuffer);

@@ -30,6 +30,7 @@ import {
   buildPdfSelectionGeometry,
   findPdfHighlightAtPoint,
   getPdfAnchorFromPoint,
+  getPdfRangeBoundaryClientPoint,
   getPdfSelectionCardAnchor,
   getPdfWordRangeAtPoint,
   loadPdfRangeText,
@@ -72,6 +73,19 @@ interface TextDragState {
   lastY: number;
 }
 
+interface WordDragState {
+  mode: "word";
+  pointerId: number;
+  pointerType: string;
+  pointerStartX: number;
+  pointerStartY: number;
+  lastX: number;
+  lastY: number;
+  wordPage: number;
+  wordStart: number;
+  wordEnd: number;
+}
+
 interface HighlightClickState {
   mode: "highlight";
   pointerId: number;
@@ -81,11 +95,17 @@ interface HighlightClickState {
   moved: boolean;
 }
 
-type MouseDragState = TextDragState | HighlightClickState;
+type MouseDragState = TextDragState | WordDragState | HighlightClickState;
 
 interface HandleDragState {
   edge: SelectionHandleEdge;
   fixed: PdfPointAnchor;
+  pointerStartX: number;
+  pointerStartY: number;
+  offsetX: number;
+  offsetY: number;
+  moveThreshold: number;
+  hasMoved: boolean;
   lastX: number;
   lastY: number;
   wasEditing: boolean;
@@ -93,6 +113,9 @@ interface HandleDragState {
   originalText: string;
   originalAnchor: ContextCardAnchor | null;
   originalColor: HighlightColor | null;
+  originalDeleteMenu: DeleteMenuState | null;
+  originalHiddenKey: string | null;
+  originalModified: boolean;
 }
 
 interface TouchDragState {
@@ -151,6 +174,7 @@ export function usePdfSelection({
   const [deleteMenu, setDeleteMenu] = useState<DeleteMenuState | null>(null);
   const deleteMenuRef = useRef<DeleteMenuState | null>(null);
   const [isHighlightModified, setIsHighlightModified] = useState(false);
+  const [selectionHandlesHidden, setSelectionHandlesHidden] = useState(false);
   const [hiddenHighlightKey, setHiddenHighlightKey] = useState<string | null>(
     null,
   );
@@ -158,6 +182,11 @@ export function usePdfSelection({
   const activeEditRef = useRef<ActiveHighlightEdit | null>(null);
 
   const mouseDragRef = useRef<MouseDragState | null>(null);
+  const lastPointerDownRef = useRef<{
+    time: number;
+    x: number;
+    y: number;
+  } | null>(null);
   const handleDragRef = useRef<HandleDragState | null>(null);
   const touchDragRef = useRef<TouchDragState | null>(null);
   const selectionGenRef = useRef(0);
@@ -263,6 +292,7 @@ export function usePdfSelection({
     updateDeleteMenu(null);
     updateCardAnchor(null);
     updateHiddenKey(null);
+    setSelectionHandlesHidden(false);
     activeEditRef.current = null;
     setIsHighlightModified(false);
   }, [updateCardAnchor, updateDeleteMenu, updateHiddenKey, updateRangeRef, updateText]);
@@ -298,6 +328,7 @@ export function usePdfSelection({
       updateHiddenKey(cfi);
       updateRangeRef(norm);
       updateText("");
+      setSelectionHandlesHidden(false);
       const color = normalizeHighlightColor(highlight.color);
       updateDeleteMenu({
         cfi,
@@ -331,15 +362,22 @@ export function usePdfSelection({
   );
 
   const applyLiveRange = useCallback(
-    (range: PdfRangeAnchor, editingPreview: boolean) => {
+    (range: PdfRangeAnchor, editingPreview: boolean, swapHandles = false) => {
       const norm = normalizePdfRange(range);
       selectionRangeRef.current = norm;
       setSelectionRange(norm);
-      const geometry = buildPdfSelectionGeometry(
+      let geometry = buildPdfSelectionGeometry(
         norm,
         registry,
         readerViewportRef.current,
       );
+      if (geometry && swapHandles) {
+        geometry = {
+          ...geometry,
+          start: geometry.end,
+          end: geometry.start,
+        };
+      }
       setSelectionGeometry(geometry);
       if (editingPreview) {
         const edit = activeEditRef.current;
@@ -453,6 +491,23 @@ export function usePdfSelection({
       setSelectionHighlightColor(null);
     };
 
+    const wordRangeForHit = (
+      hitAnchor: PdfPointAnchor,
+      page: number,
+      wordStart: number,
+      wordEnd: number,
+    ): PdfRangeAnchor => {
+      const wordStartAnchor: PdfPointAnchor = { page, offset: wordStart };
+      const wordEndAnchor: PdfPointAnchor = { page, offset: wordEnd };
+      if (comparePdfAnchors(hitAnchor, wordStartAnchor) < 0) {
+        return normalizePdfRange({ start: hitAnchor, end: wordEndAnchor });
+      }
+      if (comparePdfAnchors(hitAnchor, wordEndAnchor) > 0) {
+        return normalizePdfRange({ start: wordStartAnchor, end: hitAnchor });
+      }
+      return { start: wordStartAnchor, end: wordEndAnchor };
+    };
+
     const onPointerDown = (event: PointerEvent) => {
       if (event.pointerType === "touch") return;
       if (event.button !== 0) return;
@@ -468,6 +523,7 @@ export function usePdfSelection({
         hiddenHighlightKeyRef.current,
       );
       if (hit) {
+        lastPointerDownRef.current = null;
         mouseDragRef.current = {
           mode: "highlight",
           pointerId: event.pointerId,
@@ -478,6 +534,48 @@ export function usePdfSelection({
         };
         return;
       }
+
+      const now = Date.now();
+      const prevDown = lastPointerDownRef.current;
+      const isDoubleClick =
+        event.detail >= 2 ||
+        Boolean(
+          prevDown &&
+            now - prevDown.time <= 550 &&
+            Math.hypot(event.clientX - prevDown.x, event.clientY - prevDown.y) <=
+              8,
+        );
+      lastPointerDownRef.current = {
+        time: now,
+        x: event.clientX,
+        y: event.clientY,
+      };
+      if (isDoubleClick) {
+        const word = getPdfWordRangeAtPoint(
+          registry,
+          event.clientX,
+          event.clientY,
+        );
+        if (!word) return;
+        beginNewSelection();
+        markSuppressClick();
+        setSelectionHandlesHidden(true);
+        applyLiveRange(word.range, false);
+        mouseDragRef.current = {
+          mode: "word",
+          pointerId: event.pointerId,
+          pointerType: event.pointerType || "mouse",
+          pointerStartX: event.clientX,
+          pointerStartY: event.clientY,
+          lastX: event.clientX,
+          lastY: event.clientY,
+          wordPage: word.range.start.page,
+          wordStart: word.range.start.offset,
+          wordEnd: word.range.end.offset,
+        };
+        return;
+      }
+
       const anchorHit = getPdfAnchorFromPoint(
         registry,
         event.clientX,
@@ -512,6 +610,47 @@ export function usePdfSelection({
         }
         return;
       }
+      if (drag.mode === "word") {
+        drag.lastX = event.clientX;
+        drag.lastY = event.clientY;
+        const hit = getPdfAnchorFromPoint(
+          registry,
+          event.clientX,
+          event.clientY,
+          { clamp: true },
+        );
+        if (!hit) return;
+        const hitWord = expandWordAtOffset(
+          hit.runtime.textModel.flatText,
+          hit.anchor.offset,
+        );
+        const wordStartAnchor: PdfPointAnchor = {
+          page: drag.wordPage,
+          offset: drag.wordStart,
+        };
+        const wordEndAnchor: PdfPointAnchor = {
+          page: drag.wordPage,
+          offset: drag.wordEnd,
+        };
+        const hitStart: PdfPointAnchor = {
+          page: hit.runtime.pageNumber,
+          offset: hitWord ? hitWord.start : hit.anchor.offset,
+        };
+        const hitEnd: PdfPointAnchor = {
+          page: hit.runtime.pageNumber,
+          offset: hitWord ? hitWord.end : hit.anchor.offset,
+        };
+        let range: PdfRangeAnchor;
+        if (comparePdfAnchors(hitStart, wordStartAnchor) < 0) {
+          range = { start: hitStart, end: wordEndAnchor };
+        } else if (comparePdfAnchors(hitEnd, wordEndAnchor) > 0) {
+          range = { start: wordStartAnchor, end: hitEnd };
+        } else {
+          range = { start: wordStartAnchor, end: wordEndAnchor };
+        }
+        applyLiveRange(normalizePdfRange(range), false);
+        return;
+      }
       drag.lastX = event.clientX;
       drag.lastY = event.clientY;
       if (
@@ -524,6 +663,7 @@ export function usePdfSelection({
         drag.active = true;
         beginNewSelection();
         markSuppressClick();
+        setSelectionHandlesHidden(true);
       }
       if (!drag.active) return;
       const hit = getPdfAnchorFromPoint(
@@ -550,8 +690,15 @@ export function usePdfSelection({
         }
         return;
       }
+      if (drag.mode === "word") {
+        setSelectionHandlesHidden(false);
+        markSuppressClick();
+        commitActiveSelection({ x: event.clientX, y: event.clientY });
+        return;
+      }
       if (!drag.active) return;
       markSuppressClick();
+      setSelectionHandlesHidden(false);
       commitActiveSelection({ x: event.clientX, y: event.clientY });
     };
 
@@ -559,8 +706,15 @@ export function usePdfSelection({
       const drag = mouseDragRef.current;
       if (!drag || drag.pointerId !== event.pointerId) return;
       mouseDragRef.current = null;
+      if (drag.mode === "word") {
+        setSelectionHandlesHidden(false);
+        markSuppressClick();
+        commitActiveSelection({ x: drag.lastX, y: drag.lastY });
+        return;
+      }
       if (drag.mode === "text" && drag.active) {
         markSuppressClick();
+        setSelectionHandlesHidden(false);
         commitActiveSelection({ x: drag.lastX, y: drag.lastY });
       }
     };
@@ -569,21 +723,10 @@ export function usePdfSelection({
       const target = event.target as Element | null;
       if (target?.closest?.(".neo-pdf-link")) return;
       if (target?.closest?.("[data-reader-context-card]")) return;
+      // Selection is handled on the second pointerdown so clicking and
+      // dragging after a double-click extends the word smoothly, just like
+      // the EPUB reader.
       event.preventDefault();
-      const word = getPdfWordRangeAtPoint(
-        registry,
-        event.clientX,
-        event.clientY,
-      );
-      if (!word) return;
-      onInteractionStartRef.current?.();
-      beginNewSelection();
-      markSuppressClick();
-      applyLiveRange(word.range, false);
-      void commitSelection(word.range, {
-        x: event.clientX,
-        y: event.clientY,
-      });
     };
 
     const findTouch = (
@@ -619,6 +762,7 @@ export function usePdfSelection({
       state.range = range;
       beginNewSelection();
       markSuppressClick();
+      setSelectionHandlesHidden(true);
       applyLiveRange(range, false);
     };
 
@@ -684,21 +828,12 @@ export function usePdfSelection({
           { clamp: true },
         );
         if (!hit) return;
-        const wordStartAnchor: PdfPointAnchor = {
-          page: state.wordPage,
-          offset: state.wordStart,
-        };
-        const wordEndAnchor: PdfPointAnchor = {
-          page: state.wordPage,
-          offset: state.wordEnd,
-        };
-        let range: PdfRangeAnchor;
-        if (comparePdfAnchors(hit.anchor, wordStartAnchor) < 0) {
-          range = { start: hit.anchor, end: wordEndAnchor };
-        } else {
-          range = { start: wordStartAnchor, end: hit.anchor };
-        }
-        const norm = normalizePdfRange(range);
+        const norm = wordRangeForHit(
+          hit.anchor,
+          state.wordPage,
+          state.wordStart,
+          state.wordEnd,
+        );
         state.range = norm;
         applyLiveRange(norm, false);
         return;
@@ -725,6 +860,7 @@ export function usePdfSelection({
       if (state.selecting) {
         if (event.cancelable) event.preventDefault();
         markSuppressClick();
+        setSelectionHandlesHidden(false);
         if (state.range) {
           commitActiveSelection({ x: touch.clientX, y: touch.clientY });
         }
@@ -744,6 +880,7 @@ export function usePdfSelection({
       touchDragRef.current = null;
       if (state.selecting) {
         markSuppressClick();
+        setSelectionHandlesHidden(false);
         if (state.range) {
           commitActiveSelection({ x: state.lastX, y: state.lastY });
         }
@@ -775,13 +912,13 @@ export function usePdfSelection({
       if (touching) clearTouchTimer(touching);
       touchDragRef.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     session,
     enabled,
     registry,
     viewerRef,
     readerViewportRef,
+    layoutVersion,
     openHighlightForEdit,
     applyLiveRange,
     commitActiveSelection,
@@ -904,141 +1041,162 @@ export function usePdfSelection({
   }, [clearSuppressClickTimer]);
 
   const beginSelectionHandleDrag = useCallback(
-    (edge: SelectionHandleEdge, clientX: number, clientY: number) => {
+    (
+      edge: SelectionHandleEdge,
+      clientX: number,
+      clientY: number,
+      pointerType = "mouse",
+    ) => {
       const range = selectionRangeRef.current;
       if (!range) return;
       onInteractionStartRef.current?.();
       const wasEditing = Boolean(activeEditRef.current);
-      const originalAnchor = contextCardAnchorRef.current;
+      const boundary = getPdfRangeBoundaryClientPoint(range, registry, edge);
       handleDragRef.current = {
         edge,
         fixed: edge === "start" ? range.end : range.start,
+        pointerStartX: clientX,
+        pointerStartY: clientY,
+        offsetX: boundary ? clientX - boundary.x : 0,
+        offsetY: boundary ? clientY - boundary.y : 0,
+        moveThreshold: pointerType === "touch" ? 5 : 3,
+        hasMoved: false,
         lastX: clientX,
         lastY: clientY,
         wasEditing,
         originalRange: range,
         originalText: selectionTextRef.current,
-        originalAnchor,
+        originalAnchor: contextCardAnchorRef.current,
         originalColor: selectionHighlightColor,
+        originalDeleteMenu: deleteMenuRef.current,
+        originalHiddenKey: hiddenHighlightKeyRef.current,
+        originalModified: isHighlightModified,
       };
-      if (!wasEditing) {
-        updateText("");
-        updateCardAnchor(null);
-      } else {
-        const edit = activeEditRef.current;
-        if (edit) {
-          updateDeleteMenu({
-            cfi: edit.originalCfi,
-            hasNote: Boolean(edit.originalHighlight.note?.trim()),
-            color: normalizeHighlightColor(edit.originalHighlight.color),
-            showColors: false,
-          });
-        }
-        updateText("");
-      }
+      setSelectionHandlesHidden(false);
     },
-    [
-      selectionHighlightColor,
-      updateCardAnchor,
-      updateDeleteMenu,
-      updateText,
-    ],
+    [isHighlightModified, registry, selectionHighlightColor],
   );
 
   const moveSelectionHandleDrag = useCallback(
     (edge: SelectionHandleEdge, clientX: number, clientY: number) => {
       const drag = handleDragRef.current;
-      if (!drag) return;
+      if (!drag || drag.edge !== edge) return;
       drag.lastX = clientX;
       drag.lastY = clientY;
-      const hit = getPdfAnchorFromPoint(registry, clientX, clientY, {
-        clamp: true,
-      });
+      if (!drag.hasMoved) {
+        const distance = Math.hypot(
+          clientX - drag.pointerStartX,
+          clientY - drag.pointerStartY,
+        );
+        if (distance < drag.moveThreshold) return;
+        drag.hasMoved = true;
+        updateDeleteMenu(null);
+        updateCardAnchor(null);
+        updateText("");
+        setIsHighlightModified(false);
+      }
+      const hit = getPdfAnchorFromPoint(
+        registry,
+        clientX - drag.offsetX,
+        clientY - drag.offsetY,
+        { clamp: true },
+      );
       if (!hit) return;
       const range = normalizePdfRange(
         edge === "start"
           ? { start: hit.anchor, end: drag.fixed }
           : { start: drag.fixed, end: hit.anchor },
       );
-      applyLiveRange(range, drag.wasEditing);
+      const comparison = comparePdfAnchors(hit.anchor, drag.fixed);
+      const movingBoundary =
+        comparison < 0 ? "start" : comparison > 0 ? "end" : drag.edge;
+      applyLiveRange(range, false, movingBoundary !== drag.edge);
     },
-    [applyLiveRange, registry],
+    [applyLiveRange, registry, updateCardAnchor, updateDeleteMenu, updateText],
   );
 
   const endSelectionHandleDrag = useCallback(
-    (edge: SelectionHandleEdge, clientX: number, clientY: number, cancelled: boolean) => {
-      void edge;
+    (
+      edge: SelectionHandleEdge,
+      clientX: number,
+      clientY: number,
+      cancelled: boolean,
+    ) => {
       const drag = handleDragRef.current;
-      if (!drag) return;
+      if (!drag || drag.edge !== edge) return;
       handleDragRef.current = null;
+      if (!drag.hasMoved) return;
+      setSelectionHandlesHidden(false);
       if (cancelled) {
-        if (drag.wasEditing) {
-          updateRangeRef(drag.originalRange);
-          updateText(drag.originalText);
-          updateCardAnchor(drag.originalAnchor);
-          setSelectionHighlightColor(drag.originalColor);
-          setSelectionGeometry(
-            buildPdfSelectionGeometry(
-              drag.originalRange,
-              registry,
-              readerViewportRef.current,
-            ),
-          );
-          const edit = activeEditRef.current;
-          if (edit) {
-            updateHiddenKey(edit.originalCfi);
-            updateDeleteMenu({
-              cfi: edit.originalCfi,
-              hasNote: Boolean(edit.originalHighlight.note?.trim()),
-              color: normalizeHighlightColor(edit.originalHighlight.color),
-              showColors: false,
-            });
-            setSelectionHighlightColor(
-              normalizeHighlightColor(edit.originalHighlight.color),
-            );
-            setIsHighlightModified(false);
-          }
-        } else {
-          updateRangeRef(drag.originalRange);
-          setSelectionGeometry(
-            buildPdfSelectionGeometry(
-              drag.originalRange,
-              registry,
-              readerViewportRef.current,
-            ),
-          );
-          void commitSelection(drag.originalRange, {
-            x: drag.lastX,
-            y: drag.lastY,
-          });
-        }
+        updateRangeRef(drag.originalRange);
+        updateText(drag.originalText);
+        updateCardAnchor(drag.originalAnchor);
+        updateDeleteMenu(drag.originalDeleteMenu);
+        updateHiddenKey(drag.originalHiddenKey);
+        setSelectionHighlightColor(drag.originalColor);
+        setIsHighlightModified(drag.originalModified);
+        setSelectionGeometry(
+          buildPdfSelectionGeometry(
+            drag.originalRange,
+            registry,
+            readerViewportRef.current,
+          ),
+        );
         return;
       }
+
+      const currentRange = selectionRangeRef.current ?? drag.originalRange;
+      const adjustedX = clientX - drag.offsetX;
+      const adjustedY = clientY - drag.offsetY;
       if (drag.wasEditing) {
         const edit = activeEditRef.current;
-        const range = selectionRangeRef.current;
-        if (edit && range) {
-          const changed = formatPdfRangeAnchor(range) !== edit.originalCfi;
+        if (edit) {
+          const changed =
+            formatPdfRangeAnchor(currentRange) !== edit.originalCfi;
           setIsHighlightModified(changed);
-          updateCardAnchor(
-            getPdfSelectionCardAnchor(
-              range,
+          updateHiddenKey(drag.originalHiddenKey ?? edit.originalCfi);
+          const color = normalizeHighlightColor(edit.originalHighlight.color);
+          updateDeleteMenu({
+            cfi: edit.originalCfi,
+            hasNote: Boolean(edit.originalHighlight.note?.trim()),
+            color,
+            showColors: false,
+          });
+          setSelectionHighlightColor(drag.originalColor ?? color);
+          setSelectionGeometry(
+            buildPdfSelectionGeometry(
+              currentRange,
               registry,
               readerViewportRef.current,
-              { x: clientX, y: clientY },
+            ),
+          );
+          updateText("");
+          updateCardAnchor(
+            getPdfSelectionCardAnchor(
+              currentRange,
+              registry,
+              readerViewportRef.current,
+              { x: adjustedX, y: adjustedY },
             ),
           );
         }
         return;
       }
-      if (selectionRangeRef.current) {
-        void commitSelection(selectionRangeRef.current, {
-          x: clientX,
-          y: clientY,
-        });
-      }
+      void commitSelection(currentRange, {
+        x: clientX,
+        y: clientY,
+      });
     },
-    [commitSelection, readerViewportRef, registry, updateCardAnchor, updateDeleteMenu, updateHiddenKey, updateRangeRef, updateText],
+    [
+      commitSelection,
+      readerViewportRef,
+      registry,
+      updateCardAnchor,
+      updateDeleteMenu,
+      updateHiddenKey,
+      updateRangeRef,
+      updateText,
+    ],
   );
 
   const finalizePendingHighlight = useCallback(async () => {
@@ -1184,6 +1342,7 @@ export function usePdfSelection({
     contextCardAnchor,
     deleteMenu: visibleDeleteMenu,
     isHighlightModified,
+    selectionHandlesHidden,
     hiddenHighlightKey,
     toggleDeleteMenuColors,
     closeContextUI,

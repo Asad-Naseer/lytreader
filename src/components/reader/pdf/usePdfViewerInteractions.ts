@@ -1,13 +1,12 @@
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import type { RefObject, Dispatch, SetStateAction } from "react";
-import localforage from "localforage";
 import type { PdfSession } from "../../../pdf/pdfSession";
 import type { PdfPointAnchor } from "../../../pdf/pdfText";
 import type { ReadingMode } from "../readerUtils";
 import type { PdfDocumentHandle } from "./PdfDocumentView";
 import type { PdfSelectionController } from "./usePdfSelection";
 
-const ZOOM_MIN = 50;
+const ZOOM_MIN = 10;
 const ZOOM_MAX = 300;
 const ZOOM_STEP = 10;
 const PAGINATED_WHEEL_THRESHOLD = 50;
@@ -33,6 +32,8 @@ interface UsePdfViewerInteractionsParams {
   readingModeRef: { readonly current: ReadingMode };
   overlayBlockingRef: { readonly current: boolean };
   showFontMenuRef: { readonly current: boolean };
+  layoutVersion: string;
+  zoomPercent: number;
   zoomPercentRef: { readonly current: number };
   currentAnchorRef: { readonly current: PdfPointAnchor };
   pendingBarToggleTimerRef: {
@@ -45,7 +46,11 @@ interface UsePdfViewerInteractionsParams {
   setShowHeaderFooter: Dispatch<SetStateAction<boolean>>;
   turnPageRef: { readonly current: (dir: "prev" | "next") => void };
   setZoomToRef: {
-    readonly current: (raw: number, anchorOverride?: PdfPointAnchor) => void;
+    readonly current: (
+      raw: number,
+      anchorOverride?: PdfPointAnchor,
+      options?: { skipAnchorRestore?: boolean },
+    ) => void;
   };
   isTouchSelecting: () => boolean;
 }
@@ -61,6 +66,8 @@ export function usePdfViewerInteractions({
   readingModeRef,
   overlayBlockingRef,
   showFontMenuRef,
+  layoutVersion,
+  zoomPercent,
   zoomPercentRef,
   currentAnchorRef,
   pendingBarToggleTimerRef,
@@ -73,6 +80,49 @@ export function usePdfViewerInteractions({
   setZoomToRef,
   isTouchSelecting,
 }: UsePdfViewerInteractionsParams) {
+  const pinchSettleRef = useRef<{
+    pageNumber: number;
+    fractionX: number;
+    fractionY: number;
+    clientX: number;
+    clientY: number;
+    targetZoom: number;
+  } | null>(null);
+
+  // Applied before paint after the committed zoom layout: clear the CSS pinch
+  // preview and adjust scroll so the point under the fingers stays fixed.
+  useLayoutEffect(() => {
+    const settle = pinchSettleRef.current;
+    if (!settle || zoomPercent !== settle.targetZoom) return;
+    pinchSettleRef.current = null;
+    const viewer = viewerRef.current;
+    if (!viewer) return;
+    const stage = viewer.querySelector<HTMLElement>(".neo-pdf-stage");
+    if (stage) {
+      stage.style.transform = "";
+      stage.style.transformOrigin = "";
+      stage.style.willChange = "";
+      stage.style.transition = "";
+    }
+    const pageEl = viewer.querySelector<HTMLElement>(
+      `[data-pdf-page-number="${settle.pageNumber}"]`,
+    );
+    if (!pageEl) return;
+    const pageRect = pageEl.getBoundingClientRect();
+    const currentX = pageRect.left + settle.fractionX * pageRect.width;
+    const currentY = pageRect.top + settle.fractionY * pageRect.height;
+    const maxLeft = Math.max(0, viewer.scrollWidth - viewer.clientWidth);
+    const maxTop = Math.max(0, viewer.scrollHeight - viewer.clientHeight);
+    viewer.scrollLeft = Math.min(
+      maxLeft,
+      Math.max(0, viewer.scrollLeft + (currentX - settle.clientX)),
+    );
+    viewer.scrollTop = Math.min(
+      maxTop,
+      Math.max(0, viewer.scrollTop + (currentY - settle.clientY)),
+    );
+  }, [zoomPercent, viewerRef]);
+
   useEffect(() => {
     if (!viewMounted || !session) return;
     const viewer = viewerRef.current;
@@ -87,6 +137,10 @@ export function usePdfViewerInteractions({
     let touchFirstMoveAt = 0;
     let touchLastX = 0;
     let touchLastY = 0;
+    let touchOverflowX = false;
+    let touchEdgeDir: "prev" | "next" | null = null;
+    let touchEdgeOverscroll = 0;
+    let touchEdgeTurnFired = false;
     let lastTouchEndAt = 0;
     let lastSwipeTurnAt = 0;
     let wheelAccum = 0;
@@ -97,8 +151,19 @@ export function usePdfViewerInteractions({
     let pinch: {
       startDist: number;
       startZoom: number;
-      anchor: PdfPointAnchor;
-      lastZoom: number;
+      stageEl: HTMLElement;
+      stageRectLeft: number;
+      stageRectTop: number;
+      originLocalX: number;
+      originLocalY: number;
+      pageNumber: number;
+      fractionX: number;
+      fractionY: number;
+      lastMidX: number;
+      lastMidY: number;
+      targetZoom: number;
+      startScrollLeft: number;
+      startScrollTop: number;
     } | null = null;
 
     const clearPendingToggle = () => {
@@ -189,6 +254,8 @@ export function usePdfViewerInteractions({
       clearPendingToggle();
       if (event.touches.length !== 1) {
         touchActive = false;
+        touchEdgeDir = null;
+        touchEdgeOverscroll = 0;
         return;
       }
       const touch = event.touches[0];
@@ -200,6 +267,10 @@ export function usePdfViewerInteractions({
       touchLastY = touch.clientY;
       touchStartTime = Date.now();
       touchFirstMoveAt = 0;
+      touchOverflowX = viewer.scrollWidth > viewer.clientWidth + 2;
+      touchEdgeDir = null;
+      touchEdgeOverscroll = 0;
+      touchEdgeTurnFired = false;
       hasUserInputRef.current = true;
     };
 
@@ -207,6 +278,12 @@ export function usePdfViewerInteractions({
       if (!touchActive) return;
       const touch = event.touches[0];
       if (!touch) return;
+      if (event.touches.length !== 1) {
+        touchEdgeDir = null;
+        touchEdgeOverscroll = 0;
+        return;
+      }
+      const stepX = touch.clientX - touchLastX;
       if (touchFirstMoveAt === 0) {
         if (
           Math.hypot(
@@ -219,14 +296,58 @@ export function usePdfViewerInteractions({
       }
       touchLastX = touch.clientX;
       touchLastY = touch.clientY;
+      const totalDx = touch.clientX - touchStartX;
+      const totalDy = touch.clientY - touchStartY;
       if (
-        Math.hypot(
-          touch.clientX - touchStartX,
-          touch.clientY - touchStartY,
-        ) > 6
+        Math.hypot(totalDx, totalDy) > 6
       ) {
         touchMoved = true;
       }
+
+      if (
+        readingModeRef.current !== "paginated" ||
+        !touchOverflowX ||
+        touchEdgeTurnFired ||
+        event.touches.length !== 1 ||
+        overlayBlockingRef.current ||
+        isTouchSelecting() ||
+        selectionRef.current.suppressClickRef.current ||
+        Math.abs(totalDx) <= Math.abs(totalDy) * 1.15 ||
+        stepX === 0
+      ) {
+        return;
+      }
+
+      const maxScrollLeft = Math.max(
+        0,
+        viewer.scrollWidth - viewer.clientWidth,
+      );
+      const dir: "prev" | "next" | null =
+        stepX < 0 && viewer.scrollLeft >= maxScrollLeft - 1.5
+          ? "next"
+          : stepX > 0 && viewer.scrollLeft <= 1.5
+            ? "prev"
+            : null;
+      if (!dir) {
+        touchEdgeDir = null;
+        touchEdgeOverscroll = 0;
+        return;
+      }
+      if (touchEdgeDir !== dir) {
+        touchEdgeDir = dir;
+        touchEdgeOverscroll = 0;
+      }
+      touchEdgeOverscroll += Math.abs(stepX);
+      if (touchEdgeOverscroll < PAGINATED_SWIPE_MIN_PX) return;
+      const now = Date.now();
+      if (now - lastSwipeTurnAt <= 180) return;
+      lastSwipeTurnAt = now;
+      touchEdgeTurnFired = true;
+      touchEdgeOverscroll = 0;
+      touchMoved = true;
+      suppressClickUntilRef.current = now + 350;
+      clearPendingToggle();
+      turnPageRef.current(dir);
     };
 
     const handleTouchEnd = (event: TouchEvent) => {
@@ -246,9 +367,14 @@ export function usePdfViewerInteractions({
         overlayBlockingRef.current ||
         selectionRef.current.suppressClickRef.current ||
         isTouchSelecting();
+      const fits =
+        viewer.scrollWidth <= viewer.clientWidth + 2 &&
+        viewer.scrollHeight <= viewer.clientHeight + 2;
       if (
         readingModeRef.current === "paginated" &&
         !blocked &&
+        !touchEdgeTurnFired &&
+        fits &&
         holdBeforeMove <= PAGINATED_SWIPE_MAX_HOLD_MS &&
         Math.abs(dx) >= PAGINATED_SWIPE_MIN_PX &&
         Math.abs(dx) > Math.abs(dy) * 1.25 &&
@@ -319,46 +445,162 @@ export function usePdfViewerInteractions({
       }
     };
 
+    const findPageAtPoint = (clientX: number, clientY: number) => {
+      const pages = Array.from(
+        viewer.querySelectorAll<HTMLElement>("[data-pdf-page-number]"),
+      );
+      let best: {
+        pageNumber: number;
+        fractionX: number;
+        fractionY: number;
+        distance: number;
+      } | null = null;
+      for (const el of pages) {
+        const pageNumber = Number(el.dataset.pdfPageNumber);
+        if (!Number.isFinite(pageNumber)) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) continue;
+        const dx =
+          clientX < rect.left
+            ? rect.left - clientX
+            : clientX > rect.right
+              ? clientX - rect.right
+              : 0;
+        const dy =
+          clientY < rect.top
+            ? rect.top - clientY
+            : clientY > rect.bottom
+              ? clientY - rect.bottom
+              : 0;
+        const distance = Math.hypot(dx, dy);
+        if (!best || distance < best.distance) {
+          best = {
+            pageNumber,
+            fractionX: Math.max(
+              0,
+              Math.min(1, (clientX - rect.left) / rect.width),
+            ),
+            fractionY: Math.max(
+              0,
+              Math.min(1, (clientY - rect.top) / rect.height),
+            ),
+            distance,
+          };
+        }
+      }
+      return best;
+    };
+
+    const clearPinchStageStyle = (stageEl: HTMLElement | null) => {
+      if (!stageEl) return;
+      stageEl.style.transform = "";
+      stageEl.style.transformOrigin = "";
+      stageEl.style.willChange = "";
+      stageEl.style.transition = "";
+    };
+
+    const finishPinch = (cancelled: boolean) => {
+      const active = pinch;
+      if (!active) return;
+      pinch = null;
+      const now = Date.now();
+      lastTouchEndAt = now;
+      suppressClickUntilRef.current = now + 350;
+      if (cancelled) {
+        clearPinchStageStyle(active.stageEl);
+        viewer.scrollLeft = active.startScrollLeft;
+        viewer.scrollTop = active.startScrollTop;
+        return;
+      }
+      const targetZoom = Math.min(
+        ZOOM_MAX,
+        Math.max(ZOOM_MIN, Math.round(active.targetZoom)),
+      );
+      if (targetZoom === zoomPercentRef.current) {
+        clearPinchStageStyle(active.stageEl);
+        return;
+      }
+      pinchSettleRef.current = {
+        pageNumber: active.pageNumber,
+        fractionX: active.fractionX,
+        fractionY: active.fractionY,
+        clientX: active.lastMidX,
+        clientY: active.lastMidY,
+        targetZoom,
+      };
+      setZoomToRef.current(targetZoom, undefined, {
+        skipAnchorRestore: true,
+      });
+    };
+
     const handlePinchStart = (event: TouchEvent) => {
       if (event.touches.length !== 2) return;
       const dist = getPinchDist(event.touches);
       if (dist < 10) return;
-      const anchor =
-        documentHandleRef.current?.getCurrentAnchor() ??
-        currentAnchorRef.current;
+      clearPendingToggle();
+      hasUserInputRef.current = true;
+      const touchA = event.touches[0];
+      const touchB = event.touches[1];
+      const midX = (touchA.clientX + touchB.clientX) / 2;
+      const midY = (touchA.clientY + touchB.clientY) / 2;
+      const stage = viewer.querySelector<HTMLElement>(".neo-pdf-stage");
+      const page = findPageAtPoint(midX, midY);
+      if (!stage || !page) return;
+      if (pinch) clearPinchStageStyle(pinch.stageEl);
+      const stageRect = stage.getBoundingClientRect();
+      const startZoom = zoomPercentRef.current;
       pinch = {
         startDist: dist,
-        startZoom: zoomPercentRef.current,
-        anchor,
-        lastZoom: zoomPercentRef.current,
+        startZoom,
+        stageEl: stage,
+        stageRectLeft: stageRect.left,
+        stageRectTop: stageRect.top,
+        originLocalX: midX - stageRect.left,
+        originLocalY: midY - stageRect.top,
+        pageNumber: page.pageNumber,
+        fractionX: page.fractionX,
+        fractionY: page.fractionY,
+        lastMidX: midX,
+        lastMidY: midY,
+        targetZoom: startZoom,
+        startScrollLeft: viewer.scrollLeft,
+        startScrollTop: viewer.scrollTop,
       };
-      clearPendingToggle();
+      stage.style.transformOrigin = "0 0";
+      stage.style.willChange = "transform";
+      stage.style.transition = "none";
     };
 
     const handlePinchMove = (event: TouchEvent) => {
       if (!pinch) return;
       if (event.touches.length !== 2) {
-        pinch = null;
+        finishPinch(false);
         return;
       }
       if (event.cancelable) event.preventDefault();
       const dist = getPinchDist(event.touches);
-      const raw = pinch.startZoom * (dist / pinch.startDist);
-      const next = Math.min(
-        ZOOM_MAX,
-        Math.max(ZOOM_MIN, Math.round(raw / 5) * 5),
-      );
-      if (next !== pinch.lastZoom) {
-        pinch.lastZoom = next;
-        setZoomToRef.current(next, pinch.anchor);
-      }
+      if (dist <= 0) return;
+      const touchA = event.touches[0];
+      const touchB = event.touches[1];
+      const midX = (touchA.clientX + touchB.clientX) / 2;
+      const midY = (touchA.clientY + touchB.clientY) / 2;
+      const rawZoom = pinch.startZoom * (dist / pinch.startDist);
+      const targetZoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, rawZoom));
+      const scale = targetZoom / pinch.startZoom;
+      const tx =
+        midX - pinch.stageRectLeft - scale * pinch.originLocalX;
+      const ty =
+        midY - pinch.stageRectTop - scale * pinch.originLocalY;
+      pinch.stageEl.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
+      pinch.lastMidX = midX;
+      pinch.lastMidY = midY;
+      pinch.targetZoom = targetZoom;
     };
 
     const handlePinchEnd = (event: TouchEvent) => {
       if (!pinch) return;
       if (event.touches.length < 2) {
-        pinch = null;
-        void localforage.setItem("reader-pdf-zoom", zoomPercentRef.current);
+        finishPinch(event.type === "touchcancel");
       }
     };
 
@@ -385,6 +627,10 @@ export function usePdfViewerInteractions({
         pendingBarToggleTimerRef.current = null;
       }
       if (wheelIdleTimer) clearTimeout(wheelIdleTimer);
+      if (pinch) {
+        clearPinchStageStyle(pinch.stageEl);
+        pinch = null;
+      }
       viewer.removeEventListener("pointerdown", handleViewerPointerDown);
       viewer.removeEventListener("click", handleClick);
       viewer.removeEventListener("touchstart", handleTouchStart);
@@ -408,6 +654,7 @@ export function usePdfViewerInteractions({
     readingModeRef,
     overlayBlockingRef,
     showFontMenuRef,
+    layoutVersion,
     zoomPercentRef,
     currentAnchorRef,
     pendingBarToggleTimerRef,
