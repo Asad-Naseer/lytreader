@@ -6,7 +6,12 @@ import {
   getWebInstallTitle,
   type WebInstallTarget,
 } from "../utils/webInstall";
-import { useBackdropDismiss } from "../utils/backdropDismiss";
+import {
+  ModalBackdrop,
+  ModalFooter,
+  ModalHeader,
+  ModalPanel,
+} from "./ModalPrimitives";
 
 interface WebInstallModalProps {
   theme: ShelfTheme;
@@ -31,11 +36,6 @@ export default function WebInstallModal({
     });
   }, [target, busy, onClose]);
 
-  const backdropDismissProps = useBackdropDismiss(
-    onClose,
-    !target || busy,
-  );
-
   if (!target) return null;
 
   const handleInstall = async () => {
@@ -52,52 +52,24 @@ export default function WebInstallModal({
   const isLinux = target === "linux";
 
   return (
-    <div
-      {...backdropDismissProps}
-      className={`theme-${theme} fixed inset-0 z-[88] neo-overlay p-4 flex items-center justify-center`}
-      style={{
-        paddingTop: "max(1rem, env(safe-area-inset-top))",
-        paddingBottom: "max(1rem, var(--neo-safe-bottom))",
-        paddingLeft: "max(1rem, env(safe-area-inset-left))",
-        paddingRight: "max(1rem, env(safe-area-inset-right))",
-      }}
+    <ModalBackdrop
+      theme={theme}
+      zClass="z-[88]"
+      onDismiss={onClose}
+      disabled={!target || busy}
     >
-      <div
+      <ModalPanel
         role="dialog"
-        aria-modal="true"
-        aria-labelledby="web-install-title"
-        onPointerDown={(event) => event.stopPropagation()}
-        className="neo-panel neo-panel--modal w-full max-w-md flex flex-col overflow-hidden"
+        ariaLabelledby="web-install-title"
+        className="max-w-md"
       >
-        <div className="px-4 py-3.5 border-b-2 border-neo-border bg-neo-surface-2 flex items-center justify-between gap-2">
-          <h2
-            id="web-install-title"
-            className="flex items-center gap-2 text-base font-bold tracking-tight"
-          >
-            <span className="inline-block w-3 h-3 bg-neo-accent border-2 border-neo-border" />
-            {getWebInstallTitle(target)}
-          </h2>
-          <button
-            type="button"
-            aria-label="Close install dialog"
-            disabled={busy}
-            onClick={onClose}
-            className="neo-btn neo-btn--icon-sm neo-btn--danger-hover"
-          >
-            <svg
-              className="w-4 h-4"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.4"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <line x1="18" y1="6" x2="6" y2="18" />
-              <line x1="6" y1="6" x2="18" y2="18" />
-            </svg>
-          </button>
-        </div>
+        <ModalHeader
+          title={getWebInstallTitle(target)}
+          titleId="web-install-title"
+          ariaLabel="Close install dialog"
+          onClose={onClose}
+          closeDisabled={busy}
+        />
 
         <div className="p-4 space-y-3 bg-neo-surface text-sm">
           <p className="leading-relaxed">
@@ -119,7 +91,7 @@ export default function WebInstallModal({
           </div>
         </div>
 
-        <div className="px-4 py-3 border-t-2 border-neo-border bg-neo-surface-2 flex flex-wrap items-center justify-end gap-2">
+        <ModalFooter>
           <button
             type="button"
             disabled={busy}
@@ -153,8 +125,8 @@ export default function WebInstallModal({
             )}
             <span>{busy ? "Opening..." : "Install"}</span>
           </button>
-        </div>
-      </div>
-    </div>
+        </ModalFooter>
+      </ModalPanel>
+    </ModalBackdrop>
   );
 }

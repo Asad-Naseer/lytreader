@@ -2,7 +2,12 @@ import { useEffect } from "react";
 import { isAndroid, registerBackHandler } from "../platform";
 import type { AppUpdaterController } from "../platform/useAppUpdater";
 import type { ShelfTheme } from "../theme";
-import { useBackdropDismiss } from "../utils/backdropDismiss";
+import {
+  ModalBackdrop,
+  ModalFooter,
+  ModalHeader,
+  ModalPanel,
+} from "./ModalPrimitives";
 
 interface UpdatePromptModalProps {
   theme: ShelfTheme;
@@ -23,8 +28,6 @@ export default function UpdatePromptModal({
       return true;
     });
   }, [promptOpen, dismissPrompt]);
-
-  const backdropDismissProps = useBackdropDismiss(dismissPrompt);
 
   if (!promptOpen) return null;
 
@@ -55,51 +58,18 @@ export default function UpdatePromptModal({
           : "Update Available";
 
   return (
-    <div
-      {...backdropDismissProps}
-      className={`theme-${theme} fixed inset-0 z-[90] neo-overlay p-4 flex items-center justify-center`}
-      style={{
-        paddingTop: "max(1rem, env(safe-area-inset-top))",
-        paddingBottom: "max(1rem, var(--neo-safe-bottom))",
-        paddingLeft: "max(1rem, env(safe-area-inset-left))",
-        paddingRight: "max(1rem, env(safe-area-inset-right))",
-      }}
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
+    <ModalBackdrop theme={theme} zClass="z-[90]" onDismiss={dismissPrompt}>
+      <ModalPanel
         role="dialog"
-        aria-modal="true"
-        aria-labelledby="update-prompt-title"
-        className="neo-panel neo-panel--modal w-full max-w-md flex flex-col overflow-hidden"
+        ariaLabelledby="update-prompt-title"
+        className="max-w-md"
       >
-        <div className="px-4 py-3.5 border-b-2 border-neo-border bg-neo-surface-2 flex items-center justify-between gap-2">
-          <h2
-            id="update-prompt-title"
-            className="flex items-center gap-2 text-base font-bold tracking-tight"
-          >
-            <span className="inline-block w-3 h-3 bg-neo-accent border-2 border-neo-border" />
-            {title}
-          </h2>
-          <button
-            type="button"
-            aria-label="Close update dialog"
-            onClick={dismissPrompt}
-            className="neo-btn neo-btn--icon-sm neo-btn--danger-hover"
-          >
-            <svg
-              className="w-4 h-4"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.4"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <line x1="18" y1="6" x2="6" y2="18" />
-              <line x1="6" y1="6" x2="18" y2="18" />
-            </svg>
-          </button>
-        </div>
+        <ModalHeader
+          title={title}
+          titleId="update-prompt-title"
+          ariaLabel="Close update dialog"
+          onClose={dismissPrompt}
+        />
 
         <div className="p-4 space-y-3 bg-neo-surface text-sm">
           {phase === "available" && (
@@ -179,7 +149,7 @@ export default function UpdatePromptModal({
             )}
         </div>
 
-        <div className="px-4 py-3 border-t-2 border-neo-border bg-neo-surface-2 flex flex-wrap items-center justify-end gap-2">
+        <ModalFooter>
           {phase === "available" && (
             <>
               <button
@@ -256,8 +226,8 @@ export default function UpdatePromptModal({
               Close
             </button>
           )}
-        </div>
-      </div>
-    </div>
+        </ModalFooter>
+      </ModalPanel>
+    </ModalBackdrop>
   );
 }

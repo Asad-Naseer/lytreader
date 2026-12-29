@@ -11,7 +11,12 @@ import {
   getDictionarySnapshot,
   useDictionaryState,
 } from "../dictionary/store";
-import { useBackdropDismiss } from "../utils/backdropDismiss";
+import {
+  ModalBackdrop,
+  ModalFooter,
+  ModalHeader,
+  ModalPanel,
+} from "./ModalPrimitives";
 
 interface DictionaryPromptModalProps {
   theme: ShelfTheme;
@@ -34,10 +39,6 @@ export default function DictionaryPromptModal({
 
   const isDownloading = state.phase === "downloading";
   const isError = state.phase === "error";
-  const backdropDismissProps = useBackdropDismiss(
-    onCancel,
-    busy || isDownloading,
-  );
 
   useEffect(() => {
     return registerBackHandler(() => {
@@ -107,52 +108,24 @@ export default function DictionaryPromptModal({
       : "Offline Dictionary";
 
   return (
-    <div
-      {...backdropDismissProps}
-      className={`theme-${theme} fixed inset-0 z-[85] neo-overlay p-4 flex items-center justify-center`}
-      style={{
-        paddingTop: "max(1rem, env(safe-area-inset-top))",
-        paddingBottom: "max(1rem, var(--neo-safe-bottom))",
-        paddingLeft: "max(1rem, env(safe-area-inset-left))",
-        paddingRight: "max(1rem, env(safe-area-inset-right))",
-      }}
+    <ModalBackdrop
+      theme={theme}
+      zClass="z-[85]"
+      onDismiss={onCancel}
+      disabled={busy || isDownloading}
     >
-      <div
+      <ModalPanel
         role="dialog"
-        aria-modal="true"
-        aria-labelledby="dictionary-prompt-title"
-        onPointerDown={(event) => event.stopPropagation()}
-        className="neo-panel neo-panel--modal w-full max-w-md max-h-[84vh] flex flex-col overflow-hidden"
+        ariaLabelledby="dictionary-prompt-title"
+        className="max-w-md max-h-[84vh]"
       >
-        <div className="px-4 py-3.5 border-b-2 border-neo-border bg-neo-surface-2 flex items-center justify-between gap-2">
-          <h2
-            id="dictionary-prompt-title"
-            className="flex items-center gap-2 text-base font-bold tracking-tight"
-          >
-            <span className="inline-block w-3 h-3 bg-neo-accent border-2 border-neo-border" />
-            {title}
-          </h2>
-          <button
-            type="button"
-            aria-label="Close offline dictionary dialog"
-            disabled={isDownloading || busy}
-            onClick={handleRequestClose}
-            className="neo-btn neo-btn--icon-sm neo-btn--danger-hover"
-          >
-            <svg
-              className="w-4 h-4"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.4"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <line x1="18" y1="6" x2="6" y2="18" />
-              <line x1="6" y1="6" x2="18" y2="18" />
-            </svg>
-          </button>
-        </div>
+        <ModalHeader
+          title={title}
+          titleId="dictionary-prompt-title"
+          ariaLabel="Close offline dictionary dialog"
+          onClose={handleRequestClose}
+          closeDisabled={isDownloading || busy}
+        />
 
         <div className="neo-scroll flex-1 overflow-y-auto overscroll-contain p-4 space-y-3 bg-neo-surface text-sm">
           {isDownloading ? (
@@ -214,7 +187,7 @@ export default function DictionaryPromptModal({
           )}
         </div>
 
-        <div className="px-4 py-3 border-t-2 border-neo-border bg-neo-surface-2 flex flex-wrap items-center justify-end gap-2">
+        <ModalFooter>
           {isDownloading ? (
             <button
               type="button"
@@ -244,8 +217,8 @@ export default function DictionaryPromptModal({
               </button>
             </>
           )}
-        </div>
-      </div>
-    </div>
+        </ModalFooter>
+      </ModalPanel>
+    </ModalBackdrop>
   );
 }

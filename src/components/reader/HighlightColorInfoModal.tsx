@@ -1,11 +1,16 @@
 import { useEffect } from "react";
 import { registerBackHandler } from "../../platform";
 import type { ShelfTheme } from "../../theme";
-import type { HighlightColor } from "../../utils/highlightColors";
 import {
   HIGHLIGHT_COLOR_CONFIG,
-} from "./readerUtils";
-import { useBackdropDismiss } from "../../utils/backdropDismiss";
+  type HighlightColor,
+} from "../../utils/highlightColors";
+import {
+  ModalBackdrop,
+  ModalFooter,
+  ModalHeader,
+  ModalPanel,
+} from "../ModalPrimitives";
 
 interface HighlightColorInfoModalProps {
   isOpen: boolean;
@@ -28,56 +33,21 @@ export default function HighlightColorInfoModal({
     });
   }, [isOpen, onClose]);
 
-  const backdropDismissProps = useBackdropDismiss(onClose, !isOpen);
-
   if (!isOpen) return null;
 
   return (
-    <div
-      {...backdropDismissProps}
-      className={`theme-${theme} fixed inset-0 z-[72] neo-overlay p-4 flex items-center justify-center`}
-      style={{
-        paddingTop: "max(1rem, env(safe-area-inset-top))",
-        paddingBottom: "max(1rem, var(--neo-safe-bottom))",
-        paddingLeft: "max(1rem, env(safe-area-inset-left))",
-        paddingRight: "max(1rem, env(safe-area-inset-right))",
-      }}
-    >
-      <div
+    <ModalBackdrop theme={theme} zClass="z-[72]" onDismiss={onClose}>
+      <ModalPanel
         role="dialog"
-        aria-modal="true"
-        aria-labelledby="highlight-color-info-title"
-        onPointerDown={(event) => event.stopPropagation()}
-        className="neo-panel neo-panel--modal w-full max-w-sm flex flex-col overflow-hidden"
+        ariaLabelledby="highlight-color-info-title"
+        className="max-w-sm"
       >
-        <div className="px-4 py-3.5 border-b-2 border-neo-border bg-neo-surface-2 flex items-center justify-between gap-2">
-          <h2
-            id="highlight-color-info-title"
-            className="flex items-center gap-2 text-base font-bold tracking-tight"
-          >
-            <span className="inline-block w-3 h-3 bg-neo-accent border-2 border-neo-border" />
-            Highlight Colors
-          </h2>
-          <button
-            type="button"
-            aria-label="Close highlight color tip"
-            onClick={onClose}
-            className="neo-btn neo-btn--icon-sm neo-btn--danger-hover"
-          >
-            <svg
-              className="w-4 h-4"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.4"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <line x1="18" y1="6" x2="6" y2="18" />
-              <line x1="6" y1="6" x2="18" y2="18" />
-            </svg>
-          </button>
-        </div>
+        <ModalHeader
+          title="Highlight Colors"
+          titleId="highlight-color-info-title"
+          ariaLabel="Close highlight color tip"
+          onClose={onClose}
+        />
 
         <div className="p-4 space-y-3 bg-neo-surface text-sm">
           <p className="leading-relaxed">
@@ -107,7 +77,7 @@ export default function HighlightColorInfoModal({
           </div>
         </div>
 
-        <div className="px-4 py-3 border-t-2 border-neo-border bg-neo-surface-2 flex items-center justify-end">
+        <ModalFooter>
           <button
             type="button"
             onClick={onClose}
@@ -115,8 +85,8 @@ export default function HighlightColorInfoModal({
           >
             Got it
           </button>
-        </div>
-      </div>
-    </div>
+        </ModalFooter>
+      </ModalPanel>
+    </ModalBackdrop>
   );
 }

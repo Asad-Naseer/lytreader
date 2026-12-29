@@ -2,9 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   HIGHLIGHT_COLOR_CONFIG,
   normalizeHighlightColor,
-  type HighlightItem,
-  type TocItem,
-} from "./readerUtils";
+} from "../../utils/highlightColors";
+import type { HighlightItem, TocItem } from "./readerUtils";
 
 interface ReaderSidebarProps {
   book: any;

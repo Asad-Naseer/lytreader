@@ -100,53 +100,6 @@ interface ParsedCfiRange {
   end: ParsedPointCfi;
 }
 
-export const HIGHLIGHT_COLORS: HighlightColor[] = [
-  "blue",
-  "yellow",
-  "orange",
-  "pink",
-];
-
-export const HIGHLIGHT_COLOR_CONFIG: Record<
-  HighlightColor,
-  {
-    label: string;
-    fill: string;
-    dotClass: string;
-    streakClass: string;
-  }
-> = {
-  blue: {
-    label: "Blue",
-    fill: "#3b82f6",
-    dotClass: "bg-blue-500",
-    streakClass: "bg-blue-500",
-  },
-  yellow: {
-    label: "Yellow",
-    fill: "#eab308",
-    dotClass: "bg-yellow-500",
-    streakClass: "bg-yellow-500",
-  },
-  orange: {
-    label: "Orange",
-    fill: "#f97316",
-    dotClass: "bg-orange-500",
-    streakClass: "bg-orange-500",
-  },
-  pink: {
-    label: "Pink",
-    fill: "#ec4899",
-    dotClass: "bg-pink-500",
-    streakClass: "bg-pink-500",
-  },
-};
-
-export const normalizeHighlightColor = (color: unknown): HighlightColor =>
-  color === "yellow" || color === "orange" || color === "pink" || color === "blue"
-    ? color
-    : "blue";
-
 const unwrapCfi = (cfi: string): string => {
   const trimmed = cfi.trim();
   const match = /^epubcfi\((.*)\)$/i.exec(trimmed);

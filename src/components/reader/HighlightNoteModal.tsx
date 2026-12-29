@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import type { NoteModalState } from "./readerUtils";
-import { useBackdropDismiss } from "../../utils/backdropDismiss";
+import {
+  ModalBackdrop,
+  ModalFooter,
+  ModalHeader,
+  ModalPanel,
+} from "../ModalPrimitives";
 
 interface HighlightNoteModalProps {
   noteModal: NoteModalState;
@@ -18,8 +23,6 @@ export default function HighlightNoteModal({
 }: HighlightNoteModalProps) {
   const [noteDraft, setNoteDraft] = useState<string>(noteModal.initialNote);
   const noteTextareaRef = useRef<HTMLTextAreaElement>(null);
-  const backdropDismissProps = useBackdropDismiss(onClose);
-
   useEffect(() => {
     setNoteDraft(noteModal.initialNote);
     const t = setTimeout(() => {
@@ -29,39 +32,18 @@ export default function HighlightNoteModal({
   }, [noteModal]);
 
   return (
-    <div
-      {...backdropDismissProps}
-      className="absolute inset-0 z-30 flex items-center justify-center neo-overlay p-4"
+    <ModalBackdrop
+      variant="absolute"
+      zClass="z-30"
+      safeArea={false}
+      onDismiss={onClose}
     >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="neo-panel neo-panel--modal w-full max-w-md flex flex-col overflow-hidden"
-      >
-        {/* Modal Header */}
-        <div className="flex items-center justify-between gap-2 px-4 py-3.5 border-b-2 border-neo-border bg-neo-surface-2">
-          <h2 className="flex items-center gap-2 text-base font-bold tracking-tight">
-            <span className="inline-block w-3 h-3 bg-neo-accent border-2 border-neo-border" />
-            {noteModal.initialNote.trim() ? "Edit Note" : "Add Note"}
-          </h2>
-          <button
-            onClick={onClose}
-            aria-label="Close note modal"
-            className="neo-btn neo-btn--icon-sm neo-btn--danger-hover"
-          >
-            <svg
-              className="w-4 h-4"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.4"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <line x1="18" y1="6" x2="6" y2="18" />
-              <line x1="6" y1="6" x2="18" y2="18" />
-            </svg>
-          </button>
-        </div>
+      <ModalPanel className="max-w-md">
+        <ModalHeader
+          title={noteModal.initialNote.trim() ? "Edit Note" : "Add Note"}
+          ariaLabel="Close note modal"
+          onClose={onClose}
+        />
 
         {/* Modal Body */}
         <div className="p-4 space-y-3 bg-neo-surface">
@@ -88,8 +70,7 @@ export default function HighlightNoteModal({
           />
         </div>
 
-        {/* Modal Footer */}
-        <div className="px-4 py-3 border-t-2 border-neo-border bg-neo-surface-2 flex flex-wrap items-center justify-between gap-2">
+        <ModalFooter className="px-4 py-3 border-t-2 border-neo-border bg-neo-surface-2 flex flex-wrap items-center justify-between gap-2">
           <div>
             {noteModal.initialNote.trim() && (
               <button
@@ -118,8 +99,8 @@ export default function HighlightNoteModal({
               Save Note
             </button>
           </div>
-        </div>
-      </div>
-    </div>
+        </ModalFooter>
+      </ModalPanel>
+    </ModalBackdrop>
   );
 }

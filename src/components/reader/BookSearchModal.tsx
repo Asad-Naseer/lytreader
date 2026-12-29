@@ -7,7 +7,11 @@ import {
   normalizeSearchText,
   searchSectionForMatches,
 } from "./readerSearch";
-import { useBackdropDismiss } from "../../utils/backdropDismiss";
+import {
+  ModalBackdrop,
+  ModalCloseButton,
+  ModalPanel,
+} from "../ModalPrimitives";
 
 interface BookSearchModalProps {
   book: any;
@@ -92,8 +96,6 @@ export default function BookSearchModal({
   const prevSearchQueryRef = useRef<string>(searchQuery);
   const onSelectResultRef = useRef(onSelectResult);
   onSelectResultRef.current = onSelectResult;
-  const backdropDismissProps = useBackdropDismiss(onClose);
-
   const handleSelectResult = useCallback(
     (cfi: string) => onSelectResultRef.current(cfi),
     [],
@@ -317,14 +319,13 @@ export default function BookSearchModal({
   }, []);
 
   return (
-    <div
-      {...backdropDismissProps}
-      className="absolute inset-0 z-30 flex items-center justify-center neo-overlay p-4"
+    <ModalBackdrop
+      variant="absolute"
+      zClass="z-30"
+      safeArea={false}
+      onDismiss={onClose}
     >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="neo-panel neo-panel--modal w-full max-w-lg h-[82%] max-h-[720px] flex flex-col overflow-hidden"
-      >
+      <ModalPanel className="max-w-lg h-[82%] max-h-[720px]">
         {/* Search Card Header */}
         <div className="flex items-center justify-between gap-2 px-4 py-3.5 border-b-2 border-neo-border bg-neo-surface-2">
           <h2 className="flex items-center gap-2 text-base font-bold tracking-tight">
@@ -344,24 +345,7 @@ export default function BookSearchModal({
             </span>
             Search Book
           </h2>
-          <button
-            onClick={onClose}
-            aria-label="Close search"
-            className="neo-btn neo-btn--icon-sm neo-btn--danger-hover"
-          >
-            <svg
-              className="w-4 h-4"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.4"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <line x1="18" y1="6" x2="6" y2="18" />
-              <line x1="6" y1="6" x2="18" y2="18" />
-            </svg>
-          </button>
+          <ModalCloseButton ariaLabel="Close search" onClick={onClose} />
         </div>
 
         {/* Search Input Area */}
@@ -470,7 +454,7 @@ export default function BookSearchModal({
             </p>
           )}
         </div>
-      </div>
-    </div>
+      </ModalPanel>
+    </ModalBackdrop>
   );
 }

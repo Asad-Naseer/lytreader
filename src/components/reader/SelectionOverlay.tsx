@@ -13,6 +13,8 @@ import {
 import {
   HIGHLIGHT_COLOR_CONFIG,
   normalizeHighlightColor,
+} from "../../utils/highlightColors";
+import {
   type SelectionEdgeTurnIndicator,
   type SelectionHandleEdge,
   type SelectionHandlePoint,

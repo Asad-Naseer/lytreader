@@ -6,7 +6,12 @@ import {
   settleAppDialog,
   subscribeAppDialog,
 } from "../utils/appDialog";
-import { useBackdropDismiss } from "../utils/backdropDismiss";
+import {
+  ModalBackdrop,
+  ModalFooter,
+  ModalHeader,
+  ModalPanel,
+} from "./ModalPrimitives";
 
 interface AppDialogHostProps {
   theme: ShelfTheme;
@@ -27,60 +32,26 @@ export default function AppDialogHost({ theme }: AppDialogHostProps) {
     });
   }, [dialog]);
 
-  const backdropDismissProps = useBackdropDismiss(
-    () => settleAppDialog(false),
-    !dialog,
-  );
-
   if (!dialog) return null;
 
   return (
-    <div
-      {...backdropDismissProps}
-      className={`theme-${theme} fixed inset-0 z-[100] neo-overlay p-4 flex items-center justify-center`}
-      style={{
-        paddingTop: "max(1rem, env(safe-area-inset-top))",
-        paddingBottom: "max(1rem, var(--neo-safe-bottom))",
-        paddingLeft: "max(1rem, env(safe-area-inset-left))",
-        paddingRight: "max(1rem, env(safe-area-inset-right))",
-      }}
+    <ModalBackdrop
+      theme={theme}
+      zClass="z-[100]"
+      onDismiss={() => settleAppDialog(false)}
     >
-      <div
+      <ModalPanel
         role="alertdialog"
-        aria-modal="true"
-        aria-labelledby="app-dialog-title"
-        aria-describedby="app-dialog-message"
-        onPointerDown={(event) => event.stopPropagation()}
-        className="neo-panel neo-panel--modal w-full max-w-md max-h-[84vh] flex flex-col overflow-hidden"
+        ariaLabelledby="app-dialog-title"
+        ariaDescribedby="app-dialog-message"
+        className="max-w-md max-h-[84vh]"
       >
-        <div className="px-4 py-3.5 border-b-2 border-neo-border bg-neo-surface-2 flex items-center justify-between gap-2">
-          <h2
-            id="app-dialog-title"
-            className="flex items-center gap-2 text-base font-bold tracking-tight"
-          >
-            <span className="inline-block w-3 h-3 bg-neo-accent border-2 border-neo-border" />
-            {dialog.title}
-          </h2>
-          <button
-            type="button"
-            aria-label="Close dialog"
-            onClick={() => settleAppDialog(false)}
-            className="neo-btn neo-btn--icon-sm neo-btn--danger-hover"
-          >
-            <svg
-              className="w-4 h-4"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.4"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <line x1="18" y1="6" x2="6" y2="18" />
-              <line x1="6" y1="6" x2="18" y2="18" />
-            </svg>
-          </button>
-        </div>
+        <ModalHeader
+          title={dialog.title}
+          titleId="app-dialog-title"
+          ariaLabel="Close dialog"
+          onClose={() => settleAppDialog(false)}
+        />
 
         <div className="neo-scroll flex-1 overflow-y-auto overscroll-contain p-4 bg-neo-surface text-sm">
           <p id="app-dialog-message" className="leading-relaxed break-words">
@@ -88,7 +59,7 @@ export default function AppDialogHost({ theme }: AppDialogHostProps) {
           </p>
         </div>
 
-        <div className="px-4 py-3 border-t-2 border-neo-border bg-neo-surface-2 flex flex-wrap items-center justify-end gap-2">
+        <ModalFooter>
           {dialog.type === "confirm" && (
             <button
               type="button"
@@ -105,8 +76,8 @@ export default function AppDialogHost({ theme }: AppDialogHostProps) {
           >
             {dialog.confirmLabel}
           </button>
-        </div>
-      </div>
-    </div>
+        </ModalFooter>
+      </ModalPanel>
+    </ModalBackdrop>
   );
 }

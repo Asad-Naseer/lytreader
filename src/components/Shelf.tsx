@@ -2,7 +2,11 @@ import { useState, useEffect, memo } from "react";
 import type { BookSummary, ShelfTheme } from "../App";
 import type { BookDailyStat } from "../utils/sync";
 import { registerBackHandler } from "../platform";
-import { useBackdropDismiss } from "../utils/backdropDismiss";
+import {
+  ModalBackdrop,
+  ModalCloseButton,
+  ModalPanel,
+} from "./ModalPrimitives";
 
 interface ShelfProps {
   books: BookSummary[];
@@ -99,11 +103,6 @@ function Shelf({
       window.removeEventListener("click", handleOutsideClick);
     };
   }, [openMenu]);
-
-  const infoBackdropProps = useBackdropDismiss(
-    () => setInfoBook(null),
-    !infoBook,
-  );
 
   if (totalBooksCount === 0) {
     return (
@@ -345,20 +344,8 @@ function Shelf({
 
       {/* BOOK INFORMATION MODAL */}
       {infoBook && (
-        <div
-          {...infoBackdropProps}
-          className="fixed inset-0 z-50 neo-overlay p-4 flex items-center justify-center"
-          style={{
-            paddingTop: "max(1rem, env(safe-area-inset-top))",
-            paddingBottom: "max(1rem, var(--neo-safe-bottom))",
-            paddingLeft: "max(1rem, env(safe-area-inset-left))",
-            paddingRight: "max(1rem, env(safe-area-inset-right))",
-          }}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="neo-panel neo-panel--modal w-full max-w-md max-h-[84vh] flex flex-col overflow-hidden"
-          >
+        <ModalBackdrop zClass="z-50" onDismiss={() => setInfoBook(null)}>
+          <ModalPanel className="max-w-md max-h-[84vh]">
             {/* Modal Header */}
             <div className="p-4 border-b-2 border-neo-border bg-neo-surface-2 flex items-start gap-3.5">
               {showInfoCoverImage ? (
@@ -404,25 +391,11 @@ function Shelf({
                 </div>
               </div>
 
-              <button
-                type="button"
-                aria-label="Close book information"
+              <ModalCloseButton
+                ariaLabel="Close book information"
                 onClick={() => setInfoBook(null)}
-                className="neo-btn neo-btn--icon-sm neo-btn--danger-hover shrink-0"
-              >
-                <svg
-                  className="w-4 h-4"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.4"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <line x1="18" y1="6" x2="6" y2="18" />
-                  <line x1="6" y1="6" x2="18" y2="18" />
-                </svg>
-              </button>
+                className="shrink-0"
+              />
             </div>
 
             {/* Modal Body: Daily Reading Log */}
@@ -497,8 +470,8 @@ function Shelf({
                 </div>
               )}
             </div>
-          </div>
-        </div>
+          </ModalPanel>
+        </ModalBackdrop>
       )}
     </>
   );
