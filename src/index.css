@@ -1394,7 +1394,11 @@ html.using-touch
   overscroll-behavior: none;
 }
 
-.neo-pdf-viewer--paginated,
+.neo-pdf-viewer--paginated {
+  /* Allow native horizontal panning when zoomed in beyond the viewport. */
+  touch-action: pan-x pan-y pinch-zoom;
+}
+
 .neo-pdf-text-view--paginated {
   touch-action: pan-y pinch-zoom;
 }
@@ -1417,12 +1421,6 @@ html.using-touch
   border-top: 0;
 }
 
-.neo-pdf-text-stage--paginated .neo-pdf-text-page + .neo-pdf-text-page {
-  margin-top: 0;
-  padding-top: 0;
-  border-top: 0;
-}
-
 .neo-pdf-text-figure {
   margin: 0.9em 0;
   display: flex;
@@ -1436,13 +1434,25 @@ html.using-touch
   display: block;
   max-width: 100%;
   padding: 0;
-  border: 2px solid var(--neo-border);
-  border-radius: 6px;
-  background: var(--neo-surface);
-  box-shadow: 3px 3px 0 0 var(--neo-shadow);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
   overflow: hidden;
-  cursor: zoom-in;
+  cursor: default;
   line-height: 0;
+  appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: pan-y;
+  transition: transform 140ms ease, opacity 140ms ease;
+}
+
+.neo-pdf-text-figure__button--held {
+  transform: scale(0.97);
+  opacity: 0.8;
 }
 
 .neo-pdf-text-figure__button:focus-visible {
@@ -1476,9 +1486,9 @@ html.using-touch
   cursor: text;
 }
 
-.neo-pdf-text-page + .neo-pdf-text-page {
-  margin-top: 22px;
-  padding-top: 20px;
+.neo-pdf-text-stage:not(.neo-pdf-text-stage--paginated)
+  .neo-pdf-text-page:not([data-pdf-page-number="1"]) {
+  padding-top: 42px;
   border-top: 1px solid
     color-mix(in srgb, var(--neo-ink) 18%, transparent);
 }

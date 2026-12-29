@@ -37,6 +37,12 @@ import {
   getPdfWordRangeAtPoint,
   loadPdfRangeText,
 } from "./pdfSelectionUtils";
+import {
+  findCachedPdfImageHitAtClientPoint,
+  resolvePdfImageUrlAtClientPoint,
+  resolvePdfImageUrlForHit,
+  type PdfImageRegionHit,
+} from "./pdfImageHit";
 
 interface UsePdfSelectionParams {
   session: PdfSession | null;
@@ -64,11 +70,24 @@ interface UsePdfSelectionParams {
   readingModeRef: { readonly current: ReadingMode };
   canTurnPageForSelection: (dir: "prev" | "next") => boolean;
   turnPageForSelection: (dir: "prev" | "next") => Promise<SelectionPageTurnResult>;
+  openImageRef?: { readonly current: (url: string) => void };
 }
 
 const PAGED_EDGE_ZONE_PX = 32;
 const PAGED_EDGE_FIRST_TURN_MS = 3000;
 const PAGED_EDGE_REPEAT_TURN_MS = 1500;
+const FIXED_IMAGE_HOLD_MS = 320;
+
+interface FixedImageHoldState {
+  touchId: number;
+  startX: number;
+  startY: number;
+  startTime: number;
+  ready: boolean;
+  moved: boolean;
+  timer: ReturnType<typeof setTimeout> | null;
+  hit: PdfImageRegionHit;
+}
 
 interface TextDragState {
   mode: "text";
@@ -170,6 +189,7 @@ export function usePdfSelection({
   readingModeRef,
   canTurnPageForSelection,
   turnPageForSelection,
+  openImageRef,
 }: UsePdfSelectionParams) {
   const [selectionRange, setSelectionRange] = useState<PdfRangeAnchor | null>(
     null,
@@ -209,6 +229,10 @@ export function usePdfSelection({
   const suppressClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
+  const suppressTouchClickRef = useRef(false);
+  const dismissedHighlightOnGestureRef = useRef(false);
+  const imageHoldRef = useRef<FixedImageHoldState | null>(null);
+  const lastTouchAtRef = useRef(0);
   const edgeTurnIndicatorTokenRef = useRef(0);
   const edgeTurnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const edgeTurnDirRef = useRef<"prev" | "next" | null>(null);
@@ -295,6 +319,32 @@ export function usePdfSelection({
     },
     [clearSuppressClickTimer],
   );
+
+  // Suppress the synthetic click that follows a touch/selection/highlight
+  // gesture so it cannot activate a button that just mounted under the finger.
+  // A fresh pointerdown starts a new deliberate gesture and clears the guard.
+  useEffect(() => {
+    const resetGestureGuards = () => {
+      suppressClickRef.current = false;
+      clearSuppressClickTimer();
+      dismissedHighlightOnGestureRef.current = false;
+      suppressTouchClickRef.current = false;
+    };
+    const handleClickCapture = (event: MouseEvent) => {
+      if (event.button !== 0 || !suppressClickRef.current) return;
+      suppressClickRef.current = false;
+      clearSuppressClickTimer();
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+    };
+    window.addEventListener("pointerdown", resetGestureGuards, true);
+    window.addEventListener("click", handleClickCapture, true);
+    return () => {
+      window.removeEventListener("pointerdown", resetGestureGuards, true);
+      window.removeEventListener("click", handleClickCapture, true);
+    };
+  }, [clearSuppressClickTimer]);
 
   const refreshOverlay = useCallback(() => {
     const range = selectionRangeRef.current;
@@ -702,6 +752,15 @@ export function usePdfSelection({
       if (target?.closest?.(".neo-pdf-link")) return;
       if (target?.closest?.("[data-reader-context-card]")) return;
       if (target?.closest?.(".neo-pdf-text-figure__button")) return;
+      if (
+        dismissedHighlightOnGestureRef.current ||
+        selectionRangeRef.current ||
+        contextCardAnchorRef.current ||
+        deleteMenuRef.current
+      ) {
+        dismissedHighlightOnGestureRef.current = true;
+        return;
+      }
       edgeDragActiveRef.current = false;
       clearEdgeTurnHold();
       onInteractionStartRef.current?.();
@@ -741,6 +800,17 @@ export function usePdfSelection({
         y: event.clientY,
       };
       if (isDoubleClick) {
+        if (
+          findCachedPdfImageHitAtClientPoint(
+            viewer,
+            sessionRef.current,
+            event.clientX,
+            event.clientY,
+          )
+        ) {
+          markSuppressClick(250);
+          return;
+        }
         const word = getPdfWordRangeAtPoint(
           registry,
           event.clientX,
@@ -795,8 +865,16 @@ export function usePdfSelection({
       preventDefaultEvent?: Event,
     ) => {
       if (touchDragRef.current !== state) return;
-      if (state.selecting && preventDefaultEvent?.cancelable) {
+      const openingHighlight =
+        !cancelled && Boolean(state.hitKey) && !state.moved;
+      if (
+        (state.selecting || openingHighlight) &&
+        preventDefaultEvent?.cancelable
+      ) {
         preventDefaultEvent.preventDefault();
+      }
+      if (state.selecting || openingHighlight) {
+        suppressTouchClickRef.current = true;
       }
       clearTouchTimer(state);
       touchDragRef.current = null;
@@ -814,9 +892,9 @@ export function usePdfSelection({
         }
         return;
       }
-      if (!cancelled && state.hitKey && !state.moved) {
+      if (openingHighlight) {
         markSuppressClick();
-        openHighlightForEdit(state.hitKey);
+        openHighlightForEdit(state.hitKey!);
       }
     };
 
@@ -932,6 +1010,7 @@ export function usePdfSelection({
     };
 
     const onPointerUp = (event: PointerEvent) => {
+      dismissedHighlightOnGestureRef.current = false;
       if (event.pointerType === "touch") {
         const touchState = touchDragRef.current;
         if (touchState) {
@@ -963,6 +1042,7 @@ export function usePdfSelection({
     };
 
     const onPointerCancel = (event: PointerEvent) => {
+      dismissedHighlightOnGestureRef.current = false;
       if (event.pointerType === "touch") {
         const touchState = touchDragRef.current;
         if (touchState) {
@@ -989,10 +1069,36 @@ export function usePdfSelection({
     };
 
     const onDblClick = (event: MouseEvent) => {
+      if (Date.now() - lastTouchAtRef.current < 800) return;
       const target = event.target as Element | null;
       if (target?.closest?.(".neo-pdf-link")) return;
       if (target?.closest?.(".neo-pdf-text-figure__button")) return;
       if (target?.closest?.("[data-reader-context-card]")) return;
+      const imageHit = findCachedPdfImageHitAtClientPoint(
+        viewer,
+        sessionRef.current,
+        event.clientX,
+        event.clientY,
+      );
+      if (openImageRef?.current && sessionRef.current) {
+        event.preventDefault();
+        const activeSession = sessionRef.current;
+        if (imageHit) {
+          void resolvePdfImageUrlForHit(activeSession, imageHit).then((url) => {
+            if (url) openImageRef.current?.(url);
+          });
+        } else {
+          void resolvePdfImageUrlAtClientPoint(
+            viewer,
+            activeSession,
+            event.clientX,
+            event.clientY,
+          ).then((url) => {
+            if (url) openImageRef.current?.(url);
+          });
+        }
+        return;
+      }
       // Selection is handled on the second pointerdown so clicking and
       // dragging after a double-click extends the word smoothly, just like
       // the EPUB reader.
@@ -1039,10 +1145,16 @@ export function usePdfSelection({
     };
 
     const onTouchStart = (event: TouchEvent) => {
+      lastTouchAtRef.current = Date.now();
       const existing = touchDragRef.current;
       if (existing) {
         clearTouchTimer(existing);
         touchDragRef.current = null;
+      }
+      const activeImageHold = imageHoldRef.current;
+      if (activeImageHold) {
+        if (activeImageHold.timer) clearTimeout(activeImageHold.timer);
+        imageHoldRef.current = null;
       }
       if (event.touches.length !== 1) return;
       const touch = event.touches[0];
@@ -1050,8 +1162,50 @@ export function usePdfSelection({
       if (target?.closest?.(".neo-pdf-link")) return;
       if (target?.closest?.("[data-reader-context-card]")) return;
       if (target?.closest?.(".neo-pdf-text-figure__button")) return;
+      if (
+        dismissedHighlightOnGestureRef.current ||
+        selectionRangeRef.current ||
+        contextCardAnchorRef.current ||
+        deleteMenuRef.current
+      ) {
+        dismissedHighlightOnGestureRef.current = true;
+        return;
+      }
       edgeDragActiveRef.current = false;
       clearEdgeTurnHold();
+      const imageHit = findCachedPdfImageHitAtClientPoint(
+        viewer,
+        sessionRef.current,
+        touch.clientX,
+        touch.clientY,
+      );
+      if (imageHit && openImageRef?.current) {
+        const hold: FixedImageHoldState = {
+          touchId: touch.identifier,
+          startX: touch.clientX,
+          startY: touch.clientY,
+          startTime: Date.now(),
+          ready: false,
+          moved: false,
+          timer: null,
+          hit: imageHit,
+        };
+        hold.timer = setTimeout(() => {
+          if (imageHoldRef.current !== hold || hold.moved) return;
+          hold.ready = true;
+          hold.timer = null;
+          try {
+            navigator.vibrate?.(12);
+          } catch {
+            // Ignore unsupported vibration
+          }
+          void sessionRef.current
+            ?.getPageImages(imageHit.pageNumber)
+            .catch(() => []);
+        }, FIXED_IMAGE_HOLD_MS);
+        imageHoldRef.current = hold;
+        return;
+      }
       const hit = findPdfHighlightAtPoint(
         touch.clientX,
         touch.clientY,
@@ -1089,6 +1243,24 @@ export function usePdfSelection({
     };
 
     const onTouchMove = (event: TouchEvent) => {
+      const holding = imageHoldRef.current;
+      if (holding) {
+        const touch = findTouch(event.touches, holding.touchId);
+        if (
+          touch &&
+          Math.hypot(
+            touch.clientX - holding.startX,
+            touch.clientY - holding.startY,
+          ) > 10
+        ) {
+          holding.moved = true;
+          if (holding.timer) {
+            clearTimeout(holding.timer);
+            holding.timer = null;
+          }
+        }
+        return;
+      }
       const state = touchDragRef.current;
       if (!state) return;
       const touch = findTouch(event.touches, state.touchId);
@@ -1128,17 +1300,60 @@ export function usePdfSelection({
     };
 
     const onTouchEnd = (event: TouchEvent) => {
+      if (suppressTouchClickRef.current) {
+        if (event.cancelable) event.preventDefault();
+        suppressTouchClickRef.current = false;
+      }
+      const holding = imageHoldRef.current;
+      if (holding) {
+        const touch = findTouch(event.changedTouches, holding.touchId);
+        if (!touch) return;
+        if (holding.timer) {
+          clearTimeout(holding.timer);
+          holding.timer = null;
+        }
+        imageHoldRef.current = null;
+        const moved =
+          holding.moved ||
+          Math.hypot(
+            touch.clientX - holding.startX,
+            touch.clientY - holding.startY,
+          ) > 10;
+        const held =
+          holding.ready || Date.now() - holding.startTime >= FIXED_IMAGE_HOLD_MS;
+        if (!moved && held && openImageRef?.current) {
+          if (event.cancelable) event.preventDefault();
+          suppressTouchClickRef.current = true;
+          markSuppressClick(550);
+          const activeSession = sessionRef.current;
+          if (activeSession) {
+            void resolvePdfImageUrlForHit(activeSession, holding.hit).then(
+              (url) => {
+                if (url) openImageRef.current?.(url);
+              },
+            );
+          }
+        }
+        return;
+      }
       const state = touchDragRef.current;
       if (!state) return;
       const touch = findTouch(event.changedTouches, state.touchId);
       if (!touch) return;
       finishTouchDrag(state, touch.clientX, touch.clientY, false, event);
+      dismissedHighlightOnGestureRef.current = false;
     };
 
     const onTouchCancel = () => {
+      const holding = imageHoldRef.current;
+      if (holding) {
+        if (holding.timer) clearTimeout(holding.timer);
+        imageHoldRef.current = null;
+      }
       const state = touchDragRef.current;
       if (!state) return;
       finishTouchDrag(state, state.lastX, state.lastY, true);
+      dismissedHighlightOnGestureRef.current = false;
     };
 
     viewer.addEventListener("pointerdown", onPointerDown);
@@ -1180,6 +1395,7 @@ export function usePdfSelection({
     commitActiveSelection,
     commitSelection,
     markSuppressClick,
+    openImageRef,
     updateCardAnchor,
     updateDeleteMenu,
     updateHiddenKey,
@@ -1280,7 +1496,9 @@ export function usePdfSelection({
         return;
       }
       // Let selection pointerdown handle starting a new selection; still close
-      // the existing card first so stale UI never lingers.
+      // the existing card first so stale UI never lingers. The upcoming
+      // pointerup/touchend for this same gesture must not reopen the highlight.
+      dismissedHighlightOnGestureRef.current = true;
       closeContextUI();
       markSuppressClick(250);
     };
@@ -1295,6 +1513,9 @@ export function usePdfSelection({
       clearSuppressClickTimer();
       const touching = touchDragRef.current;
       if (touching?.timer) clearTimeout(touching.timer);
+      const holding = imageHoldRef.current;
+      if (holding?.timer) clearTimeout(holding.timer);
+      imageHoldRef.current = null;
     };
   }, [clearSuppressClickTimer]);
 

@@ -29,7 +29,11 @@ export function usePdfDocument(bookData: Book) {
   const load = useCallback(
     async (password: string | undefined, attempt: number) => {
       try {
-        const loaded = await PdfSession.load(bookData.data, password);
+        const loaded = await PdfSession.load(
+          bookData.data,
+          password,
+          bookData.id,
+        );
         if (attempt !== attemptRef.current) {
           loaded.destroy();
           return;
@@ -60,7 +64,7 @@ export function usePdfDocument(bookData: Book) {
         setStatus("error");
       }
     },
-    [bookData.data, destroyCurrentSession],
+    [bookData.data, bookData.id, destroyCurrentSession],
   );
 
   useEffect(() => {

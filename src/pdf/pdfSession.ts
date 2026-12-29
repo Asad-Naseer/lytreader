@@ -8,6 +8,15 @@ import {
   buildPdfPageTextModel,
   type PdfPageTextModel,
 } from "./pdfText";
+import {
+  loadCachedPdfPageImages,
+  loadCachedPdfPageText,
+  peekCachedPdfPageImages,
+  peekCachedPdfPageText,
+  storeCachedPdfPageImages,
+  storeCachedPdfPageText,
+  type PdfCachedPageImageData,
+} from "./pdfExtractedCache";
 
 export interface PdfPageSize {
   width: number;
@@ -43,6 +52,15 @@ export interface PdfPageImage {
   url: string;
   naturalWidth: number;
   naturalHeight: number;
+  pageWidth: number;
+  pageHeight: number;
+}
+
+export interface PdfPageImageRegion {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
   pageWidth: number;
   pageHeight: number;
 }
@@ -92,6 +110,53 @@ const getUnitSquareBounds = (
   }
   return { left, top, right, bottom };
 };
+
+const inlinePdfImageFromArgs = (args: unknown[]): PdfRawImageData | null => {
+  const first = args?.[0];
+  if (!first || typeof first !== "object") return null;
+  const candidate = first as PdfRawImageData & { data?: unknown };
+  if (
+    typeof candidate.width === "number" &&
+    typeof candidate.height === "number" &&
+    (candidate.bitmap || candidate.data)
+  ) {
+    return candidate;
+  }
+  return null;
+};
+
+const resolvePdfPageObject = (
+  page: PDFPageProxy,
+  objId: unknown,
+): Promise<PdfRawImageData | null> =>
+  new Promise((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const finish = (value: PdfRawImageData | null) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(value);
+    };
+    timer = setTimeout(() => finish(null), 1000);
+    try {
+      const store =
+        typeof objId === "string" && objId.startsWith("g_")
+          ? page.commonObjs
+          : page.objs;
+      if (store.has(objId as never)) {
+        finish(store.get(objId as never) as PdfRawImageData);
+        return;
+      }
+      store.get(
+        objId as never,
+        (data: unknown) => finish((data as PdfRawImageData) ?? null),
+        () => finish(null),
+      );
+    } catch {
+      finish(null);
+    }
+  });
 
 const convertRawImageToCanvas = (
   raw: PdfRawImageData,
@@ -168,6 +233,7 @@ export class PdfSession {
   readonly doc: PDFDocumentProxy;
   readonly numPages: number;
   private readonly destroyDoc: () => Promise<void>;
+  private readonly cacheKey: string | null;
   private readonly pagePromises = new Map<number, Promise<PDFPageProxy>>();
   private readonly pageSizePromises = new Map<number, Promise<PdfPageSize>>();
   private readonly pageSizeCache = new Map<number, PdfPageSize>();
@@ -178,6 +244,14 @@ export class PdfSession {
   private readonly linkCache = new Map<number, Promise<PdfLinkArea[]>>();
   private readonly pageImagePromises = new Map<number, Promise<PdfPageImage[]>>();
   private readonly pageImageCache = new Map<number, PdfPageImage[]>();
+  private readonly pageImageRegionPromises = new Map<
+    number,
+    Promise<PdfPageImageRegion[]>
+  >();
+  private readonly pageImageRegionCache = new Map<
+    number,
+    PdfPageImageRegion[]
+  >();
   private readonly imageObjectUrls = new Set<string>();
   private outlinePromise: Promise<PdfOutlineEntry[]> | null = null;
   private titlePromise: Promise<string> | null = null;
@@ -186,18 +260,21 @@ export class PdfSession {
   private constructor(
     doc: PDFDocumentProxy,
     destroyDoc: () => Promise<void>,
+    cacheKey?: string,
   ) {
     this.doc = doc;
     this.numPages = doc.numPages;
     this.destroyDoc = destroyDoc;
+    this.cacheKey = cacheKey?.trim() ? cacheKey : null;
   }
 
   static async load(
     data: ArrayBuffer,
     password?: string,
+    cacheKey?: string,
   ): Promise<PdfSession> {
     const loaded = await loadPdfDocument(data, password);
-    return new PdfSession(loaded.doc, loaded.destroy);
+    return new PdfSession(loaded.doc, loaded.destroy, cacheKey);
   }
 
   clampPageNumber(pageNumber: number): number {
@@ -254,11 +331,18 @@ export class PdfSession {
 
   async getPageText(pageNumber: number): Promise<PdfPageTextModel> {
     const num = this.clampPageNumber(pageNumber);
-    const cached = this.pageTextCache.get(num);
+    const cached = this.getCachedPageText(num);
     if (cached) return cached;
     let promise = this.pageTextPromises.get(num);
     if (!promise) {
       promise = (async () => {
+        if (this.cacheKey) {
+          const persisted = await loadCachedPdfPageText(this.cacheKey, num);
+          if (persisted) {
+            this.pageTextCache.set(num, persisted);
+            return persisted;
+          }
+        }
         const [page, content] = await Promise.all([
           this.getPage(num),
           this.getPageTextContent(num),
@@ -270,6 +354,9 @@ export class PdfSession {
           viewport,
         );
         this.pageTextCache.set(num, model);
+        if (this.cacheKey) {
+          storeCachedPdfPageText(this.cacheKey, num, model);
+        }
         return model;
       })();
       this.pageTextPromises.set(num, promise);
@@ -278,28 +365,137 @@ export class PdfSession {
   }
 
   getCachedPageText(pageNumber: number): PdfPageTextModel | null {
-    return this.pageTextCache.get(pageNumber) ?? null;
+    const num = this.clampPageNumber(pageNumber);
+    const cached = this.pageTextCache.get(num);
+    if (cached) return cached;
+    if (!this.cacheKey) return null;
+    const memory = peekCachedPdfPageText(this.cacheKey, num);
+    if (memory) {
+      this.pageTextCache.set(num, memory);
+      return memory;
+    }
+    return null;
   }
 
   getCachedPageSize(pageNumber: number): PdfPageSize | null {
     return this.pageSizeCache.get(pageNumber) ?? null;
   }
 
-  async getPageImages(pageNumber: number): Promise<PdfPageImage[]> {
+  getCachedPageImages(pageNumber: number): PdfPageImage[] | null {
     const num = this.clampPageNumber(pageNumber);
     const cached = this.pageImageCache.get(num);
     if (cached) return cached;
-    let promise = this.pageImagePromises.get(num);
-    if (!promise) {
-      promise = this.extractPageImages(num).catch(() => []);
-      this.pageImagePromises.set(num, promise);
-    }
-    const result = await promise;
-    this.pageImageCache.set(num, result);
-    return result;
+    if (!this.cacheKey) return null;
+    const memory = peekCachedPdfPageImages(this.cacheKey, num);
+    if (memory) return this.materializePageImages(num, memory);
+    return null;
   }
 
-  private async extractPageImages(num: number): Promise<PdfPageImage[]> {
+  private materializePageImages(
+    num: number,
+    cached: PdfCachedPageImageData[],
+  ): PdfPageImage[] {
+    if (this.destroyed) return [];
+    const images: PdfPageImage[] = [];
+    for (const { blob, ...rest } of cached) {
+      let url: string;
+      try {
+        url = URL.createObjectURL(blob);
+      } catch {
+        continue;
+      }
+      this.imageObjectUrls.add(url);
+      images.push({ ...rest, url });
+    }
+    this.pageImageCache.set(num, images);
+    return images;
+  }
+
+  async getPageImages(pageNumber: number): Promise<PdfPageImage[]> {
+    const num = this.clampPageNumber(pageNumber);
+    const cached = this.getCachedPageImages(num);
+    if (cached) return cached;
+    let promise = this.pageImagePromises.get(num);
+    if (!promise) {
+      promise = (async () => {
+        if (this.cacheKey) {
+          const persisted = await loadCachedPdfPageImages(this.cacheKey, num);
+          if (persisted) {
+            return this.materializePageImages(num, persisted);
+          }
+        }
+        const extracted = await this.extractPageImages(num);
+        if (this.cacheKey) {
+          storeCachedPdfPageImages(this.cacheKey, num, extracted);
+        }
+        this.setPageImageRegionsFromImages(num, extracted);
+        return this.materializePageImages(num, extracted);
+      })().catch(() => {
+        this.pageImageCache.set(num, []);
+        return [];
+      });
+      this.pageImagePromises.set(num, promise);
+    }
+    return promise;
+  }
+
+  getCachedPageImageRegions(pageNumber: number): PdfPageImageRegion[] | null {
+    const num = this.clampPageNumber(pageNumber);
+    const cached = this.pageImageRegionCache.get(num);
+    if (cached) return cached;
+    const images = this.getCachedPageImages(num);
+    if (images) {
+      return this.setPageImageRegionsFromImages(num, images);
+    }
+    return null;
+  }
+
+  private setPageImageRegionsFromImages(
+    num: number,
+    images: Array<
+      Pick<PdfPageImageRegion, "left" | "top" | "width" | "height" | "pageWidth" | "pageHeight">
+    >,
+  ): PdfPageImageRegion[] {
+    const regions = images.map((image) => ({
+      left: image.left,
+      top: image.top,
+      width: image.width,
+      height: image.height,
+      pageWidth: image.pageWidth,
+      pageHeight: image.pageHeight,
+    }));
+    this.pageImageRegionCache.set(num, regions);
+    return regions;
+  }
+
+  async getPageImageRegions(pageNumber: number): Promise<PdfPageImageRegion[]> {
+    const num = this.clampPageNumber(pageNumber);
+    const cached = this.getCachedPageImageRegions(num);
+    if (cached) return cached;
+    let promise = this.pageImageRegionPromises.get(num);
+    if (!promise) {
+      promise = (async () => {
+        if (this.cacheKey) {
+          const persisted = await loadCachedPdfPageImages(this.cacheKey, num);
+          if (persisted) {
+            return this.setPageImageRegionsFromImages(num, persisted);
+          }
+        }
+        const regions = await this.extractPageImageRegions(num);
+        this.pageImageRegionCache.set(num, regions);
+        return regions;
+      })().catch(() => {
+        this.pageImageRegionCache.set(num, []);
+        return [];
+      });
+      this.pageImageRegionPromises.set(num, promise);
+    }
+    return promise;
+  }
+
+  private async extractPageImages(
+    num: number,
+  ): Promise<PdfCachedPageImageData[]> {
     const page = await this.getPage(num);
     const viewport = page.getViewport({ scale: 1 });
     const pageWidth = Math.max(1, viewport.width);
@@ -311,56 +507,12 @@ export class PdfSession {
     const baseMatrix = viewport.transform.slice();
     let matrix = baseMatrix.slice();
     const stack: number[][] = [];
-    const urlBySource = new Map<string, Promise<string | null>>();
+    const blobBySource = new Map<string, Promise<Blob | null>>();
     const candidates: Array<{
       matrix: number[];
       raw: PdfRawImageData;
       sourceKey: string;
     }> = [];
-
-    const resolveObject = (objId: unknown): Promise<PdfRawImageData | null> =>
-      new Promise((resolve) => {
-        let settled = false;
-        let timer: ReturnType<typeof setTimeout> | null = null;
-        const finish = (value: PdfRawImageData | null) => {
-          if (settled) return;
-          settled = true;
-          if (timer) clearTimeout(timer);
-          resolve(value);
-        };
-        timer = setTimeout(() => finish(null), 1000);
-        try {
-          const store =
-            typeof objId === "string" && objId.startsWith("g_")
-              ? page.commonObjs
-              : page.objs;
-          if (store.has(objId as never)) {
-            finish(store.get(objId as never) as PdfRawImageData);
-            return;
-          }
-          store.get(
-            objId as never,
-            (data: unknown) => finish((data as PdfRawImageData) ?? null),
-            () => finish(null),
-          );
-        } catch {
-          finish(null);
-        }
-      });
-
-    const inlineDataFromArgs = (args: unknown[]): PdfRawImageData | null => {
-      const first = args?.[0];
-      if (!first || typeof first !== "object") return null;
-      const candidate = first as PdfRawImageData & { data?: unknown };
-      if (
-        typeof candidate.width === "number" &&
-        typeof candidate.height === "number" &&
-        (candidate.bitmap || candidate.data)
-      ) {
-        return candidate;
-      }
-      return null;
-    };
 
     for (let i = 0; i < fnArray.length; i++) {
       const fn = fnArray[i];
@@ -381,7 +533,7 @@ export class PdfSession {
         matrix = stack.pop() ?? baseMatrix.slice();
       } else if (fn === ops.paintImageXObject) {
         const objId = args[0];
-        const raw = await resolveObject(objId);
+        const raw = await resolvePdfPageObject(page, objId);
         if (raw) {
           candidates.push({
             matrix: matrix.slice(),
@@ -390,7 +542,7 @@ export class PdfSession {
           });
         }
       } else if (fn === ops.paintInlineImageXObject) {
-        const raw = inlineDataFromArgs(args);
+        const raw = inlinePdfImageFromArgs(args);
         if (raw) {
           candidates.push({
             matrix: matrix.slice(),
@@ -405,7 +557,7 @@ export class PdfSession {
         const positions = Array.isArray(args[3])
           ? (args[3] as number[])
           : [];
-        const raw = await resolveObject(objId);
+        const raw = await resolvePdfPageObject(page, objId);
         if (raw) {
           for (let p = 0; p + 1 < positions.length; p += 2) {
             candidates.push({
@@ -423,7 +575,7 @@ export class PdfSession {
           }
         }
       } else if (fn === ops.paintInlineImageXObjectGroup) {
-        const raw = inlineDataFromArgs(args);
+        const raw = inlinePdfImageFromArgs(args);
         const map = Array.isArray(args[1]) ? args[1] : [];
         if (raw) {
           for (const entry of map) {
@@ -442,33 +594,29 @@ export class PdfSession {
       }
     }
 
-    const getImageUrl = (sourceKey: string, raw: PdfRawImageData) => {
-      let existing = urlBySource.get(sourceKey);
+    const getImageBlob = (sourceKey: string, raw: PdfRawImageData) => {
+      let existing = blobBySource.get(sourceKey);
       if (existing) return existing;
       existing = (async () => {
         try {
           const canvas = convertRawImageToCanvas(raw);
           if (!canvas) return null;
-          const blob = await new Promise<Blob | null>((resolve) => {
+          return await new Promise<Blob | null>((resolve) => {
             try {
               canvas.toBlob((value) => resolve(value), "image/png");
             } catch {
               resolve(null);
             }
           });
-          if (!blob || this.destroyed) return null;
-          const url = URL.createObjectURL(blob);
-          this.imageObjectUrls.add(url);
-          return url;
         } catch {
           return null;
         }
       })();
-      urlBySource.set(sourceKey, existing);
+      blobBySource.set(sourceKey, existing);
       return existing;
     };
 
-    const images: PdfPageImage[] = [];
+    const images: PdfCachedPageImageData[] = [];
     let imageIndex = 0;
     for (const candidate of candidates) {
       const bounds = getUnitSquareBounds(candidate.matrix);
@@ -482,26 +630,28 @@ export class PdfSession {
       ) {
         continue;
       }
-      // Skip page-size scans or background fills.
-      if (
-        width >= pageWidth * 0.9 &&
-        height >= pageHeight * 0.9
-      ) {
-        continue;
-      }
-      const url = await getImageUrl(candidate.sourceKey, candidate.raw);
-      if (!url) continue;
+      const blob = await getImageBlob(candidate.sourceKey, candidate.raw);
+      if (!blob || this.destroyed) continue;
       const naturalWidth = Math.max(1, Math.floor(candidate.raw.width ?? 0));
       const naturalHeight = Math.max(1, Math.floor(candidate.raw.height ?? 0));
       if (naturalWidth < 8 || naturalHeight < 8) continue;
-      const image: PdfPageImage = {
+      // Ignore full-page background fills while keeping real full-page
+      // covers/scans in extracted text mode.
+      if (
+        width >= pageWidth * 0.9 &&
+        height >= pageHeight * 0.9 &&
+        (naturalWidth < 64 || naturalHeight < 64)
+      ) {
+        continue;
+      }
+      const image: PdfCachedPageImageData = {
         id: `${num}:${imageIndex++}`,
         pageNumber: num,
         left: bounds.left,
         top: bounds.top,
         width,
         height,
-        url,
+        blob,
         naturalWidth,
         naturalHeight,
         pageWidth,
@@ -511,7 +661,7 @@ export class PdfSession {
       if (
         images.some(
           (existing) =>
-            existing.url === image.url &&
+            existing.blob === image.blob &&
             Math.abs(existing.left - image.left) < 1 &&
             Math.abs(existing.top - image.top) < 1 &&
             Math.abs(existing.width - image.width) < 1 &&
@@ -523,10 +673,138 @@ export class PdfSession {
       images.push(image);
       if (images.length >= 60) break;
     }
-    images.sort(
-      (a, b) => a.top - b.top || a.left - b.left,
-    );
+    images.sort((a, b) => a.top - b.top || a.left - b.left);
     return images;
+  }
+
+  private async extractPageImageRegions(
+    num: number,
+  ): Promise<PdfPageImageRegion[]> {
+    const page = await this.getPage(num);
+    const viewport = page.getViewport({ scale: 1 });
+    const pageWidth = Math.max(1, viewport.width);
+    const pageHeight = Math.max(1, viewport.height);
+    const opList = await page.getOperatorList();
+    const ops = pdfjsLib.OPS;
+    const fnArray = opList.fnArray as number[];
+    const argsArray = opList.argsArray as unknown[][];
+    const baseMatrix = viewport.transform.slice();
+    let matrix = baseMatrix.slice();
+    const stack: number[][] = [];
+    const candidates: Array<{ matrix: number[]; raw: PdfRawImageData }> = [];
+
+    for (let i = 0; i < fnArray.length; i++) {
+      const fn = fnArray[i];
+      const args = argsArray[i] ?? [];
+      if (fn === ops.save) {
+        stack.push(matrix.slice());
+      } else if (fn === ops.restore) {
+        matrix = stack.pop() ?? baseMatrix.slice();
+      } else if (fn === ops.transform && args.length >= 6) {
+        matrix = pdfjsLib.Util.transform(matrix, args as number[]);
+      } else if (fn === ops.paintFormXObjectBegin) {
+        stack.push(matrix.slice());
+        const formMatrix = args[0];
+        if (Array.isArray(formMatrix) && formMatrix.length >= 6) {
+          matrix = pdfjsLib.Util.transform(matrix, formMatrix as number[]);
+        }
+      } else if (fn === ops.paintFormXObjectEnd) {
+        matrix = stack.pop() ?? baseMatrix.slice();
+      } else if (fn === ops.paintImageXObject) {
+        const raw = await resolvePdfPageObject(page, args[0]);
+        if (raw) candidates.push({ matrix: matrix.slice(), raw });
+      } else if (fn === ops.paintInlineImageXObject) {
+        const raw = inlinePdfImageFromArgs(args);
+        if (raw) candidates.push({ matrix: matrix.slice(), raw });
+      } else if (fn === ops.paintImageXObjectRepeat) {
+        const raw = await resolvePdfPageObject(page, args[0]);
+        if (!raw) continue;
+        const scaleX = Number(args[1] ?? 1);
+        const scaleY = Number(args[2] ?? 1);
+        const positions = Array.isArray(args[3])
+          ? (args[3] as number[])
+          : [];
+        for (let p = 0; p + 1 < positions.length; p += 2) {
+          candidates.push({
+            matrix: pdfjsLib.Util.transform(matrix, [
+              scaleX,
+              0,
+              0,
+              scaleY,
+              positions[p],
+              positions[p + 1],
+            ]),
+            raw,
+          });
+        }
+      } else if (fn === ops.paintInlineImageXObjectGroup) {
+        const raw = inlinePdfImageFromArgs(args);
+        if (!raw) continue;
+        const map = Array.isArray(args[1]) ? args[1] : [];
+        for (const entry of map) {
+          const transform = (entry as { transform?: number[] })?.transform;
+          if (!Array.isArray(transform) || transform.length < 6) continue;
+          candidates.push({
+            matrix: pdfjsLib.Util.transform(matrix, transform as number[]),
+            raw,
+          });
+        }
+      }
+    }
+
+    const regions: PdfPageImageRegion[] = [];
+    for (const candidate of candidates) {
+      const bounds = getUnitSquareBounds(candidate.matrix);
+      const width = bounds.right - bounds.left;
+      const height = bounds.bottom - bounds.top;
+      if (
+        !Number.isFinite(width) ||
+        !Number.isFinite(height) ||
+        width < 10 ||
+        height < 10
+      ) {
+        continue;
+      }
+      const naturalWidth = Math.max(
+        1,
+        Math.floor(candidate.raw.width ?? 0),
+      );
+      const naturalHeight = Math.max(
+        1,
+        Math.floor(candidate.raw.height ?? 0),
+      );
+      if (naturalWidth < 8 || naturalHeight < 8) continue;
+      if (
+        width >= pageWidth * 0.9 &&
+        height >= pageHeight * 0.9 &&
+        (naturalWidth < 64 || naturalHeight < 64)
+      ) {
+        continue;
+      }
+      const region: PdfPageImageRegion = {
+        left: bounds.left,
+        top: bounds.top,
+        width,
+        height,
+        pageWidth,
+        pageHeight,
+      };
+      if (
+        regions.some(
+          (existing) =>
+            Math.abs(existing.left - region.left) < 1 &&
+            Math.abs(existing.top - region.top) < 1 &&
+            Math.abs(existing.width - region.width) < 1 &&
+            Math.abs(existing.height - region.height) < 1,
+        )
+      ) {
+        continue;
+      }
+      regions.push(region);
+      if (regions.length >= 60) break;
+    }
+    regions.sort((a, b) => a.top - b.top || a.left - b.left);
+    return regions;
   }
 
   async getOutline(): Promise<PdfOutlineEntry[]> {
@@ -675,6 +953,8 @@ export class PdfSession {
     this.linkCache.clear();
     this.pageImagePromises.clear();
     this.pageImageCache.clear();
+    this.pageImageRegionPromises.clear();
+    this.pageImageRegionCache.clear();
     for (const url of this.imageObjectUrls) {
       try {
         URL.revokeObjectURL(url);

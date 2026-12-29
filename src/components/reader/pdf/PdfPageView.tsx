@@ -251,6 +251,15 @@ function PdfPageView({
     };
   }, [session, pageNumber, width, height]);
 
+  // Prefetch lightweight image bounds so long-press/double-click can target
+  // images even in fixed-layout (non-extracted) pages.
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void session.getPageImageRegions(pageNumber).catch(() => []);
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [session, pageNumber]);
+
   // Load link annotations
   useEffect(() => {
     let cancelled = false;

@@ -814,6 +814,7 @@ export default function PdfDocumentView({
       className={`neo-pdf-viewer${
         readingMode === "paginated" ? " neo-pdf-viewer--paginated" : ""
       }`}
+      onContextMenu={(event) => event.preventDefault()}
     >
       {readingMode === "paginated" ? (
         pagedLayout ? (

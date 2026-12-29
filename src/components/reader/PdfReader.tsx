@@ -132,6 +132,7 @@ export default function PdfReader({
   const closeSearchOverlayRef = useRef<() => void>(() => {});
   const closeSidebarOverlayRef = useRef<() => void>(() => {});
   const openNoteModalRef = useRef<(cfi: string) => void>(() => {});
+  const openImageRef = useRef<(url: string) => void>(() => {});
   const suppressClickUntilRef = useRef(0);
 
   // State
@@ -300,6 +301,7 @@ export default function PdfReader({
     readingModeRef: effectiveReadingModeRef,
     canTurnPageForSelection,
     turnPageForSelection,
+    openImageRef,
   });
   const selectionRef = useRef(selection);
   selectionRef.current = selection;
@@ -649,6 +651,7 @@ export default function PdfReader({
     saveHighlightNote: highlights.saveHighlightNote,
     setNoteModal,
   });
+  openImageRef.current = handleOpenPhoto;
 
   const handleToggleBackwardsOnly = useCallback(() => {
     const next = !backwardsOnlyRef.current;
@@ -929,115 +932,126 @@ export default function PdfReader({
   }
 
   return (
-    <PdfReaderView
-      bookData={bookData}
-      theme={theme}
-      isLight={isLight}
-      nextTheme={nextTheme}
-      onCloseBook={() => void handleClose()}
-      readerContainerRef={readerContainerRef}
-      readerViewportRef={readerViewportRef}
-      viewerRef={viewerRef}
-      session={session}
-      numPages={numPages}
-      pageSizes={pageSizes}
-      registry={registry}
-      readingMode={effectiveReadingMode}
-      zoomPercent={zoomPercent}
-      extractedTextMode={extractedText}
-      textSizePercent={textSizePercent}
-      documentHandleRef={documentHandleRef}
-      highlightSegmentsByPage={visibleHighlightSegments}
-      ttsHighlight={tts.ttsHighlight}
-      onPositionChange={handlePositionChange}
-      onLinkClick={handleLinkClick}
-      pdfThumbnailSource={thumbnailSource}
-      selection={selection}
-      layoutVersion={layoutVersion}
-      onDictionaryLookup={handleDictionaryLookup}
-      onDefinitionModalLookup={handleDefinitionModalLookup}
-      onCopySelection={handleCopySelection}
-      onSearchSelection={handleSearchSelection}
-      onRequestColorChange={handleRequestColorChange}
-      onRequestColorReorder={handleReorderHighlightColors}
-      onRequestRemoveHighlight={handleRemoveHighlightRequest}
-      onRequestFinalizeHighlight={handleFinalizeHighlightRequest}
-      noteModal={noteModal}
-      onCloseNoteModal={handleCloseNoteModal}
-      onSaveHighlightNote={handleSaveHighlightNote}
-      onOpenNoteModal={handleOpenNoteModal}
-      onInputFocus={() => {}}
-      showSearch={showSearch}
-      searchQuery={searchQuery}
-      setSearchQuery={setSearchQuery}
-      backwardsOnly={backwardsOnly}
-      onToggleBackwardsOnly={handleToggleBackwardsOnly}
-      onCloseSearch={handleCloseSearch}
-      onSelectSearchResult={handleSelectSearchResult}
-      showSidebar={showSidebar}
-      sidebarTab={sidebarTab}
-      setSidebarTab={setSidebarTab}
-      toc={toc}
-      outlineFlat={outlineFlatRef.current}
-      currentAnchor={currentAnchor}
-      currentPercentage={currentPercentage}
-      currentChapter={currentChapter}
-      currentChapterHref={currentChapterHref}
-      highlightsList={highlights.highlightsList}
-      highlightsSearch={highlightsSearch}
-      setHighlightsSearch={setHighlightsSearch}
-      onSelectTocItem={handleSelectTocItem}
-      onSelectHighlight={handleSelectHighlight}
-      onOpenPhoto={handleOpenPhoto}
-      onCloseSidebar={handleCloseSidebar}
-      showHeaderFooter={showHeaderFooter}
-      setShowHeaderFooter={setShowHeaderFooter}
-      showFontMenu={showFontMenu}
-      setShowFontMenu={setShowFontMenu}
-      onOpenSidebar={handleOpenSidebar}
-      onChangeZoom={changeZoom}
-      onToggleTheme={toggleLightDarkTheme}
-      onChangeReadingMode={handleChangeReadingMode}
-      onToggleExtractedTextMode={handleToggleExtractedTextMode}
-      onOpenReadAloud={handleOpenReadAloud}
-      onPrevPage={handlePrevPage}
-      onNextPage={handleNextPage}
-      onOpenSearch={handleOpenSearch}
-      ttsBarOpen={tts.ttsBarOpen}
-      ttsIsPlaying={tts.ttsIsPlaying}
-      ttsStage={tts.ttsStage}
-      ttsDownloadPercent={tts.ttsDownloadPercent}
-      ttsSpeed={tts.ttsSpeed}
-      ttsError={tts.ttsError}
-      ttsHighlightVersion={tts.ttsHighlightVersion}
-      ttsPlayerPosition={ttsPlayerPosition}
-      setTtsPlayerPosition={setTtsPlayerPosition}
-      ttsBarRect={ttsBarRect}
-      setTtsBarRect={setTtsBarRect}
-      onDismissTtsError={() => tts.setTtsError(null)}
-      onCycleTtsSpeed={tts.cycleTtsSpeed}
-      onToggleTtsPlayPause={tts.handleToggleTtsPlayPause}
-      onStepTtsSentence={tts.handleStepTtsSentence}
-      onCloseReadAloud={tts.closeReadAloud}
-      getActiveSentenceRects={tts.getActiveSentenceRects}
-      returnOriginCfi={returnOriginCfi}
-      onReturnToOriginalPosition={handleReturnToOriginalPosition}
-      onDismissReturnPosition={handleDismissReturnPosition}
-      colorNotice={colorNotice}
-      onDismissColorNotice={dismissColorNotice}
-      colorOrder={colorOrder}
-      showHighlightColorInfo={showHighlightColorInfo}
-      onCloseHighlightColorInfo={() => setShowHighlightColorInfo(false)}
-      syncNotice={sync.syncNotice}
-      onDismissSyncNotice={sync.dismissSyncNotice}
-      photoViewerUrl={photoViewerUrl}
-      onClosePhotoViewer={handleClosePhotoViewer}
-      dictionaryPromptQuery={dictionaryPromptQuery}
-      onDictionaryPromptCancel={handleDictionaryPromptCancel}
-      onDictionaryPromptDeclined={handleDictionaryPromptDeclined}
-      onDictionaryPromptDownloaded={handleDictionaryPromptDownloaded}
-      definitionResult={definitionResult}
-      onCloseDefinition={closeDefinition}
-    />
+    <>
+      <PdfReaderView
+        bookData={bookData}
+        theme={theme}
+        isLight={isLight}
+        nextTheme={nextTheme}
+        onCloseBook={() => void handleClose()}
+        readerContainerRef={readerContainerRef}
+        readerViewportRef={readerViewportRef}
+        viewerRef={viewerRef}
+        session={session}
+        numPages={numPages}
+        pageSizes={pageSizes}
+        registry={registry}
+        readingMode={effectiveReadingMode}
+        zoomPercent={zoomPercent}
+        extractedTextMode={extractedText}
+        textSizePercent={textSizePercent}
+        documentHandleRef={documentHandleRef}
+        highlightSegmentsByPage={visibleHighlightSegments}
+        ttsHighlight={tts.ttsHighlight}
+        onPositionChange={handlePositionChange}
+        onLinkClick={handleLinkClick}
+        pdfThumbnailSource={thumbnailSource}
+        selection={selection}
+        layoutVersion={layoutVersion}
+        onDictionaryLookup={handleDictionaryLookup}
+        onDefinitionModalLookup={handleDefinitionModalLookup}
+        onCopySelection={handleCopySelection}
+        onSearchSelection={handleSearchSelection}
+        onRequestColorChange={handleRequestColorChange}
+        onRequestColorReorder={handleReorderHighlightColors}
+        onRequestRemoveHighlight={handleRemoveHighlightRequest}
+        onRequestFinalizeHighlight={handleFinalizeHighlightRequest}
+        noteModal={noteModal}
+        onCloseNoteModal={handleCloseNoteModal}
+        onSaveHighlightNote={handleSaveHighlightNote}
+        onOpenNoteModal={handleOpenNoteModal}
+        onInputFocus={() => {}}
+        showSearch={showSearch}
+        searchQuery={searchQuery}
+        setSearchQuery={setSearchQuery}
+        backwardsOnly={backwardsOnly}
+        onToggleBackwardsOnly={handleToggleBackwardsOnly}
+        onCloseSearch={handleCloseSearch}
+        onSelectSearchResult={handleSelectSearchResult}
+        showSidebar={showSidebar}
+        sidebarTab={sidebarTab}
+        setSidebarTab={setSidebarTab}
+        toc={toc}
+        outlineFlat={outlineFlatRef.current}
+        currentAnchor={currentAnchor}
+        currentPercentage={currentPercentage}
+        currentChapter={currentChapter}
+        currentChapterHref={currentChapterHref}
+        highlightsList={highlights.highlightsList}
+        highlightsSearch={highlightsSearch}
+        setHighlightsSearch={setHighlightsSearch}
+        onSelectTocItem={handleSelectTocItem}
+        onSelectHighlight={handleSelectHighlight}
+        onOpenPhoto={handleOpenPhoto}
+        onCloseSidebar={handleCloseSidebar}
+        showHeaderFooter={showHeaderFooter}
+        setShowHeaderFooter={setShowHeaderFooter}
+        showFontMenu={showFontMenu}
+        setShowFontMenu={setShowFontMenu}
+        onOpenSidebar={handleOpenSidebar}
+        onChangeZoom={changeZoom}
+        onToggleTheme={toggleLightDarkTheme}
+        onChangeReadingMode={handleChangeReadingMode}
+        onToggleExtractedTextMode={handleToggleExtractedTextMode}
+        onOpenReadAloud={handleOpenReadAloud}
+        onPrevPage={handlePrevPage}
+        onNextPage={handleNextPage}
+        onOpenSearch={handleOpenSearch}
+        ttsBarOpen={tts.ttsBarOpen}
+        ttsIsPlaying={tts.ttsIsPlaying}
+        ttsStage={tts.ttsStage}
+        ttsDownloadPercent={tts.ttsDownloadPercent}
+        ttsSpeed={tts.ttsSpeed}
+        ttsError={tts.ttsError}
+        ttsHighlightVersion={tts.ttsHighlightVersion}
+        ttsPlayerPosition={ttsPlayerPosition}
+        setTtsPlayerPosition={setTtsPlayerPosition}
+        ttsBarRect={ttsBarRect}
+        setTtsBarRect={setTtsBarRect}
+        onDismissTtsError={() => tts.setTtsError(null)}
+        onCycleTtsSpeed={tts.cycleTtsSpeed}
+        onToggleTtsPlayPause={tts.handleToggleTtsPlayPause}
+        onStepTtsSentence={tts.handleStepTtsSentence}
+        onCloseReadAloud={tts.closeReadAloud}
+        getActiveSentenceRects={tts.getActiveSentenceRects}
+        returnOriginCfi={returnOriginCfi}
+        onReturnToOriginalPosition={handleReturnToOriginalPosition}
+        onDismissReturnPosition={handleDismissReturnPosition}
+        colorNotice={colorNotice}
+        onDismissColorNotice={dismissColorNotice}
+        colorOrder={colorOrder}
+        showHighlightColorInfo={showHighlightColorInfo}
+        onCloseHighlightColorInfo={() => setShowHighlightColorInfo(false)}
+        syncNotice={sync.syncNotice}
+        onDismissSyncNotice={sync.dismissSyncNotice}
+        photoViewerUrl={photoViewerUrl}
+        onClosePhotoViewer={handleClosePhotoViewer}
+        dictionaryPromptQuery={dictionaryPromptQuery}
+        onDictionaryPromptCancel={handleDictionaryPromptCancel}
+        onDictionaryPromptDeclined={handleDictionaryPromptDeclined}
+        onDictionaryPromptDownloaded={handleDictionaryPromptDownloaded}
+        definitionResult={definitionResult}
+        onCloseDefinition={closeDefinition}
+      />
+      {!displayReady && (
+        <div
+          className={`theme-${theme} neo-reader-paper absolute inset-0 z-50 flex items-center justify-center`}
+          role="status"
+          aria-live="polite"
+        >
+          <span className="text-sm font-bold">Opening book…</span>
+        </div>
+      )}
+    </>
   );
 }

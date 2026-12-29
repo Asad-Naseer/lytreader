@@ -116,6 +116,8 @@ export default function ImageViewerModal({
   const backdropClosePendingRef = useRef(false);
   const lastPointerTypeRef = useRef<string>("mouse");
   const lastTouchAtRef = useRef<number>(0);
+  const mountedAtRef = useRef<number>(performance.now());
+  const viewerPointerSeenRef = useRef<boolean>(false);
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const clampView = useCallback((candidate: ViewTransform): ViewTransform => {
@@ -167,6 +169,9 @@ export default function ImageViewerModal({
     pointersRef.current.clear();
     dragRef.current = null;
     pinchRef.current = null;
+    longPressFiredRef.current = false;
+    mountedAtRef.current = performance.now();
+    viewerPointerSeenRef.current = false;
     clearLongPress();
   }, [url]);
 
@@ -233,11 +238,12 @@ export default function ImageViewerModal({
   }, [clampView]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    viewerPointerSeenRef.current = true;
+    lastPointerTypeRef.current = e.pointerType;
     if (e.pointerType === "mouse" && e.button !== 0) return;
     backdropClosePendingRef.current = false;
     if (menu) setMenu(null);
 
-    lastPointerTypeRef.current = e.pointerType;
     if (e.pointerType !== "mouse") lastTouchAtRef.current = Date.now();
 
     const stage = stageRef.current;
@@ -414,6 +420,16 @@ export default function ImageViewerModal({
   const handleContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
     clearLongPress();
+    // Ignore the compatibility contextmenu emitted after a long-press on the
+    // page image that just opened this viewer; the finger never pressed down
+    // inside the viewer.
+    if (
+      !viewerPointerSeenRef.current &&
+      e.button !== 2 &&
+      performance.now() - mountedAtRef.current < 1200
+    ) {
+      return;
+    }
     const recentlyTouched = Date.now() - lastTouchAtRef.current < 900;
     const pointerType = lastPointerTypeRef.current;
     if (recentlyTouched || pointerType === "touch") {
