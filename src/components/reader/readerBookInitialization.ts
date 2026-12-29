@@ -9,8 +9,13 @@ import { attachPaginatedNavigationFix } from "./readerPaginationFix";
 import { attachViewerInputListeners, registerDocContentHooks } from "./readerGestures";
 import { clearHeldImageState, createInitialImageJsScrollState, createInitialViewerGestureState, getPercentageForCfi, stopImageScrollMomentum } from "./readerDomUtils";
 import { restoreReadingAnchor, settleReaderLayout } from "./readerPositionAnchor";
+import {
+  DOUBLE_PAGE_MIN_WIDTH,
+  SCROLLED_CONTENT_MAX_WIDTH,
+  SCROLLED_CONTENT_PADDING_X,
+  isDoublePageViewport,
+} from "./readerLayoutPolicy";
 import { touchProgressMeta } from "../../utils/sync";
-const DOUBLE_PAGE_MIN_WIDTH = 1001;
 
 const buildTocLookup = (items: TocItem[]): Map<string, TocItem> => {
   const map = new Map<string, TocItem>();
@@ -266,7 +271,7 @@ export function runReaderBookInitialization(deps: Record<string, any>) {
     const newBook = ePub(bookData.data);
     setBook(newBook);
 
-    const initialDoublePage = window.innerWidth > 1000;
+    const initialDoublePage = isDoublePageViewport();
     setIsDoublePage(initialDoublePage);
 
     const renderOptions = isPaginated
@@ -289,7 +294,7 @@ export function runReaderBookInitialization(deps: Record<string, any>) {
 
     let lastObservedWidth = viewerEl.clientWidth;
     let lastObservedHeight = viewerEl.clientHeight;
-    let lastObservedDouble = window.innerWidth > 1000;
+    let lastObservedDouble = isDoublePageViewport();
     let lastViewportZoomSignature = `${window.innerWidth}x${window.innerHeight}@${window.devicePixelRatio}@${Math.round((window.visualViewport?.scale ?? 1) * 100)}`;
     let paginatedResizeTimer: ReturnType<typeof setTimeout> | null = null;
     let pendingResizeRender = false;
@@ -517,7 +522,7 @@ export function runReaderBookInitialization(deps: Record<string, any>) {
       if (isDestroyed || !isPaginated) return;
       const w = viewerEl.clientWidth;
       const h = viewerEl.clientHeight;
-      const nextDouble = window.innerWidth > 1000;
+      const nextDouble = isDoublePageViewport();
       setIsDoublePage(nextDouble);
 
       if (w <= 0 || h <= 0) return;
@@ -538,7 +543,7 @@ export function runReaderBookInitialization(deps: Record<string, any>) {
         if (isDestroyed || activeRenditionRef.current !== newRendition) return;
         const currW = viewerEl.clientWidth;
         const currH = viewerEl.clientHeight;
-        const currDouble = window.innerWidth > 1000;
+        const currDouble = isDoublePageViewport();
         if (currW <= 0 || currH <= 0) return;
 
         lastObservedWidth = currW;
@@ -633,9 +638,9 @@ export function runReaderBookInitialization(deps: Record<string, any>) {
           "caret-color": "transparent",
           outline: "none",
           color: readerBodyColor,
-          "max-width": "1000px !important",
+          "max-width": `${SCROLLED_CONTENT_MAX_WIDTH}px !important`,
           margin: "0 auto !important",
-          padding: "0 10px !important",
+          padding: `0 ${SCROLLED_CONTENT_PADDING_X}px !important`,
         },
       "img, picture, image": {
         "-webkit-touch-callout": "none",
@@ -780,7 +785,7 @@ export function runReaderBookInitialization(deps: Record<string, any>) {
       }
       lastObservedWidth = viewerEl.clientWidth;
       lastObservedHeight = viewerEl.clientHeight;
-      lastObservedDouble = window.innerWidth > 1000;
+      lastObservedDouble = isDoublePageViewport();
       lastViewportZoomSignature = `${window.innerWidth}x${window.innerHeight}@${window.devicePixelRatio}@${Math.round((window.visualViewport?.scale ?? 1) * 100)}`;
       scheduleLiveAnchorCapture(60);
     };

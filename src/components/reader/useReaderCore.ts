@@ -30,6 +30,7 @@ import type {
 import type { DictionaryLookupResult } from "../../dictionary/types";
 import type { ViewportRect } from "../../utils/readAloud";
 import { createReaderHelpers } from "./readerHelpers";
+import { isDoublePageViewport } from "./readerLayoutPolicy";
 
 interface UseReaderCoreParams {
   bookData: Book;
@@ -192,7 +193,7 @@ export function useReaderCore({
   readingModeRef.current = readingMode;
   const readingModeUserChangedRef = useRef<boolean>(false);
   const [isDoublePage, setIsDoublePage] = useState<boolean>(
-    () => typeof window !== "undefined" && window.innerWidth > 1000,
+    () => typeof window !== "undefined" && isDoublePageViewport(),
   );
 
   // Refs synced each render for event listeners

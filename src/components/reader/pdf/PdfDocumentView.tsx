@@ -8,7 +8,7 @@ import {
   type RefObject,
 } from "react";
 import type { PdfSession, PdfPageSize, PdfLinkArea } from "../../../pdf/pdfSession";
-import type { PdfPointAnchor } from "../../../pdf/pdfText";
+import type { PdfPointAnchor, PdfRangeAnchor } from "../../../pdf/pdfText";
 import type { ReadingMode } from "../readerUtils";
 import PdfPageView, { type PdfPageHighlightSegment } from "./PdfPageView";
 import type { PdfPageRegistry } from "./pdfPageRuntime";
@@ -62,6 +62,7 @@ interface PdfDocumentViewProps {
     border: string;
   } | null;
   apiRef: { current: PdfDocumentHandle | null };
+  selectionRange?: PdfRangeAnchor | null;
   onPositionChange: (anchor: PdfPointAnchor, percentage: number) => void;
   onLinkClick: (link: PdfLinkArea) => void;
   onPageReady?: (pageNumber: number) => void;
@@ -109,6 +110,7 @@ export default function PdfDocumentView({
   highlightSegmentsByPage,
   ttsHighlight,
   apiRef,
+  selectionRange = null,
   onPositionChange,
   onLinkClick,
   onPageReady,
@@ -297,8 +299,32 @@ export default function PdfDocumentView({
         break;
       }
     }
+    if (selectionRange) {
+      const pinStart = clamp(selectionRange.start.page, 1, numPages) - 1;
+      const pinEnd = clamp(selectionRange.end.page, pinStart + 1, numPages) - 1;
+      if (pinEnd - pinStart <= 16) {
+        start = Math.min(start, pinStart);
+        end = Math.max(end, pinEnd);
+      } else {
+        // Very long selections: pin the endpoint pages when they are near the
+        // current render window without mounting hundreds of pages at once.
+        if (pinStart >= start - 2 && pinStart <= end + 2) {
+          start = Math.min(start, pinStart);
+        }
+        if (pinEnd >= start - 2 && pinEnd <= end + 2) {
+          end = Math.max(end, pinEnd);
+        }
+      }
+    }
     return { start, end };
-  }, [box.height, layoutResult.layouts, readingMode, scrollTopState]);
+  }, [
+    box.height,
+    layoutResult.layouts,
+    numPages,
+    readingMode,
+    scrollTopState,
+    selectionRange,
+  ]);
 
   const getPercentageForAnchor = useCallback(
     (anchor: PdfPointAnchor): number => {

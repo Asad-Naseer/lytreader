@@ -4,6 +4,7 @@ import type { ReaderProps } from "./readerProps";
 import type { NoteModalState, ReadingMode } from "./readerUtils";
 import { usePdfDocument } from "./pdf/usePdfDocument";
 import PdfPasswordModal from "./pdf/PdfPasswordModal";
+import PdfExtractedModeModal from "./pdf/PdfExtractedModeModal";
 import type { PdfDocumentHandle } from "./pdf/PdfDocumentView";
 import { PdfPageRegistry } from "./pdf/pdfPageRuntime";
 import { usePdfHighlights } from "./pdf/usePdfHighlights";
@@ -41,6 +42,7 @@ import {
   PDF_TEXT_SIZE_MAX,
   PDF_TEXT_SIZE_MIN,
   PDF_ZOOM_MAX,
+  PDF_EXTRACTED_TEXT_SETTING_KEY,
   PDF_ZOOM_MIN,
   usePdfReaderSettings,
 } from "./pdf/usePdfReaderSettings";
@@ -165,6 +167,7 @@ export default function PdfReader({
     useState<FloatingBarPosition | null>(null);
   const [ttsBarRect, setTtsBarRect] = useState<ViewportRect | null>(null);
   const [displayReady, setDisplayReady] = useState(false);
+  const [showExtractedModeInfo, setShowExtractedModeInfo] = useState(false);
 
   const clearPendingBarToggleTimer = useCallback(() => {
     if (pendingBarToggleTimerRef.current) {
@@ -249,6 +252,26 @@ export default function PdfReader({
     Boolean(session) &&
     sessionReadyFor === session &&
     settingsLoaded;
+
+  useEffect(() => {
+    if (!viewMounted) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const seen = await localforage.getItem<boolean>(
+          "reader-pdf-extracted-info-seen",
+        );
+        if (cancelled || seen === true) return;
+        await localforage.setItem("reader-pdf-extracted-info-seen", true);
+        if (!cancelled) setShowExtractedModeInfo(true);
+      } catch {
+        // Ignore storage failures; informational modal is non-critical.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [viewMounted]);
   const layoutVersion = extractedText
     ? `text:${textSizePercent}:${readingMode}`
     : `${readingMode}:${zoomPercent}`;
@@ -349,7 +372,8 @@ export default function PdfReader({
       dictionaryPromptQuery !== null ||
       definitionResult ||
       showHighlightColorInfo ||
-      showKeybinds,
+      showKeybinds ||
+      showExtractedModeInfo,
   );
   const overlayBlockingRef = useRef(overlayBlocking);
   overlayBlockingRef.current = overlayBlocking;
@@ -587,7 +611,7 @@ export default function PdfReader({
     setShowHeaderFooter(false);
     extractedTextRef.current = next;
     setExtractedText(next);
-    void localforage.setItem("reader-pdf-extracted-text", next);
+    void localforage.setItem(PDF_EXTRACTED_TEXT_SETTING_KEY, next);
   }, [closeContextUI]);
 
   const turnPage = useCallback((dir: "prev" | "next") => {
@@ -651,7 +675,21 @@ export default function PdfReader({
     saveHighlightNote: highlights.saveHighlightNote,
     setNoteModal,
   });
-  openImageRef.current = handleOpenPhoto;
+  const handleOpenPhotoWithFocus = useCallback(
+    (url: string) => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+      handleOpenPhoto(url);
+    },
+    [handleOpenPhoto],
+  );
+  const handleClosePhotoViewerWithFocus = useCallback(() => {
+    handleClosePhotoViewer();
+    requestAnimationFrame(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+      readerViewportRef.current?.focus?.({ preventScroll: true });
+    });
+  }, [handleClosePhotoViewer]);
+  openImageRef.current = handleOpenPhotoWithFocus;
 
   const handleToggleBackwardsOnly = useCallback(() => {
     const next = !backwardsOnlyRef.current;
@@ -992,7 +1030,7 @@ export default function PdfReader({
         setHighlightsSearch={setHighlightsSearch}
         onSelectTocItem={handleSelectTocItem}
         onSelectHighlight={handleSelectHighlight}
-        onOpenPhoto={handleOpenPhoto}
+        onOpenPhoto={handleOpenPhotoWithFocus}
         onCloseSidebar={handleCloseSidebar}
         showHeaderFooter={showHeaderFooter}
         setShowHeaderFooter={setShowHeaderFooter}
@@ -1035,7 +1073,7 @@ export default function PdfReader({
         syncNotice={sync.syncNotice}
         onDismissSyncNotice={sync.dismissSyncNotice}
         photoViewerUrl={photoViewerUrl}
-        onClosePhotoViewer={handleClosePhotoViewer}
+        onClosePhotoViewer={handleClosePhotoViewerWithFocus}
         dictionaryPromptQuery={dictionaryPromptQuery}
         onDictionaryPromptCancel={handleDictionaryPromptCancel}
         onDictionaryPromptDeclined={handleDictionaryPromptDeclined}
@@ -1043,6 +1081,12 @@ export default function PdfReader({
         definitionResult={definitionResult}
         onCloseDefinition={closeDefinition}
       />
+      {showExtractedModeInfo && (
+        <PdfExtractedModeModal
+          theme={theme}
+          onClose={() => setShowExtractedModeInfo(false)}
+        />
+      )}
       {!displayReady && (
         <div
           className={`theme-${theme} neo-reader-paper absolute inset-0 z-50 flex items-center justify-center`}

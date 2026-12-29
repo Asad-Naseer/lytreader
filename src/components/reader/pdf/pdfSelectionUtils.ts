@@ -11,6 +11,7 @@ import {
   type PdfPointAnchor,
   type PdfRangeAnchor,
 } from "../../../pdf/pdfText";
+import { getPdfPagePassages } from "../../../pdf/pdfPassages";
 import type {
   ContextCardAnchor,
   SelectionHandlePoint,
@@ -464,18 +465,39 @@ export const buildPdfSelectionGeometry = (
   return { rects, start, end };
 };
 
+const getHighlightSpanScore = (range: PdfRangeAnchor): number => {
+  const norm = normalizePdfRange(range);
+  if (norm.start.page === norm.end.page) {
+    return Math.max(1, norm.end.offset - norm.start.offset);
+  }
+  return (
+    (norm.end.page - norm.start.page) * 1_000_000 +
+    Math.max(0, norm.end.offset) +
+    Math.max(0, 1_000_000 - norm.start.offset)
+  );
+};
+
 export const findPdfHighlightAtPoint = (
   clientX: number,
   clientY: number,
-  highlights: Array<{ cfi: string }>,
+  highlights: Array<{ cfi: string; createdAt?: number }>,
   registry: PdfPageRegistry,
   hiddenKey?: string | null,
 ): PdfHighlightHit | null => {
-  for (const highlight of highlights) {
+  let best: {
+    key: string;
+    rect: DOMRect;
+    span: number;
+    createdAt: number;
+  } | null = null;
+  for (let index = 0; index < highlights.length; index++) {
+    const highlight = highlights[index];
     if (hiddenKey && highlight.cfi === hiddenKey) continue;
     const range = parsePdfRangeAnchor(highlight.cfi);
     if (!range) continue;
     const norm = normalizePdfRange(range);
+    const span = getHighlightSpanScore(norm);
+    const createdAt = highlight.createdAt ?? 0;
     for (let page = norm.start.page; page <= norm.end.page; page++) {
       const runtime = registry.get(page);
       if (!runtime) continue;
@@ -497,12 +519,60 @@ export const findPdfHighlightAtPoint = (
           clientY >= rect.top - 2 &&
           clientY <= rect.bottom + 2
         ) {
-          return { key: highlight.cfi, rect };
+          if (
+            !best ||
+            span < best.span ||
+            (span === best.span && createdAt > best.createdAt)
+          ) {
+            best = { key: highlight.cfi, rect, span, createdAt };
+          }
+          break;
         }
       }
     }
   }
-  return null;
+  return best ? { key: best.key, rect: best.rect } : null;
+};
+
+export const getPdfParagraphRangeAtPoint = (
+  registry: PdfPageRegistry,
+  clientX: number,
+  clientY: number,
+): { range: PdfRangeAnchor; runtime: PdfPageRuntime } | null => {
+  const found = getPdfAnchorFromPoint(registry, clientX, clientY);
+  if (!found) return null;
+  const { runtime, anchor } = found;
+  const passages = getPdfPagePassages(runtime.textModel);
+  if (passages.length === 0) return null;
+  let passage =
+    passages.find(
+      (item) => anchor.offset >= item.start && anchor.offset < item.end,
+    ) ?? null;
+  if (!passage) {
+    let bestDistance = Infinity;
+    for (const item of passages) {
+      const distance =
+        anchor.offset < item.start
+          ? item.start - anchor.offset
+          : anchor.offset > item.end
+            ? anchor.offset - item.end
+            : 0;
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        passage = item;
+      }
+    }
+  }
+  if (!passage) return null;
+  const startOffset = Math.max(0, passage.start);
+  const endOffset = Math.max(startOffset + 1, passage.end);
+  return {
+    runtime,
+    range: {
+      start: { page: anchor.page, offset: startOffset },
+      end: { page: anchor.page, offset: endOffset },
+    },
+  };
 };
 
 export const getPdfFirstRectForRange = (

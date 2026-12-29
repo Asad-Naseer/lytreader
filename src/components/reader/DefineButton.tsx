@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { armSyntheticClickGuard } from "./clickGuard";
 
 const DEFINE_HOLD_MS = 500;
 const DEFINE_CANCEL_MOVE_PX = 14;
@@ -86,6 +87,9 @@ export default function DefineButton({
       if (!pressRef.current) return;
       pressRef.current = null;
       heldRef.current = true;
+      // Hold actions can close the context card while the finger is still
+      // down; guard the eventual compatibility click until release/click.
+      armSyntheticClickGuard(0);
       onHoldRef.current();
     }, DEFINE_HOLD_MS);
   };
@@ -106,6 +110,7 @@ export default function DefineButton({
   const handlePointerUp = (
     event: React.PointerEvent<HTMLButtonElement>,
   ) => {
+    armSyntheticClickGuard();
     const press = pressRef.current;
     if (!press || press.pointerId !== event.pointerId) {
       scheduleClickReset();

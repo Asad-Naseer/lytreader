@@ -59,16 +59,45 @@ export const sortPdfHighlightsDescending = (
   return [...items].sort(comparePdfHighlightAnchorsDesc);
 };
 
+const getHighlightSpan = (range: PdfRangeAnchor): number => {
+  const norm = normalizePdfRange(range);
+  if (norm.start.page === norm.end.page) {
+    return Math.max(1, norm.end.offset - norm.start.offset);
+  }
+  return (
+    (norm.end.page - norm.start.page) * 1_000_000 +
+    Math.max(0, norm.end.offset)
+  );
+};
+
 const buildSegmentsByPage = (
   highlights: HighlightItem[],
   hiddenKey?: string | null,
 ): Map<number, PdfPageHighlightSegment[]> => {
   const segments = new Map<number, PdfPageHighlightSegment[]>();
-  for (const highlight of highlights) {
+  // Deterministic stacking: draw larger/outer highlights first and
+  // newer/innermost highlights last so overlapping areas composite cleanly
+  // and the innermost highlight is visually on top.
+  const ordered = highlights
+    .map((highlight) => {
+      const parsed = parsePdfRangeAnchor(highlight.cfi);
+      return {
+        highlight,
+        range: parsed ? normalizePdfRange(parsed) : null,
+        span: parsed ? getHighlightSpan(parsed) : -1,
+      };
+    })
+    .sort((a, b) => {
+      if (a.span !== b.span) return b.span - a.span;
+      const created =
+        (a.highlight.createdAt ?? 0) - (b.highlight.createdAt ?? 0);
+      if (created !== 0) return created;
+      return a.highlight.cfi.localeCompare(b.highlight.cfi);
+    });
+  for (const { highlight, range } of ordered) {
     if (hiddenKey && highlight.cfi === hiddenKey) continue;
-    const range = parsePdfRangeAnchor(highlight.cfi);
     if (!range) continue;
-    const norm = normalizePdfRange(range);
+    const norm = range;
     if (norm.end.page < norm.start.page) continue;
     const color = normalizeHighlightColor(highlight.color);
     if (norm.end.page - norm.start.page > 1000) continue;

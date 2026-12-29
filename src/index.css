@@ -1368,9 +1368,9 @@ html.using-touch
   position: relative;
   z-index: 2;
   width: 100%;
-  max-width: 760px;
+  max-width: 1020px;
   margin: 0 auto;
-  padding: 20px clamp(18px, 5vw, 48px) 48px;
+  padding: 20px 10px 48px;
   box-sizing: border-box;
   font-family: Georgia, "Iowan Old Style", "Palatino Linotype", serif;
   line-height: 1.68;
@@ -1413,6 +1413,7 @@ html.using-touch
   padding: 0;
   column-fill: auto;
   box-sizing: border-box;
+  overflow: visible;
 }
 
 .neo-pdf-text-stage--paginated .neo-pdf-text-page {
@@ -1431,7 +1432,9 @@ html.using-touch
 }
 
 .neo-pdf-text-figure__button {
+  position: relative;
   display: block;
+  flex: 0 0 auto;
   max-width: 100%;
   padding: 0;
   border: 0;
@@ -1450,6 +1453,12 @@ html.using-touch
   transition: transform 140ms ease, opacity 140ms ease;
 }
 
+.neo-pdf-text-figure__button img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
 .neo-pdf-text-figure__button--held {
   transform: scale(0.97);
   opacity: 0.8;
@@ -1462,18 +1471,17 @@ html.using-touch
 
 .neo-pdf-text-figure img {
   display: block;
-  width: 100%;
   max-width: 100%;
-  height: auto;
-  max-height: 68vh;
   object-fit: contain;
   user-select: none;
   -webkit-user-select: none;
   -webkit-user-drag: none;
 }
 
-.neo-pdf-text-stage--paginated .neo-pdf-text-figure img {
-  max-height: calc(var(--neo-pdf-page-content-height, 70vh) - 80px);
+.neo-pdf-text-stage--paginated {
+  --neo-pdf-extracted-image-max-height: calc(
+    var(--neo-pdf-page-content-height, 70vh) - 80px
+  );
 }
 
 .neo-pdf-text-page {
@@ -1706,6 +1714,19 @@ html.using-touch
 
 .neo-pdf-text-layer[data-main-rotation="270"] {
   transform: rotate(270deg) translateX(-100%);
+}
+
+.neo-pdf-image-hold-feedback {
+  position: absolute;
+  z-index: 6;
+  box-sizing: border-box;
+  pointer-events: none;
+  border: 2px solid var(--neo-accent);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--neo-accent) 18%, transparent);
+  opacity: 0.82;
+  transform: scale(0.97);
+  transition: transform 140ms ease, opacity 140ms ease;
 }
 
 .neo-pdf-highlight-rect {

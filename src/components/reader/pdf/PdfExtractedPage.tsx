@@ -61,6 +61,7 @@ function PdfExtractedPage({
   const spanRefs = useRef<Array<HTMLSpanElement | null>>([]);
   const imageHoldRef = useRef<ImageHoldState | null>(null);
   const lastTouchAtRef = useRef(0);
+  const suppressClickUntilRef = useRef(0);
   const onPageReadyRef = useRef(onPageReady);
   const [model, setModel] = useState<PdfPageTextModel | null>(() =>
     session.getCachedPageText(pageNumber),
@@ -117,7 +118,11 @@ function PdfExtractedPage({
   }, [clearHoldTimer, session, pageNumber]);
 
   useLayoutEffect(() => {
-    if (!model) return;
+    // Wait for both text and image metadata before registering the runtime:
+    // the page renders its text spans only once loading finishes, and refs are
+    // populated during that commit. Rebuilding when images arrive also keeps
+    // the runtime's text-node map in sync with the rendered spans.
+    if (!model || images === null) return;
     const pageEl = pageElRef.current;
     const contentEl = contentRef.current;
     if (!pageEl || !contentEl) return;
@@ -140,7 +145,7 @@ function PdfExtractedPage({
     return () => {
       registry.delete(pageNumber);
     };
-  }, [model, pageNumber, registry]);
+  }, [images, model, pageNumber, registry]);
 
   const handleImagePointerDown = (
     image: PdfPageImage,
@@ -222,6 +227,7 @@ function PdfExtractedPage({
     event.preventDefault();
     event.stopPropagation();
     lastTouchAtRef.current = Date.now();
+    suppressClickUntilRef.current = Date.now() + 650;
     onOpenImage?.(hold.imageUrl);
   };
 
@@ -232,13 +238,19 @@ function PdfExtractedPage({
     if (Date.now() - lastTouchAtRef.current < 800) return;
     event.preventDefault();
     event.stopPropagation();
+    lastTouchAtRef.current = Date.now();
+    suppressClickUntilRef.current = Date.now() + 650;
     onOpenImage?.(image.url);
   };
 
   const handleImageClick = (event: React.MouseEvent<HTMLButtonElement>) => {
-    // Images open by long-press (touch) or double-click (mouse), like EPUB.
-    event.preventDefault();
-    event.stopPropagation();
+    // Suppress only the synthetic click produced by the long-press /
+    // double-click that opens the viewer. Normal single clicks/taps should
+    // bubble to the reader surface so bars/page turns behave normally.
+    if (Date.now() < suppressClickUntilRef.current) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
   };
 
   const passages = useMemo(
@@ -269,7 +281,7 @@ function PdfExtractedPage({
   }, [images, model, passages]);
 
   const hasText = Boolean(model?.flatText.trim());
-  const isLoading = !model || (images === null && !hasText);
+  const isLoading = !model || images === null;
 
   return (
     <section
@@ -300,6 +312,12 @@ function PdfExtractedPage({
                       Math.min(100, (image.width / image.pageWidth) * 100),
                     )
                   : 100;
+              const aspectRatio =
+                image.naturalWidth > 0 && image.naturalHeight > 0
+                  ? image.naturalWidth / image.naturalHeight
+                  : image.width > 0 && image.height > 0
+                    ? image.width / image.height
+                    : 1;
               const held = heldImageId === image.id;
               return (
                 <figure
@@ -312,8 +330,12 @@ function PdfExtractedPage({
                     className={`neo-pdf-text-figure__button${
                       held ? " neo-pdf-text-figure__button--held" : ""
                     }`}
-                    style={{ width: `${widthPercent}%` }}
+                    style={{
+                      width: `min(${widthPercent}%, calc(var(--neo-pdf-extracted-image-max-height, 68vh) * ${aspectRatio}))`,
+                      aspectRatio: `${aspectRatio}`,
+                    }}
                     aria-label={`Open page ${pageNumber} image`}
+                    onMouseDown={(event) => event.preventDefault()}
                     onPointerDown={(event) =>
                       handleImagePointerDown(image, event)
                     }

@@ -177,7 +177,6 @@ export function usePdfViewerInteractions({
       if (Date.now() < suppressClickUntilRef.current) return;
       const target = event.target as Element | null;
       if (target?.closest?.(".neo-pdf-link")) return;
-      if (target?.closest?.(".neo-pdf-text-figure__button")) return;
       if (event.button !== 0) return;
       const isTouch = touchActive || Date.now() - lastTouchEndAt < 1000;
       if (isTouch && touchMoved) return;

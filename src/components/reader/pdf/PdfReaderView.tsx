@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import type { Book } from "../../../App";
 import type { HighlightColor } from "../../../utils/highlightColors";
@@ -38,6 +39,7 @@ import HighlightColorInfoModal from "../HighlightColorInfoModal";
 import DictionaryPromptModal from "../../DictionaryPromptModal";
 import DictionaryDefinitionModal from "../../DictionaryDefinitionModal";
 import ImageViewerModal from "../../ImageViewerModal";
+import { isDoublePageViewport } from "../readerLayoutPolicy";
 
 interface PdfReaderViewProps {
   bookData: Book;
@@ -270,6 +272,21 @@ export default function PdfReaderView({
   definitionResult,
   onCloseDefinition,
 }: PdfReaderViewProps) {
+  const [isDoublePage, setIsDoublePage] = useState<boolean>(() =>
+    isDoublePageViewport(),
+  );
+  useEffect(() => {
+    const handleResize = () => {
+      setIsDoublePage(isDoublePageViewport());
+    };
+    window.addEventListener("resize", handleResize);
+    window.visualViewport?.addEventListener("resize", handleResize);
+    return () => {
+      window.removeEventListener("resize", handleResize);
+      window.visualViewport?.removeEventListener("resize", handleResize);
+    };
+  }, []);
+
   const showTtsBar =
     ttsBarOpen && !showSidebar && !showSearch && !noteModal;
   const approxViewportHeight =
@@ -355,7 +372,8 @@ export default function PdfReaderView({
 
         <div
           ref={readerViewportRef}
-          className="flex-1 min-h-0 flex flex-col relative z-0 overflow-hidden neo-reader-paper"
+          tabIndex={-1}
+          className="flex-1 min-h-0 flex flex-col relative z-0 overflow-hidden neo-reader-paper outline-none"
         >
           <div className="flex-1 min-h-0 relative">
             {extractedTextMode ? (
@@ -369,6 +387,8 @@ export default function PdfReaderView({
                 ttsHighlight={ttsHighlight}
                 textSizePercent={textSizePercent}
                 readingMode={readingMode}
+                isDoublePage={isDoublePage}
+                selectionRange={selection.selectionRange}
                 onPositionChange={onPositionChange}
                 onOpenImage={onOpenPhoto}
               />
@@ -384,10 +404,20 @@ export default function PdfReaderView({
                 highlightSegmentsByPage={highlightSegmentsByPage}
                 ttsHighlight={ttsHighlight}
                 apiRef={documentHandleRef}
+                selectionRange={selection.selectionRange}
                 onPositionChange={onPositionChange}
                 onLinkClick={onLinkClick}
               />
             )}
+
+            {extractedTextMode &&
+              readingMode === "paginated" &&
+              isDoublePage && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-4 bottom-4 left-1/2 -translate-x-1/2 w-0.5 z-[1] bg-neo-border/30"
+                />
+              )}
           </div>
 
           <PdfNoteIndicators
@@ -477,7 +507,11 @@ export default function PdfReaderView({
               ttsIsPlaying={ttsIsPlaying}
               containerRef={readerViewportRef}
               readingMode={readingMode}
-              isDoublePage={false}
+              isDoublePage={
+                extractedTextMode &&
+                readingMode === "paginated" &&
+                isDoublePage
+              }
               hasTopOverlay={showHeaderFooter}
               hasBottomOverlay={
                 readingMode === "paginated" && showHeaderFooter

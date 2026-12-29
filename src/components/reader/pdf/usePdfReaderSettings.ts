@@ -7,13 +7,18 @@ export const PDF_ZOOM_MAX = 300;
 export const PDF_TEXT_SIZE_MIN = 60;
 export const PDF_TEXT_SIZE_MAX = 240;
 
+// v2 key: extracted text is now enabled by default. Reading a fresh key keeps
+// old saved defaults (which stored false) from silently keeping it disabled;
+// an explicit later toggle still persists under this key.
+export const PDF_EXTRACTED_TEXT_SETTING_KEY = "reader-pdf-extracted-text-v2";
+
 export function usePdfReaderSettings() {
   const [readingMode, setReadingMode] = useState<ReadingMode>("scrolled");
   const readingModeRef = useRef<ReadingMode>(readingMode);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [zoomPercent, setZoomPercent] = useState(100);
   const zoomPercentRef = useRef(zoomPercent);
-  const [extractedText, setExtractedText] = useState(false);
+  const [extractedText, setExtractedText] = useState(true);
   const extractedTextRef = useRef(extractedText);
   const [textSizePercent, setTextSizePercent] = useState(100);
   const textSizePercentRef = useRef(textSizePercent);
@@ -47,7 +52,7 @@ export function usePdfReaderSettings() {
         localforage.getItem<ReadingMode>("reader-reading-mode"),
         localforage.getItem<number>("reader-pdf-zoom"),
         localforage.getItem<boolean>("reader-search-backwards-only"),
-        localforage.getItem<boolean>("reader-pdf-extracted-text"),
+        localforage.getItem<boolean>(PDF_EXTRACTED_TEXT_SETTING_KEY),
         localforage.getItem<number>("reader-pdf-text-size"),
       ]);
       if (cancelled) return;

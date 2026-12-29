@@ -173,29 +173,9 @@ function Navigation({
     const selectedFiles = input.files ? Array.from(input.files) : [];
     if (selectedFiles.length === 0) return;
 
-    let files = selectedFiles.filter((file) =>
+    const files = selectedFiles.filter((file) =>
       isSupportedBookFilename(file.name),
     );
-    const pdfFiles = files.filter(
-      (file) => getBookFormat(file.name) === "pdf",
-    );
-    if (pdfFiles.length > 0) {
-      const isPlural = pdfFiles.length > 1;
-      const confirmed = await showAppConfirm(
-        `PDFs keep their original fixed page layout, but EPUBs provide a much better reading experience with reflowable text, flexible sizing, and themes. Import ${
-          isPlural ? "these PDFs" : "this PDF"
-        } anyway?`,
-        {
-          title: isPlural ? "Import PDFs?" : "Import PDF?",
-          confirmLabel: "Import Anyway",
-          cancelLabel: "Cancel",
-        },
-      );
-      if (!confirmed) {
-        files = files.filter((file) => getBookFormat(file.name) !== "pdf");
-      }
-    }
-
     const existingSummaries =
       files.length > 0 ? await getBookSummaries() : [];
 

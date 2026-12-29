@@ -41,9 +41,7 @@ import DictionaryPromptModal from "../DictionaryPromptModal";
 import DictionaryDefinitionModal from "../DictionaryDefinitionModal";
 import HighlightColorInfoModal from "./HighlightColorInfoModal";
 
-const PAGINATED_BASE_MAX_WIDTH = 1440;
-const PAGINATED_LARGE_MAX_WIDTH = 1760;
-const PAGINATED_MIN_SIDE_MARGIN = 48;
+import { PAGINATED_MAX_WIDTH_CSS } from "./readerLayoutPolicy";
 
 interface ReaderViewProps {
 backwardsOnly: boolean;
@@ -387,7 +385,7 @@ export default function ReaderView({
           style={
             readingMode === "paginated"
               ? {
-                maxWidth: `clamp(${PAGINATED_BASE_MAX_WIDTH}px, calc(100% - ${PAGINATED_MIN_SIDE_MARGIN * 2}px), ${PAGINATED_LARGE_MAX_WIDTH}px)`,
+                maxWidth: PAGINATED_MAX_WIDTH_CSS,
               }
               : undefined
           }

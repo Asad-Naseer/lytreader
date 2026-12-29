@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { HighlightColor } from "../../utils/sync";
 import { HIGHLIGHT_COLOR_CONFIG, reorderHighlightColors } from "../../utils/highlightColors";
+import { armSyntheticClickGuard } from "./clickGuard";
 
 interface HighlightColorPickerProps {
   colors: HighlightColor[];
@@ -123,6 +124,9 @@ export default function HighlightColorPicker({
       dragRef.current = null;
       setDragState(null);
       if (cancelled) return;
+      // The card can unmount during these callbacks; arm before calling them
+      // so the compatibility click from this same gesture is consumed.
+      armSyntheticClickGuard();
       if (drag.dragging) {
         const finalIndex = drag.order.indexOf(drag.key);
         if (finalIndex >= 0 && finalIndex !== drag.originalIndex) {
