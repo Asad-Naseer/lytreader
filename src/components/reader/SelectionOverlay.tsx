@@ -258,15 +258,38 @@ export default function SelectionOverlay({
       } catch {
         // Pointer capture is optional; window listeners handle the drag.
       }
+      // The 44px hit targets can overlap on short selections (as well as while
+      // crossing handles). Resolve the grabbed handle by nearest grip center so
+      // the visual handle under the pointer always wins.
+      let resolvedEdge = edge;
+      let bestDistance = Infinity;
+      const handles =
+        event.currentTarget.parentElement?.querySelectorAll<HTMLElement>(
+          ".neo-selection-handle[data-edge]",
+        );
+      if (handles && handles.length > 1) {
+        handles.forEach((node) => {
+          const handleEdge = node.dataset.edge as SelectionHandleEdge;
+          const rect = node.getBoundingClientRect();
+          const distance = Math.hypot(
+            event.clientX - (rect.left + rect.width / 2),
+            event.clientY - (rect.top + rect.height / 2),
+          );
+          if (distance < bestDistance - 0.5) {
+            bestDistance = distance;
+            resolvedEdge = handleEdge;
+          }
+        });
+      }
       dragRef.current = {
         pointerId: event.pointerId,
-        edge,
+        edge: resolvedEdge,
         lastClientX: event.clientX,
         lastClientY: event.clientY,
       };
-      setActiveEdge(edge);
+      setActiveEdge(resolvedEdge);
       onDragStart(
-        edge,
+        resolvedEdge,
         event.clientX,
         event.clientY,
         event.pointerType || "mouse",
@@ -280,6 +303,7 @@ export default function SelectionOverlay({
       <button
         key={edge}
         type="button"
+        data-edge={edge}
         aria-label={
           edge === "start"
             ? "Drag to adjust selection start"

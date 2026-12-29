@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -16,6 +17,14 @@ import {
   getPdfRangeClientRect,
 } from "./pdfPageRuntime";
 
+export interface PdfZoomFocusSettle {
+  pageNumber: number;
+  fractionX: number;
+  fractionY: number;
+  clientX: number;
+  clientY: number;
+}
+
 export interface PdfDocumentHandle {
   goToPage: (
     pageNumber: number,
@@ -26,6 +35,8 @@ export interface PdfDocumentHandle {
     opts?: { smooth?: boolean },
   ) => Promise<void>;
   turnPage: (dir: "prev" | "next") => Promise<boolean>;
+  canTurnPage: (dir: "prev" | "next") => boolean;
+  settleZoomFocus?: (settle: PdfZoomFocusSettle) => void;
   getCurrentPage: () => number;
   getCurrentAnchor: () => PdfPointAnchor;
   scrollByFraction: (fraction: number, smooth?: boolean) => void;
@@ -234,9 +245,11 @@ export default function PdfDocumentView({
   }, [box.height, box.width, currentPage, getPageSize, numPages, pageSizes, readingMode, zoomPercent]);
 
   const layoutsRef = useRef(layoutResult.layouts);
-  useEffect(() => {
+  useLayoutEffect(() => {
     layoutsRef.current = layoutResult.layouts;
-  }, [layoutResult.layouts]);
+    boxRef.current = box;
+    modeRef.current = readingMode;
+  }, [box, layoutResult.layouts, readingMode]);
 
   // Resolve layout waiters whenever layout becomes available
   useEffect(() => {
@@ -587,6 +600,70 @@ export default function PdfDocumentView({
     ],
   );
 
+  const settleZoomFocus = useCallback(
+    (settle: PdfZoomFocusSettle) => {
+      const viewer = scrollElRef.current;
+      if (!viewer) return;
+      if (modeRef.current === "paginated") {
+        const pageEl = viewer.querySelector<HTMLElement>(
+          `[data-pdf-page-number="${settle.pageNumber}"]`,
+        );
+        if (!pageEl) return;
+        const pageRect = pageEl.getBoundingClientRect();
+        const currentX = pageRect.left + settle.fractionX * pageRect.width;
+        const currentY = pageRect.top + settle.fractionY * pageRect.height;
+        const maxLeft = Math.max(0, viewer.scrollWidth - viewer.clientWidth);
+        const maxTop = Math.max(0, viewer.scrollHeight - viewer.clientHeight);
+        viewer.scrollLeft = clamp(
+          viewer.scrollLeft + (currentX - settle.clientX),
+          0,
+          maxLeft,
+        );
+        viewer.scrollTop = clamp(
+          viewer.scrollTop + (currentY - settle.clientY),
+          0,
+          maxTop,
+        );
+        return;
+      }
+      const layouts = layoutsRef.current;
+      const layout = layouts.find(
+        (entry) => entry.pageNumber === settle.pageNumber,
+      );
+      if (!layout) return;
+      const boxNow = boxRef.current;
+      const maxWidth = layouts.reduce(
+        (max, entry) => Math.max(max, entry.width),
+        0,
+      );
+      const stageWidth = Math.max(boxNow.width, maxWidth + SCROLLED_PAD_X * 2);
+      const pageLeft = (stageWidth - layout.width) / 2;
+      const viewerRect = viewer.getBoundingClientRect();
+      const contentX = pageLeft + settle.fractionX * layout.width;
+      const contentY = layout.top + settle.fractionY * layout.height;
+      const lastLayout = layouts[layouts.length - 1];
+      const totalHeight = lastLayout
+        ? lastLayout.top + lastLayout.height + SCROLLED_PAD_BOTTOM
+        : 0;
+      const maxLeft = Math.max(0, stageWidth - boxNow.width);
+      const maxTop = Math.max(0, totalHeight - boxNow.height);
+      const nextLeft = clamp(
+        contentX - (settle.clientX - viewerRect.left),
+        0,
+        maxLeft,
+      );
+      const nextTop = clamp(
+        contentY - (settle.clientY - viewerRect.top),
+        0,
+        maxTop,
+      );
+      viewer.scrollLeft = nextLeft;
+      viewer.scrollTop = nextTop;
+      setScrollTopState(nextTop);
+    },
+    [scrollElRef],
+  );
+
   const handle: PdfDocumentHandle = useMemo(
     () => ({
       goToPage: async (pageNumber, opts) => {
@@ -611,6 +688,9 @@ export default function PdfDocumentView({
           pageResetPendingRef.current = null;
           currentPageRef.current = nextPage;
           setCurrentPage(nextPage);
+          await waitForFrame();
+          await waitForFrame();
+          await waitForPageRuntime(nextPage, 1200);
           return true;
         }
         const el = scrollElRef.current;
@@ -639,6 +719,12 @@ export default function PdfDocumentView({
         el.scrollTo({ top: prevTop, behavior: "smooth" });
         return true;
       },
+      canTurnPage: (dir) => {
+        if (modeRef.current !== "paginated") return false;
+        const target = currentPageRef.current + (dir === "next" ? 1 : -1);
+        return target >= 1 && target <= Math.max(1, numPagesRef.current);
+      },
+      settleZoomFocus,
       getCurrentPage: () => {
         if (modeRef.current === "paginated") return currentPageRef.current;
         return currentAnchorRef.current.page;
@@ -676,7 +762,9 @@ export default function PdfDocumentView({
       getPercentageForAnchor,
       goToAnchorInternal,
       scrollElRef,
+      settleZoomFocus,
       waitForLayout,
+      waitForPageRuntime,
     ],
   );
 
@@ -721,7 +809,12 @@ export default function PdfDocumentView({
   };
 
   return (
-    <div ref={scrollElRef} className="neo-pdf-viewer">
+    <div
+      ref={scrollElRef}
+      className={`neo-pdf-viewer${
+        readingMode === "paginated" ? " neo-pdf-viewer--paginated" : ""
+      }`}
+    >
       {readingMode === "paginated" ? (
         pagedLayout ? (
           <div

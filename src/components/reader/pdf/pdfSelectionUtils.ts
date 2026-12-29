@@ -22,6 +22,8 @@ import { getCardAnchorFromRect } from "../readerRangeUtils";
 import type { PdfPageRegistry, PdfPageRuntime } from "./pdfPageRuntime";
 import {
   findAnchorOffsetAtPointInPage,
+  findPageRuntimeForNode,
+  getPdfPageBoundaryRect,
   getPdfPageRectForOffsets,
   getPdfRangeClientRect,
 } from "./pdfPageRuntime";
@@ -103,6 +105,90 @@ export const getPdfRangeTextSyncSafe = (
   return getPdfRangeTextSync(models, norm);
 };
 
+const getRuntimeFragmentRects = (runtime: PdfPageRuntime): DOMRect[] => {
+  const rects: DOMRect[] = [];
+  const raw =
+    typeof runtime.pageEl.getClientRects === "function"
+      ? runtime.pageEl.getClientRects()
+      : null;
+  if (raw) {
+    for (let i = 0; i < raw.length; i++) {
+      const rect = raw[i];
+      if (rect.width > 0.5 && rect.height > 0.5) rects.push(rect);
+    }
+  }
+  if (rects.length === 0) {
+    const rect = runtime.pageEl.getBoundingClientRect();
+    if (rect.width > 0.5 && rect.height > 0.5) rects.push(rect);
+  }
+  return rects;
+};
+
+const clampPointToRects = (
+  rects: DOMRect[],
+  clientX: number,
+  clientY: number,
+): { x: number; y: number; inside: boolean } => {
+  let best: { x: number; y: number; dist: number; inside: boolean } | null =
+    null;
+  for (const rect of rects) {
+    const inside =
+      clientX >= rect.left - 2 &&
+      clientX <= rect.right + 2 &&
+      clientY >= rect.top - 2 &&
+      clientY <= rect.bottom + 2;
+    const x = clamp(clientX, rect.left + 1, rect.right - 1);
+    const y = clamp(clientY, rect.top + 1, rect.bottom - 1);
+    const dist = inside ? 0 : Math.hypot(clientX - x, clientY - y);
+    if (!best || dist < best.dist) {
+      best = { x, y, dist, inside };
+    }
+  }
+  return best
+    ? { x: best.x, y: best.y, inside: best.inside }
+    : { x: clientX, y: clientY, inside: false };
+};
+
+const resolveRuntimeFromPoint = (
+  registry: PdfPageRegistry,
+  doc: Document,
+  clientX: number,
+  clientY: number,
+): PdfPageRuntime | null => {
+  const anyDoc = doc as Document & {
+    caretRangeFromPoint?: (x: number, y: number) => Range | null;
+    caretPositionFromPoint?: (
+      x: number,
+      y: number,
+    ) => { offsetNode: Node; offset: number } | null;
+  };
+  let caretNode: Node | null = null;
+  try {
+    if (typeof anyDoc.caretRangeFromPoint === "function") {
+      const range = anyDoc.caretRangeFromPoint(clientX, clientY);
+      caretNode = range?.startContainer ?? null;
+    } else if (typeof anyDoc.caretPositionFromPoint === "function") {
+      caretNode = anyDoc.caretPositionFromPoint(clientX, clientY)?.offsetNode ?? null;
+    }
+  } catch {
+    caretNode = null;
+  }
+  if (caretNode) {
+    const fromCaret = findPageRuntimeForNode(registry, caretNode);
+    if (fromCaret) return fromCaret;
+  }
+  try {
+    const el = doc.elementFromPoint(clientX, clientY);
+    if (el) {
+      const fromEl = findPageRuntimeForNode(registry, el);
+      if (fromEl) return fromEl;
+    }
+  } catch {
+    // Ignore hit-test failures
+  }
+  return null;
+};
+
 export const findPdfRuntimeAtPoint = (
   registry: PdfPageRegistry,
   clientX: number,
@@ -111,47 +197,60 @@ export const findPdfRuntimeAtPoint = (
 ): { runtime: PdfPageRuntime; offset: number } | null => {
   const runtimes = registry.values();
   if (runtimes.length === 0) return null;
+  const doc = runtimes[0].pageEl.ownerDocument;
   let target: PdfPageRuntime | null = null;
-  for (const runtime of runtimes) {
-    const rect = runtime.pageEl.getBoundingClientRect();
-    if (
-      clientX >= rect.left - 4 &&
-      clientX <= rect.right + 4 &&
-      clientY >= rect.top - 4 &&
-      clientY <= rect.bottom + 4
-    ) {
-      target = runtime;
-      break;
-    }
-  }
-  if (!target && options?.clamp) {
-    let bestDist = Infinity;
-    for (const runtime of runtimes) {
-      const rect = runtime.pageEl.getBoundingClientRect();
-      const dx =
-        clientX < rect.left
-          ? rect.left - clientX
-          : clientX > rect.right
-            ? clientX - rect.right
-            : 0;
-      const dy =
-        clientY < rect.top
-          ? rect.top - clientY
-          : clientY > rect.bottom
-            ? clientY - rect.bottom
-            : 0;
-      const dist = Math.hypot(dx, dy);
-      if (dist < bestDist && dist <= 240) {
-        bestDist = dist;
-        target = runtime;
+  let pointX = clientX;
+  let pointY = clientY;
+  let direct = resolveRuntimeFromPoint(registry, doc, clientX, clientY);
+  if (direct) {
+    target = direct;
+  } else if (options?.clamp) {
+    // The pointer may be in the page margin (e.g. selection edge auto-turn).
+    // Probe inward toward the viewport centre to find the page fragment
+    // actually under the pointer's line before falling back to the nearest.
+    const width = window.innerWidth || doc.documentElement?.clientWidth || 0;
+    const dir = clientX > width / 2 ? -1 : 1;
+    for (let d = 4; d <= 420; d += 8) {
+      const probeX = clientX + dir * d;
+      const found = resolveRuntimeFromPoint(registry, doc, probeX, clientY);
+      if (found) {
+        target = found;
+        direct = found;
+        pointX = probeX;
+        pointY = clientY;
+        break;
       }
     }
   }
-  if (!target) return null;
-  const rect = target.pageEl.getBoundingClientRect();
-  const clampedX = clamp(clientX, rect.left + 1, rect.right - 1);
-  const clampedY = clamp(clientY, rect.top + 1, rect.bottom - 1);
-  const found = findAnchorOffsetAtPointInPage(target, clampedX, clampedY);
+  if (!target) {
+    if (!options?.clamp) return null;
+    let best: {
+      runtime: PdfPageRuntime;
+      x: number;
+      y: number;
+      dist: number;
+    } | null = null;
+    for (const runtime of runtimes) {
+      const rects = getRuntimeFragmentRects(runtime);
+      for (const rect of rects) {
+        const x = clamp(clientX, rect.left + 1, rect.right - 1);
+        const y = clamp(clientY, rect.top + 1, rect.bottom - 1);
+        const dist = Math.hypot(clientX - x, clientY - y);
+        if (!best || dist < best.dist) {
+          best = { runtime, x, y, dist };
+        }
+      }
+    }
+    if (!best || best.dist > 1200) return null;
+    target = best.runtime;
+    pointX = best.x;
+    pointY = best.y;
+  }
+  const rects = getRuntimeFragmentRects(target);
+  const clamped = clampPointToRects(rects, pointX, pointY);
+  const useX = clamped.inside ? pointX : clamped.x;
+  const useY = clamped.inside ? pointY : clamped.y;
+  const found = findAnchorOffsetAtPointInPage(target, useX, useY);
   if (found === null) return null;
   return {
     runtime: target,
@@ -205,19 +304,43 @@ export const getPdfRangeClientRects = (
   registry: PdfPageRegistry,
 ): DOMRect[] => getRawRangeRects(range, registry);
 
+export interface PdfRangeBoundaryInfo {
+  x: number;
+  y: number;
+  lineTop: number;
+  lineBottom: number;
+}
+
+export const getPdfRangeBoundaryClientInfo = (
+  range: PdfRangeAnchor,
+  registry: PdfPageRegistry,
+  edge: "start" | "end",
+): PdfRangeBoundaryInfo | null => {
+  const norm = normalizePdfRange(range);
+  const page = edge === "start" ? norm.start.page : norm.end.page;
+  const offset = edge === "start" ? norm.start.offset : norm.end.offset;
+  const runtime = registry.get(page);
+  if (!runtime) return null;
+  const chars = runtime.textModel.chars;
+  if (chars <= 0) return null;
+  const boundary = getPdfPageBoundaryRect(runtime, offset, edge);
+  if (!boundary) return null;
+  return {
+    x: edge === "start" ? boundary.left : boundary.right,
+    y: boundary.top + boundary.height / 2,
+    lineTop: boundary.top,
+    lineBottom: boundary.bottom,
+  };
+};
+
 export const getPdfRangeBoundaryClientPoint = (
   range: PdfRangeAnchor,
   registry: PdfPageRegistry,
   edge: "start" | "end",
 ): { x: number; y: number } | null => {
-  const rects = getRawRangeRects(normalizePdfRange(range), registry);
-  if (rects.length === 0) return null;
-  const boundary = edge === "start" ? rects[0] : rects[rects.length - 1];
-  if (!boundary) return null;
-  return {
-    x: edge === "start" ? boundary.left : boundary.right,
-    y: boundary.top + boundary.height / 2,
-  };
+  const info = getPdfRangeBoundaryClientInfo(range, registry, edge);
+  if (!info) return null;
+  return { x: info.x, y: info.y };
 };
 
 export const getPdfRangeClientRectUnion = (
@@ -286,7 +409,6 @@ export const buildPdfSelectionGeometry = (
   if (!container) return null;
   const containerRect = container.getBoundingClientRect();
   const rawRects = getRawRangeRects(range, registry);
-  if (rawRects.length === 0) return null;
   const clipLeft = containerRect.left;
   const clipTop = containerRect.top;
   const clipRight = containerRect.right;
@@ -303,17 +425,15 @@ export const buildPdfSelectionGeometry = (
     clipped.push({ left, top, width: right - left, height: bottom - top });
   }
   const rects = normalizeSelectionRects(clipped);
-  if (rects.length === 0) return null;
 
   const clampX = (value: number) =>
     Math.max(12, Math.min(containerRect.width - 12, value));
   const makePoint = (edge: "start" | "end"): SelectionHandlePoint | null => {
-    const boundary =
-      edge === "start" ? rawRects[0] : rawRects[rawRects.length - 1];
+    const boundary = getPdfRangeBoundaryClientInfo(range, registry, edge);
     if (!boundary) return null;
-    const anchorX = edge === "start" ? boundary.left : boundary.right;
-    const lineTop = boundary.top;
-    const lineBottom = boundary.bottom;
+    const anchorX = boundary.x;
+    const lineTop = boundary.lineTop;
+    const lineBottom = boundary.lineBottom;
     if (
       anchorX < clipLeft - 0.5 ||
       anchorX > clipRight + 0.5 ||
@@ -335,11 +455,13 @@ export const buildPdfSelectionGeometry = (
     };
   };
 
-  return {
-    rects,
-    start: makePoint("start"),
-    end: makePoint("end"),
-  };
+  const start = makePoint("start");
+  const end = makePoint("end");
+  // Keep handles available for a collapsed live-drag range so the dragged
+  // handle stays mounted (and keeps pointer capture) while crossing the other
+  // boundary. With no rects and no visible boundary there is nothing to show.
+  if (rects.length === 0 && !start && !end) return null;
+  return { rects, start, end };
 };
 
 export const findPdfHighlightAtPoint = (
@@ -363,27 +485,12 @@ export const findPdfHighlightAtPoint = (
         runtime.textModel.chars,
       );
       if (!intersection) continue;
-      const pageRect = runtime.pageEl.getBoundingClientRect();
-      if (
-        clientY < pageRect.top ||
-        clientY > pageRect.bottom ||
-        clientX < pageRect.left ||
-        clientX > pageRect.right
-      ) {
-        continue;
-      }
-      const relRects = getPdfPageRelativeRectsForRange(
+      const rects = getPdfPageRectForOffsets(
         runtime,
         intersection.start,
         intersection.end,
       );
-      for (const rel of relRects) {
-        const rect = new DOMRect(
-          pageRect.left + rel.left,
-          pageRect.top + rel.top,
-          rel.width,
-          rel.height,
-        );
+      for (const rect of rects) {
         if (
           clientX >= rect.left - 2 &&
           clientX <= rect.right + 2 &&
@@ -396,23 +503,6 @@ export const findPdfHighlightAtPoint = (
     }
   }
   return null;
-};
-
-
-const getPdfPageRelativeRectsForRange = (
-  runtime: PdfPageRuntime,
-  start: number,
-  end: number,
-): Array<{ left: number; top: number; width: number; height: number }> => {
-  const raw = getPdfPageRectForOffsets(runtime, start, end);
-  if (raw.length === 0) return [];
-  const pageRect = runtime.pageEl.getBoundingClientRect();
-  return raw.map((rect) => ({
-    left: rect.left - pageRect.left,
-    top: rect.top - pageRect.top,
-    width: rect.width,
-    height: rect.height,
-  }));
 };
 
 export const getPdfFirstRectForRange = (

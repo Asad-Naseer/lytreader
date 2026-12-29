@@ -104,24 +104,8 @@ export function usePdfViewerInteractions({
       stage.style.willChange = "";
       stage.style.transition = "";
     }
-    const pageEl = viewer.querySelector<HTMLElement>(
-      `[data-pdf-page-number="${settle.pageNumber}"]`,
-    );
-    if (!pageEl) return;
-    const pageRect = pageEl.getBoundingClientRect();
-    const currentX = pageRect.left + settle.fractionX * pageRect.width;
-    const currentY = pageRect.top + settle.fractionY * pageRect.height;
-    const maxLeft = Math.max(0, viewer.scrollWidth - viewer.clientWidth);
-    const maxTop = Math.max(0, viewer.scrollHeight - viewer.clientHeight);
-    viewer.scrollLeft = Math.min(
-      maxLeft,
-      Math.max(0, viewer.scrollLeft + (currentX - settle.clientX)),
-    );
-    viewer.scrollTop = Math.min(
-      maxTop,
-      Math.max(0, viewer.scrollTop + (currentY - settle.clientY)),
-    );
-  }, [zoomPercent, viewerRef]);
+    documentHandleRef.current?.settleZoomFocus?.(settle);
+  }, [documentHandleRef, zoomPercent, viewerRef]);
 
   useEffect(() => {
     if (!viewMounted || !session) return;
@@ -193,6 +177,7 @@ export function usePdfViewerInteractions({
       if (Date.now() < suppressClickUntilRef.current) return;
       const target = event.target as Element | null;
       if (target?.closest?.(".neo-pdf-link")) return;
+      if (target?.closest?.(".neo-pdf-text-figure__button")) return;
       if (event.button !== 0) return;
       const isTouch = touchActive || Date.now() - lastTouchEndAt < 1000;
       if (isTouch && touchMoved) return;
@@ -267,7 +252,9 @@ export function usePdfViewerInteractions({
       touchLastY = touch.clientY;
       touchStartTime = Date.now();
       touchFirstMoveAt = 0;
-      touchOverflowX = viewer.scrollWidth > viewer.clientWidth + 2;
+      touchOverflowX =
+        !viewer.classList.contains("neo-pdf-text-view--paginated") &&
+        viewer.scrollWidth > viewer.clientWidth + 2;
       touchEdgeDir = null;
       touchEdgeOverscroll = 0;
       touchEdgeTurnFired = false;
@@ -367,9 +354,13 @@ export function usePdfViewerInteractions({
         overlayBlockingRef.current ||
         selectionRef.current.suppressClickRef.current ||
         isTouchSelecting();
+      const isExtractedPaginated = viewer.classList.contains(
+        "neo-pdf-text-view--paginated",
+      );
       const fits =
-        viewer.scrollWidth <= viewer.clientWidth + 2 &&
-        viewer.scrollHeight <= viewer.clientHeight + 2;
+        isExtractedPaginated ||
+        (viewer.scrollWidth <= viewer.clientWidth + 2 &&
+          viewer.scrollHeight <= viewer.clientHeight + 2);
       if (
         readingModeRef.current === "paginated" &&
         !blocked &&
@@ -409,9 +400,13 @@ export function usePdfViewerInteractions({
       if (readingModeRef.current !== "paginated") return;
       if (overlayBlockingRef.current) return;
       if (Date.now() < wheelCooldownUntil) return;
+      const isExtractedPaginated = viewer.classList.contains(
+        "neo-pdf-text-view--paginated",
+      );
       const fits =
-        viewer.scrollWidth <= viewer.clientWidth + 2 &&
-        viewer.scrollHeight <= viewer.clientHeight + 2;
+        isExtractedPaginated ||
+        (viewer.scrollWidth <= viewer.clientWidth + 2 &&
+          viewer.scrollHeight <= viewer.clientHeight + 2);
       if (!fits) return;
       const multiplier =
         event.deltaMode === 1 ? 32 : event.deltaMode === 2 ? 400 : 1;

@@ -9,9 +9,16 @@ export interface PdfPagePassage {
   itemStartIndex: number;
   /** Last text item index included in the passage */
   itemEndIndex: number;
+  /** Vertical bounds in scale-1 page coordinates */
+  top: number;
+  bottom: number;
 }
 
-interface PassageAccumulator extends PdfPagePassage {
+interface PassageAccumulator {
+  start: number;
+  end: number;
+  itemStartIndex: number;
+  itemEndIndex: number;
   lineTop: number;
   lineBottom: number;
   lineCenter: number;
@@ -36,6 +43,8 @@ export const getPdfPagePassages = (
       end: current.end,
       itemStartIndex: current.itemStartIndex,
       itemEndIndex: current.itemEndIndex,
+      top: current.lineTop,
+      bottom: current.lineBottom,
     });
     current = null;
   };

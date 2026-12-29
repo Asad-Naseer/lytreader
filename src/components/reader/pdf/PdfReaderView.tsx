@@ -368,7 +368,9 @@ export default function PdfReaderView({
                 highlightSegmentsByPage={highlightSegmentsByPage}
                 ttsHighlight={ttsHighlight}
                 textSizePercent={textSizePercent}
+                readingMode={readingMode}
                 onPositionChange={onPositionChange}
+                onOpenImage={onOpenPhoto}
               />
             ) : (
               <PdfDocumentView
@@ -412,7 +414,7 @@ export default function PdfReaderView({
               <SelectionOverlay
                 geometry={selection.selectionGeometry}
                 highlightColor={selection.selectionHighlightColor}
-                edgeTurnIndicator={null}
+                edgeTurnIndicator={selection.edgeTurnIndicator}
                 hideHandles={selection.selectionHandlesHidden}
                 onDragStart={selection.beginSelectionHandleDrag}
                 onDragMove={selection.moveSelectionHandleDrag}

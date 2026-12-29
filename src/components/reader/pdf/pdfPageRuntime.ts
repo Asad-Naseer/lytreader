@@ -177,44 +177,112 @@ export const findPageRuntimeForNode = (
   return registry.get(pageNumber);
 };
 
-export const getPdfRangeForPageOffsets = (
-  runtime: PdfPageRuntime,
-  startOffset: number,
-  endOffset: number,
-): Range | null => {
-  const start = getPdfDomPointForOffset(runtime, startOffset, "start");
-  const end = getPdfDomPointForOffset(runtime, endOffset, "end");
-  if (!start || !end) return null;
-  try {
-    const range = runtime.pageEl.ownerDocument.createRange();
-    range.setStart(start.node, start.offset);
-    range.setEnd(end.node, end.offset);
-    if (range.collapsed) return null;
-    return range;
-  } catch {
-    return null;
-  }
-};
-
 export const getPdfPageRectForOffsets = (
   runtime: PdfPageRuntime,
   startOffset: number,
   endOffset: number,
 ): DOMRect[] => {
   if (endOffset <= startOffset) return [];
-  const range = getPdfRangeForPageOffsets(runtime, startOffset, endOffset);
-  if (!range) return [];
+  const start = getPdfDomPointForOffset(runtime, startOffset, "start");
+  const end = getPdfDomPointForOffset(runtime, endOffset, "end");
+  if (!start || !end) return [];
+  const doc = runtime.pageEl.ownerDocument;
+  // Collect rects from the individual text nodes inside the range instead of
+  // one DOM Range across the whole page. Extracted pages use normal block
+  // layout (paragraphs / figures), and Range.getClientRects() on a range that
+  // crosses block elements also returns their full box rects (for example the
+  // whole figure or paragraph width) as highlight rects.
+  const walker = doc.createTreeWalker(runtime.textLayerEl, NodeFilter.SHOW_TEXT);
   const rects: DOMRect[] = [];
-  const clientRects = range.getClientRects();
-  for (let i = 0; i < clientRects.length; i++) {
-    const rect = clientRects[i];
-    if (rect.width > 0.5 && rect.height > 0.5) rects.push(rect);
+  let started = false;
+  let seenEnd = false;
+  let node = walker.nextNode();
+  while (node) {
+    const text = node as Text;
+    if (!started) {
+      if (text === end.node && text !== start.node) break;
+      if (text !== start.node) {
+        node = walker.nextNode();
+        continue;
+      }
+      started = true;
+    }
+    const localStart =
+      text === start.node
+        ? Math.max(0, Math.min(text.length, start.offset))
+        : 0;
+    const localEnd =
+      text === end.node
+        ? Math.max(0, Math.min(text.length, end.offset))
+        : text.length;
+    if (localEnd > localStart) {
+      try {
+        const range = doc.createRange();
+        range.setStart(text, localStart);
+        range.setEnd(text, localEnd);
+        const clientRects = range.getClientRects();
+        for (let i = 0; i < clientRects.length; i++) {
+          const rect = clientRects[i];
+          if (rect.width > 0.5 && rect.height > 0.5) rects.push(rect);
+        }
+      } catch {
+        // Ignore invalid DOM positions
+      }
+    }
+    if (text === end.node) {
+      seenEnd = true;
+      break;
+    }
+    node = walker.nextNode();
   }
-  if (rects.length === 0) {
-    const rect = range.getBoundingClientRect();
-    if (rect.width > 0.5 && rect.height > 0.5) rects.push(rect);
+  return seenEnd ? rects : [];
+};
+
+const getTextNodeCharRect = (
+  node: Text,
+  start: number,
+  end: number,
+): DOMRect | null => {
+  if (end <= start) return null;
+  try {
+    const range = node.ownerDocument.createRange();
+    range.setStart(node, start);
+    range.setEnd(node, end);
+    const clientRects = range.getClientRects();
+    for (let i = 0; i < clientRects.length; i++) {
+      const rect = clientRects[i];
+      if (rect.width > 0.1 && rect.height > 0.1) return rect;
+    }
+    const bounding = range.getBoundingClientRect();
+    return bounding.height > 0.1 ? bounding : null;
+  } catch {
+    return null;
   }
-  return rects;
+};
+
+export const getPdfPageBoundaryRect = (
+  runtime: PdfPageRuntime,
+  rawOffset: number,
+  edge: "start" | "end",
+): DOMRect | null => {
+  const offset = Math.max(0, Math.floor(rawOffset));
+  if (edge === "start") {
+    const found = findItemForOffsetStart(runtime, offset);
+    if (!found || found.item.str.length === 0) return null;
+    const local = Math.max(
+      0,
+      Math.min(found.item.str.length - 1, found.local),
+    );
+    return getTextNodeCharRect(
+      found.node,
+      local,
+      Math.min(found.item.str.length, local + 1),
+    );
+  }
+  const found = findItemForOffsetEnd(runtime, offset);
+  if (!found || found.item.str.length === 0) return null;
+  const local = Math.max(1, Math.min(found.item.str.length, found.local));
+  return getTextNodeCharRect(found.node, local - 1, local);
 };
 
 export const getPdfPageRelativeRects = (
@@ -295,6 +363,33 @@ const findNearestItemNode = (
   clientX: number,
   clientY: number,
 ): Text | null => {
+  // Fragmented pages in CSS multicol have one border box per column. Restrict
+  // the nearest-item search to the fragment containing the pointer so a line
+  // in an offscreen column is never picked over the visible one.
+  const fragments: DOMRect[] = [];
+  const rawFragments =
+    typeof runtime.pageEl.getClientRects === "function"
+      ? runtime.pageEl.getClientRects()
+      : null;
+  if (rawFragments && rawFragments.length > 0) {
+    for (let i = 0; i < rawFragments.length; i++) {
+      const rect = rawFragments[i];
+      if (rect.width > 0.5 && rect.height > 0.5) fragments.push(rect);
+    }
+  }
+  let activeFragment: DOMRect | null = null;
+  if (fragments.length > 1) {
+    let bestDist = Infinity;
+    for (const rect of fragments) {
+      const x = Math.max(rect.left, Math.min(rect.right, clientX));
+      const y = Math.max(rect.top, Math.min(rect.bottom, clientY));
+      const dist = Math.hypot(clientX - x, clientY - y);
+      if (dist < bestDist) {
+        bestDist = dist;
+        activeFragment = rect;
+      }
+    }
+  }
   let bestNode: Text | null = null;
   let bestScore = Infinity;
   for (let i = 0; i < runtime.textNodes.length; i++) {
@@ -303,6 +398,14 @@ const findNearestItemNode = (
     if (!node || !item || !node.isConnected || !item.str) continue;
     const rect = getTextNodeClientRect(node);
     if (!rect) continue;
+    if (activeFragment) {
+      const overlapsFragment =
+        rect.right >= activeFragment.left - 1 &&
+        rect.left <= activeFragment.right + 1 &&
+        rect.bottom >= activeFragment.top - 1 &&
+        rect.top <= activeFragment.bottom + 1;
+      if (!overlapsFragment) continue;
+    }
     const dx =
       clientX < rect.left
         ? rect.left - clientX
@@ -315,7 +418,6 @@ const findNearestItemNode = (
         : clientY > rect.bottom
           ? clientY - rect.bottom
           : 0;
-    if (dx > 160 || dy > 160) continue;
     const score = dy * 4 + dx;
     if (score < bestScore) {
       bestScore = score;

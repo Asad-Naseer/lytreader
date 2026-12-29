@@ -190,11 +190,9 @@ export default function PdfReader({
     setBackwardsOnly,
     backwardsOnlyRef,
   } = usePdfReaderSettings();
-  const effectiveReadingMode: ReadingMode = extractedText
-    ? "scrolled"
-    : readingMode;
-  const effectiveReadingModeRef = useRef<ReadingMode>(effectiveReadingMode);
-  effectiveReadingModeRef.current = effectiveReadingMode;
+  const effectiveReadingMode: ReadingMode = readingMode;
+  const effectiveReadingModeRef = useRef<ReadingMode>(readingMode);
+  effectiveReadingModeRef.current = readingMode;
 
   const handleChapterUpdate = useCallback((label: string, href: string) => {
     currentChapterRef.current = label;
@@ -251,7 +249,7 @@ export default function PdfReader({
     sessionReadyFor === session &&
     settingsLoaded;
   const layoutVersion = extractedText
-    ? `text:${textSizePercent}`
+    ? `text:${textSizePercent}:${readingMode}`
     : `${readingMode}:${zoomPercent}`;
 
   const getChapterLabel = useCallback((pageNumber: number): string => {
@@ -267,6 +265,21 @@ export default function PdfReader({
     numPages,
     getChapterLabel,
   });
+
+  const canTurnPageForSelection = useCallback(
+    (dir: "prev" | "next") =>
+      documentHandleRef.current?.canTurnPage(dir) ?? false,
+    [],
+  );
+  const turnPageForSelection = useCallback(
+    async (dir: "prev" | "next") => {
+      const handle = documentHandleRef.current;
+      if (!handle || !handle.canTurnPage(dir)) return "boundary" as const;
+      const turned = await handle.turnPage(dir);
+      return turned ? ("turned" as const) : ("unavailable" as const);
+    },
+    [],
+  );
 
   const selection = usePdfSelection({
     session,
@@ -284,6 +297,9 @@ export default function PdfReader({
     getDefaultColor: () => colorOrderRef.current[0] ?? "yellow",
     onOpenNoteModal: (cfi) => openNoteModalRef.current(cfi),
     onInteractionStart: clearPendingBarToggleTimer,
+    readingModeRef: effectiveReadingModeRef,
+    canTurnPageForSelection,
+    turnPageForSelection,
   });
   const selectionRef = useRef(selection);
   selectionRef.current = selection;
@@ -537,25 +553,6 @@ export default function PdfReader({
 
   const handleChangeReadingMode = useCallback(
     (nextMode: ReadingMode) => {
-      if (extractedTextRef.current) {
-        const anchor =
-          documentHandleRef.current?.getCurrentAnchor() ??
-          currentAnchorRef.current;
-        pendingRelayoutAnchorRef.current = anchor;
-        if (ttsHookRef.current.ttsBarOpenRef.current) {
-          ttsHookRef.current.resetReadAloud();
-        }
-        closeContextUI();
-        setShowFontMenu(false);
-        setShowHeaderFooter(false);
-        extractedTextRef.current = false;
-        setExtractedText(false);
-        void localforage.setItem("reader-pdf-extracted-text", false);
-        readingModeRef.current = nextMode;
-        setReadingMode(nextMode);
-        void localforage.setItem("reader-reading-mode", nextMode);
-        return;
-      }
       if (nextMode === readingModeRef.current) return;
       const anchor =
         documentHandleRef.current?.getCurrentAnchor() ??

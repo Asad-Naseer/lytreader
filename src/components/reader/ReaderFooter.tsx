@@ -125,9 +125,7 @@ export default function ReaderFooter({
                     type="button"
                     onClick={() => onChangeReadingMode("scrolled")}
                     className={`neo-segmented__btn ${
-                      readingMode === "scrolled" && !extractedTextMode
-                        ? "is-active"
-                        : ""
+                      readingMode === "scrolled" ? "is-active" : ""
                     }`}
                   >
                     Scrolled
@@ -136,9 +134,7 @@ export default function ReaderFooter({
                     type="button"
                     onClick={() => onChangeReadingMode("paginated")}
                     className={`neo-segmented__btn ${
-                      readingMode === "paginated" && !extractedTextMode
-                        ? "is-active"
-                        : ""
+                      readingMode === "paginated" ? "is-active" : ""
                     }`}
                   >
                     Paged

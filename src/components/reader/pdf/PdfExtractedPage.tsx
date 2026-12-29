@@ -2,36 +2,29 @@ import {
   Fragment,
   memo,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
-import type { PdfSession } from "../../../pdf/pdfSession";
+import type {
+  PdfPageImage,
+  PdfSession,
+} from "../../../pdf/pdfSession";
 import type { PdfPageTextModel } from "../../../pdf/pdfText";
-import { getPdfPagePassages } from "../../../pdf/pdfPassages";
+import {
+  getPdfPagePassages,
+  type PdfPagePassage,
+} from "../../../pdf/pdfPassages";
 import {
   createPdfPageRuntime,
-  getPdfPageRelativeRects,
   type PdfPageRegistry,
-  type PdfPageRuntime,
 } from "./pdfPageRuntime";
-import { normalizeSelectionRects } from "../selectionGeometry";
-import {
-  HIGHLIGHT_COLOR_CONFIG,
-  normalizeHighlightColor,
-} from "../../../utils/highlightColors";
-import type { PdfPageHighlightSegment } from "./PdfPageView";
 
 interface PdfExtractedPageProps {
   session: PdfSession;
   pageNumber: number;
   registry: PdfPageRegistry;
-  highlightSegments?: PdfPageHighlightSegment[];
-  ttsHighlight?: {
-    start: number;
-    end: number;
-    background: string;
-    border: string;
-  } | null;
+  onOpenImage?: (url: string) => void;
   onPageReady?: (pageNumber: number) => void;
 }
 
@@ -40,24 +33,32 @@ const needsSpaceBetween = (prev: string, next: string): boolean => {
   return !/\s$/.test(prev) && !/^\s/.test(next);
 };
 
+type ExtractedBlock =
+  | { kind: "text"; key: string; top: number; passage: PdfPagePassage }
+  | { kind: "image"; key: string; top: number; image: PdfPageImage };
+
 function PdfExtractedPage({
   session,
   pageNumber,
   registry,
-  highlightSegments = [],
-  ttsHighlight = null,
+  onOpenImage,
   onPageReady,
 }: PdfExtractedPageProps) {
   const pageElRef = useRef<HTMLElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const highlightLayerRef = useRef<HTMLDivElement>(null);
-  const ttsLayerRef = useRef<HTMLDivElement>(null);
   const spanRefs = useRef<Array<HTMLSpanElement | null>>([]);
-  const runtimeRef = useRef<PdfPageRuntime | null>(null);
+  const imageLongPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+  const imageLongPressOpenedRef = useRef(false);
+  const imageLongPressMovedRef = useRef(false);
+  const imagePointerStartRef = useRef<{ x: number; y: number } | null>(null);
+  const imageLongPressResetRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
   const onPageReadyRef = useRef(onPageReady);
   const [model, setModel] = useState<PdfPageTextModel | null>(null);
-  const [textReady, setTextReady] = useState(false);
-  const [paintVersion, setPaintVersion] = useState(0);
+  const [images, setImages] = useState<PdfPageImage[]>([]);
 
   useEffect(() => {
     onPageReadyRef.current = onPageReady;
@@ -66,28 +67,26 @@ function PdfExtractedPage({
   useEffect(() => {
     let cancelled = false;
     setModel(null);
-    setTextReady(false);
-    void session
-      .getPageText(pageNumber)
-      .then((loaded) => {
-        if (!cancelled) setModel(loaded);
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setModel({
-            pageNumber,
-            flatText: "",
-            items: [],
-            chars: 0,
-          });
-        }
-      });
+    setImages([]);
+    void Promise.all([
+      session.getPageText(pageNumber).catch(() => ({
+        pageNumber,
+        flatText: "",
+        items: [],
+        chars: 0,
+      })),
+      session.getPageImages(pageNumber).catch(() => []),
+    ]).then(([loadedModel, loadedImages]) => {
+      if (cancelled) return;
+      setModel(loadedModel);
+      setImages(loadedImages);
+    });
     return () => {
       cancelled = true;
     };
   }, [session, pageNumber]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!model) return;
     const pageEl = pageElRef.current;
     const contentEl = contentRef.current;
@@ -106,114 +105,103 @@ function PdfExtractedPage({
       textDivs,
       scale: 1,
     });
-    runtimeRef.current = runtime;
     registry.set(runtime);
-    setTextReady(true);
     onPageReadyRef.current?.(pageNumber);
     return () => {
-      runtimeRef.current = null;
       registry.delete(pageNumber);
     };
   }, [model, pageNumber, registry]);
 
   useEffect(() => {
-    if (!textReady) return;
-    const pageEl = pageElRef.current;
-    if (!pageEl) return;
-    let rafId: number | null = null;
-    const schedule = () => {
-      if (rafId !== null) return;
-      rafId = requestAnimationFrame(() => {
-        rafId = null;
-        setPaintVersion((v) => v + 1);
-      });
-    };
-    const ro =
-      typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
-    ro?.observe(pageEl);
-    window.addEventListener("resize", schedule);
     return () => {
-      ro?.disconnect();
-      window.removeEventListener("resize", schedule);
-      if (rafId !== null) cancelAnimationFrame(rafId);
-    };
-  }, [textReady]);
-
-  useEffect(() => {
-    const layer = highlightLayerRef.current;
-    const runtime = runtimeRef.current;
-    if (!layer) return;
-    if (!runtime || !textReady) {
-      layer.replaceChildren();
-      return;
-    }
-    const fragment = document.createDocumentFragment();
-    for (const segment of highlightSegments) {
-      if (segment.end <= segment.start) continue;
-      const rawRects = getPdfPageRelativeRects(
-        runtime,
-        segment.start,
-        segment.end,
-      );
-      if (rawRects.length === 0) continue;
-      const merged = normalizeSelectionRects(rawRects);
-      const color = normalizeHighlightColor(segment.color);
-      const fill = HIGHLIGHT_COLOR_CONFIG[color].fill;
-      for (const rect of merged) {
-        const div = document.createElement("div");
-        div.className = "neo-pdf-highlight-rect";
-        div.dataset.highlightKey = segment.key;
-        div.style.left = `${rect.left}px`;
-        div.style.top = `${rect.top}px`;
-        div.style.width = `${rect.width}px`;
-        div.style.height = `${rect.height}px`;
-        div.style.backgroundColor = fill;
-        div.style.opacity = "0.3";
-        fragment.appendChild(div);
+      if (imageLongPressTimerRef.current) {
+        clearTimeout(imageLongPressTimerRef.current);
+        imageLongPressTimerRef.current = null;
       }
-    }
-    layer.replaceChildren(fragment);
-  }, [highlightSegments, paintVersion, textReady]);
+      if (imageLongPressResetRef.current) {
+        clearTimeout(imageLongPressResetRef.current);
+        imageLongPressResetRef.current = null;
+      }
+    };
+  }, []);
 
-  useEffect(() => {
-    const layer = ttsLayerRef.current;
-    const runtime = runtimeRef.current;
-    if (!layer) return;
-    if (
-      !runtime ||
-      !textReady ||
-      !ttsHighlight ||
-      ttsHighlight.end <= ttsHighlight.start
-    ) {
-      layer.replaceChildren();
+  const clearImageLongPress = () => {
+    if (imageLongPressTimerRef.current) {
+      clearTimeout(imageLongPressTimerRef.current);
+      imageLongPressTimerRef.current = null;
+    }
+  };
+
+  const handleImagePointerDown = (
+    image: PdfPageImage,
+    event: React.PointerEvent<HTMLButtonElement>,
+  ) => {
+    if (event.pointerType !== "touch") return;
+    imageLongPressOpenedRef.current = false;
+    imageLongPressMovedRef.current = false;
+    imagePointerStartRef.current = { x: event.clientX, y: event.clientY };
+    clearImageLongPress();
+    imageLongPressTimerRef.current = setTimeout(() => {
+      imageLongPressTimerRef.current = null;
+      imageLongPressOpenedRef.current = true;
+      onOpenImage?.(image.url);
+      if (imageLongPressResetRef.current) {
+        clearTimeout(imageLongPressResetRef.current);
+      }
+      imageLongPressResetRef.current = setTimeout(() => {
+        imageLongPressResetRef.current = null;
+        imageLongPressOpenedRef.current = false;
+      }, 600);
+    }, 380);
+  };
+
+  const handleImagePointerMove = (
+    event: React.PointerEvent<HTMLButtonElement>,
+  ) => {
+    if (event.pointerType !== "touch") return;
+    const start = imagePointerStartRef.current;
+    if (!start) return;
+    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 8) {
+      imageLongPressMovedRef.current = true;
+      clearImageLongPress();
+    }
+  };
+
+  const handleImageClick = (
+    image: PdfPageImage,
+    event: React.MouseEvent<HTMLButtonElement>,
+  ) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (imageLongPressOpenedRef.current || imageLongPressMovedRef.current) {
+      imageLongPressOpenedRef.current = false;
+      imageLongPressMovedRef.current = false;
       return;
     }
-    const rawRects = getPdfPageRelativeRects(
-      runtime,
-      ttsHighlight.start,
-      ttsHighlight.end,
-    );
-    if (rawRects.length === 0) {
-      layer.replaceChildren();
-      return;
-    }
-    const merged = normalizeSelectionRects(rawRects);
-    const fragment = document.createDocumentFragment();
-    for (const rect of merged) {
-      const div = document.createElement("div");
-      div.className = "neo-pdf-tts-rect";
-      div.style.left = `${rect.left}px`;
-      div.style.top = `${rect.top}px`;
-      div.style.width = `${rect.width}px`;
-      div.style.height = `${rect.height}px`;
-      div.style.backgroundColor = ttsHighlight.background;
-      div.style.borderBottom = `1.5px solid ${ttsHighlight.border}`;
-      fragment.appendChild(div);
-    }
-    layer.replaceChildren(fragment);
-  }, [paintVersion, textReady, ttsHighlight]);
+    onOpenImage?.(image.url);
+  };
 
   const passages = model ? getPdfPagePassages(model) : [];
+  const blocks: ExtractedBlock[] = [];
+  if (model) {
+    passages.forEach((passage, passageIndex) => {
+      blocks.push({
+        kind: "text",
+        key: `text-${passageIndex}`,
+        top: passage.top,
+        passage,
+      });
+    });
+    images.forEach((image) => {
+      blocks.push({
+        kind: "image",
+        key: image.id,
+        top: image.top,
+        image,
+      });
+    });
+    blocks.sort((a, b) => a.top - b.top);
+  }
 
   return (
     <section
@@ -222,20 +210,62 @@ function PdfExtractedPage({
       data-pdf-page-number={pageNumber}
       data-pdf-text-page="true"
     >
-      <div ref={highlightLayerRef} className="neo-pdf-highlight-layer" />
-      <div ref={ttsLayerRef} className="neo-pdf-tts-layer" />
       <span className="neo-pdf-text-page__label" aria-hidden="true">
         Page {pageNumber}
       </span>
       <div ref={contentRef} className="neo-pdf-text-page__content">
         {!model ? (
           <p className="neo-pdf-text-page__empty">Loading page…</p>
-        ) : !model.flatText.trim() ? (
+        ) : !model.flatText.trim() && images.length === 0 ? (
           <p className="neo-pdf-text-page__empty">
             No readable text on this page.
           </p>
         ) : (
-          passages.map((passage, passageIndex) => {
+          blocks.map((block) => {
+            if (block.kind === "image") {
+              const image = block.image;
+              const widthPercent =
+                image.pageWidth > 0
+                  ? Math.max(
+                      8,
+                      Math.min(100, (image.width / image.pageWidth) * 100),
+                    )
+                  : 100;
+              return (
+                <figure
+                  key={block.key}
+                  className="neo-pdf-text-figure"
+                  data-pdf-extracted-image="true"
+                >
+                  <button
+                    type="button"
+                    className="neo-pdf-text-figure__button"
+                    style={{ width: `${widthPercent}%` }}
+                    aria-label={`Open page ${pageNumber} image`}
+                    onPointerDown={(event) =>
+                      handleImagePointerDown(image, event)
+                    }
+                    onPointerMove={handleImagePointerMove}
+                    onPointerUp={clearImageLongPress}
+                    onPointerCancel={clearImageLongPress}
+                    onPointerLeave={clearImageLongPress}
+                    onClick={(event) => handleImageClick(image, event)}
+                    onContextMenu={(event) => event.preventDefault()}
+                  >
+                    <img
+                      src={image.url}
+                      alt={`Page ${pageNumber} image`}
+                      width={image.naturalWidth}
+                      height={image.naturalHeight}
+                      loading="lazy"
+                      decoding="async"
+                      draggable={false}
+                    />
+                  </button>
+                </figure>
+              );
+            }
+            const passage = block.passage;
             const nodes: React.ReactNode[] = [];
             let previousStr = "";
             for (
@@ -253,10 +283,10 @@ function PdfExtractedPage({
               }
               nodes.push(
                 <span
-                  key={`${passageIndex}-${itemIndex}`}
+                  key={`${block.key}-${itemIndex}`}
                   data-pdf-item-index={itemIndex}
                   ref={(el) => {
-                    spanRefs.current[itemIndex] = el;
+                    if (el) spanRefs.current[itemIndex] = el;
                   }}
                 >
                   {item.str}
@@ -265,7 +295,7 @@ function PdfExtractedPage({
               previousStr = item.str;
             }
             return (
-              <p key={passageIndex} className="neo-pdf-text-page__paragraph">
+              <p key={block.key} className="neo-pdf-text-page__paragraph">
                 {nodes.map((node, i) => (
                   <Fragment key={i}>{node}</Fragment>
                 ))}
