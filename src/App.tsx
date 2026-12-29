@@ -19,6 +19,7 @@ import {
   DropboxAuthError,
 } from "./utils/dropbox";
 import type { HighlightColor } from "./utils/highlightColors";
+import { getBookFormat, stripBookExtension, type BookFormat } from "./utils/bookFormat";
 import {
   detectWebInstallTarget,
   downloadWebNativeApp,
@@ -51,11 +52,14 @@ import { useAppGlobalEffects } from "./app/useAppEffects";
 import { useAppShortcuts } from "./app/useAppShortcuts";
 import { useAppHistoryEffects } from "./app/useAppHistoryEffects";
 
+export type { BookFormat } from "./utils/bookFormat";
+
 export type BookSummary = {
   id: string;
   name: string;
   cover: string;
   byteLength?: number;
+  format?: BookFormat;
 };
 
 export type Book = BookSummary & {
@@ -239,17 +243,21 @@ function App() {
         showToast(
           {
             status: "error",
-            message: `Could not open "${book.name.replace(/\.epub$/i, "")}".`,
+            message: `Could not open "${stripBookExtension(book.name)}".`,
           },
           5000,
         );
         return;
       }
 
-      activeBookRef.current = fullBook;
+      const normalizedBook: Book = {
+        ...fullBook,
+        format: getBookFormat(fullBook),
+      };
+      activeBookRef.current = normalizedBook;
       setIsOpeningBook(false);
       setReaderSyncUpdate(null);
-      setActiveBook(fullBook);
+      setActiveBook(normalizedBook);
     },
     [leaveReaderHistory, showToast],
   );
@@ -648,7 +656,7 @@ function App() {
       await setBookPinnedMeta(book.id, nextPinned);
       const timestamps = await getBookSortTimestamps();
       setBooks((prev) => sortBooksList(prev, timestamps, nextSet));
-      const title = book.name.replace(/\.epub$/i, "");
+      const title = stripBookExtension(book.name);
       showToast(
         {
           status: "success",
@@ -664,7 +672,7 @@ function App() {
     const normalizedQuery = searchQuery.trim().toLowerCase();
     if (!normalizedQuery) return books;
     return books.filter((b) => {
-      const cleanName = b.name.replace(/\.epub$/i, "").toLowerCase();
+      const cleanName = stripBookExtension(b.name).toLowerCase();
       return (
         cleanName.includes(normalizedQuery) ||
         b.name.toLowerCase().includes(normalizedQuery)

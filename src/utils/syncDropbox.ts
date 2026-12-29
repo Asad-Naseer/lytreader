@@ -1,5 +1,6 @@
 import type { Dropbox, files } from "dropbox";
 import { clearDropboxAuth, DropboxAuthError } from "./dropbox";
+import { getBookMimeType, isSupportedBookFilename, type BookFormat } from "./bookFormat";
 import {
   CHUNK_SIZE,
   DROPBOX_BOOKS_DIR,
@@ -73,7 +74,7 @@ export const listRemoteBooks = async (
   try {
     let res = await dbx.filesListFolder({ path: DROPBOX_BOOKS_DIR });
     for (const entry of res.result.entries) {
-      if (entry[".tag"] === "file" && entry.name.toLowerCase().endsWith(".epub")) {
+      if (entry[".tag"] === "file" && isSupportedBookFilename(entry.name)) {
         entries.push(entry);
       }
     }
@@ -81,7 +82,7 @@ export const listRemoteBooks = async (
     while (res.result.has_more) {
       res = await dbx.filesListFolderContinue({ cursor: res.result.cursor });
       for (const entry of res.result.entries) {
-        if (entry[".tag"] === "file" && entry.name.toLowerCase().endsWith(".epub")) {
+        if (entry[".tag"] === "file" && isSupportedBookFilename(entry.name)) {
           entries.push(entry);
         }
       }
@@ -115,8 +116,9 @@ export const uploadBookBinary = async (
   dbx: Dropbox,
   path: string,
   buffer: ArrayBuffer,
+  format: BookFormat = "epub",
 ) => {
-  const blob = new Blob([buffer], { type: "application/epub+zip" });
+  const blob = new Blob([buffer], { type: getBookMimeType(format) });
 
   try {
     if (blob.size <= SINGLE_UPLOAD_LIMIT) {
@@ -129,7 +131,7 @@ export const uploadBookBinary = async (
       return;
     }
 
-    // Chunked upload session for EPUBs larger than 140 MB
+    // Chunked upload session for books larger than 140 MB
     let offset = 0;
     const firstChunk = blob.slice(0, CHUNK_SIZE);
     const startRes = await dbx.filesUploadSessionStart({

@@ -1,6 +1,10 @@
 import { useRef, useState, useEffect, memo } from "react";
 import localforage from "localforage";
-import { extractEpubCover } from "../utils/cover";
+import { extractBookCover } from "../utils/bookCover";
+import {
+  getBookFormat,
+  isSupportedBookFilename,
+} from "../utils/bookFormat";
 import { bufferToBase64, base64ToBuffer } from "../utils/backup";
 import { disconnectDropbox } from "../utils/dropbox";
 import { registerBackHandler, saveBackupFile } from "../platform";
@@ -173,7 +177,7 @@ function Navigation({
     const newBooks: BookSummary[] = [];
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
-      if (!file.name.toLowerCase().endsWith(".epub")) continue;
+      if (!isSupportedBookFilename(file.name)) continue;
       try {
         const arrayBuffer = await file.arrayBuffer();
         const bookId = await computeBookId(file, arrayBuffer);
@@ -202,12 +206,14 @@ function Navigation({
 
         if (alreadyExists) continue;
 
-        const permanentCover = await extractEpubCover(arrayBuffer);
+        const format = getBookFormat(file.name);
+        const permanentCover = await extractBookCover(arrayBuffer, format);
 
         const newBookObj: Book = {
           id: bookId,
           name: file.name,
           cover: permanentCover || "",
+          format,
           data: arrayBuffer,
         };
         const summary = toBookSummary(newBookObj);
@@ -317,7 +323,7 @@ function Navigation({
         style={{ display: "none" }}
         onChange={handleFileChange}
         multiple
-        accept=".epub"
+        accept=".epub,.pdf"
       />
       <input
         type="file"

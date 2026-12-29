@@ -1,6 +1,6 @@
 # LytReader
 
-A minimal, local-first EPUB reader featuring Paged & Scrolled modes, 9 themes, offline PWA support, Dropbox sync, an offline dictionary, and neural Read Aloud.
+A minimal, local-first EPUB & PDF reader featuring Paged & Scrolled modes, 9 themes, offline PWA support, Dropbox sync, an offline dictionary, and neural Read Aloud.
 
 https://github.com/user-attachments/assets/19e4b915-eff9-4020-a797-39f3bbad0f04
 
@@ -16,6 +16,7 @@ Linux and Android builds update from within the app (**Library sidebar → Updat
 
 ## Features
 
+* **EPUB & PDF books:** Reflowable EPUBs plus fixed-layout PDFs with selectable text, TOC navigation, in-book search, fit-width/fit-page zoom, and pinch or wheel zoom. Password-protected PDFs prompt to unlock; image-only PDFs open for viewing with text features unavailable.
 * **Reading modes & themes:** Paged (with two-page spreads on wide screens) and Scrolled modes, adjustable font size and justification, and 9 themes (Light, Dark, Soft Dark, plus Sakura, Christmas, and Catppuccin light/dark). Tap or hold the sidebar theme button to switch or pick light/dark themes.
 * **Annotations & navigation:** Multi-color highlights with notes, Copy/Define, in-book search, TOC/Highlights/Photos sidebar, and return-to-position after jumps.
 * **Selection:** Custom theme-matched highlight and draggable start/end handles, long-press drag selection on touch, selection drags that auto-turn pages at screen edges, with native selection handles suppressed.
@@ -49,7 +50,7 @@ Press `/` anywhere in the app to open the shortcuts modal.
 
 ## Tech Stack
 
-React 19 · TypeScript · Vite · Tailwind CSS · `epub.js` · `localForage` · Dropbox SDK · `@realtimex/piper-tts-web` (`onnxruntime-web`) · `vite-plugin-pwa` · Electron · Capacitor
+React 19 · TypeScript · Vite · Tailwind CSS · `epub.js` · `pdfjs-dist` · `localForage` · Dropbox SDK · `@realtimex/piper-tts-web` (`onnxruntime-web`) · `vite-plugin-pwa` · Electron · Capacitor
 
 Offline dictionary data: Open English WordNet 2026 (CC BY 4.0) and CMU Pronouncing Dictionary; see `public/dictionary/NOTICE.txt`.
 

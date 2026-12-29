@@ -13,7 +13,7 @@ interface RectBounds {
   bottom: number;
 }
 
-const normalizeSelectionRects = (
+export const normalizeSelectionRects = (
   rects: SelectionOverlayRect[],
 ): SelectionOverlayRect[] => {
   const EPS = 0.5;

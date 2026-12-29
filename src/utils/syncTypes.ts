@@ -1,6 +1,7 @@
 import type { Book, BookSummary } from "../App";
 import type { ShelfTheme } from "../theme";
 import { isHighlightColor, type HighlightColor } from "./highlightColors";
+import { getBookFormat } from "./bookFormat";
 
 export const DROPBOX_BOOKS_DIR = "/lytreader/books";
 export const DROPBOX_DATA_PATH = "/lytreader/data.json";
@@ -18,6 +19,7 @@ export const toBookSummary = (book: Book): BookSummary => ({
   name: book.name,
   cover: book.cover,
   byteLength: book.data?.byteLength ?? book.byteLength ?? 0,
+  format: getBookFormat(book),
 });
 
 export type { HighlightColor } from "./highlightColors";

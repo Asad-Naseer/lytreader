@@ -1,6 +1,8 @@
 import localforage from "localforage";
 import type { Book, BookSummary } from "../App";
-import { extractEpubCover, isValidImageDataUrl } from "../utils/cover";
+import { isValidImageDataUrl } from "../utils/cover";
+import { extractBookCover } from "../utils/bookCover";
+import { getBookFormat } from "../utils/bookFormat";
 import { getBookMetaKey, toBookSummary } from "../utils/sync";
 
 export const THEME_KEY = "reader-theme";
@@ -76,7 +78,10 @@ export const recoverMissingBookCovers = async (
         if (!isActive()) return;
         if (!latest?.data) continue;
 
-        const recovered = await extractEpubCover(latest.data);
+        const recovered = await extractBookCover(
+          latest.data,
+          getBookFormat(latest),
+        );
         if (!isActive()) return;
 
         if (isValidImageDataUrl(recovered)) {

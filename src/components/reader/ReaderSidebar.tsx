@@ -5,8 +5,14 @@ import {
 } from "../../utils/highlightColors";
 import type { HighlightItem, TocItem } from "./readerUtils";
 
+export interface PdfThumbnailSource {
+  numPages: number;
+  renderThumbnail: (pageNumber: number) => Promise<string>;
+}
+
 interface ReaderSidebarProps {
   book: any;
+  pdfThumbnailSource?: PdfThumbnailSource | null;
   isLight: boolean;
   sidebarTab: "toc" | "highlights" | "photos";
   toc: TocItem[];
@@ -23,9 +29,11 @@ interface ReaderSidebarProps {
 }
 
 const PHOTO_BATCH_SIZE = 6;
+const PDF_THUMB_BATCH_SIZE = 12;
 
 export default function ReaderSidebar({
   book,
+  pdfThumbnailSource = null,
   sidebarTab,
   toc,
   currentChapterHref,
@@ -42,6 +50,79 @@ export default function ReaderSidebar({
   const [photosList, setPhotosList] = useState<string[]>([]);
   const [photosLoading, setPhotosLoading] = useState<boolean>(false);
   const photoBlobUrlsRef = useRef<string[]>([]);
+  const [pdfThumbs, setPdfThumbs] = useState<
+    Array<{ page: number; url: string }>
+  >([]);
+  const [pdfThumbsLoading, setPdfThumbsLoading] = useState<boolean>(false);
+  const [pdfThumbsHasMore, setPdfThumbsHasMore] = useState<boolean>(false);
+  const pdfNextPageRef = useRef<number>(1);
+  const pdfThumbSourceRef = useRef<PdfThumbnailSource | null>(pdfThumbnailSource);
+  const pdfLoadMoreRef = useRef<(() => void) | null>(null);
+  pdfThumbSourceRef.current = pdfThumbnailSource;
+
+  useEffect(() => {
+    if (sidebarTab !== "photos" || !pdfThumbnailSource) {
+      pdfLoadMoreRef.current = null;
+      setPdfThumbs([]);
+      setPdfThumbsLoading(false);
+      setPdfThumbsHasMore(false);
+      return;
+    }
+    let cancelled = false;
+    let loading = false;
+    let nextPage = 1;
+    pdfNextPageRef.current = 1;
+    setPdfThumbs([]);
+    setPdfThumbsHasMore(pdfThumbnailSource.numPages > 0);
+    setPdfThumbsLoading(pdfThumbnailSource.numPages > 0);
+
+    const loadBatch = async () => {
+      if (cancelled || loading) return;
+      const source = pdfThumbSourceRef.current;
+      if (!source) return;
+      if (nextPage > source.numPages) {
+        setPdfThumbsHasMore(false);
+        return;
+      }
+      loading = true;
+      setPdfThumbsLoading(true);
+      const pages: number[] = [];
+      for (
+        let i = 0;
+        i < PDF_THUMB_BATCH_SIZE && nextPage <= source.numPages;
+        i++
+      ) {
+        pages.push(nextPage++);
+      }
+      const batchResults: Array<{ page: number; url: string }> = [];
+      for (const page of pages) {
+        if (cancelled) return;
+        try {
+          const url = await source.renderThumbnail(page);
+          if (cancelled) return;
+          if (url) batchResults.push({ page, url });
+        } catch {
+          // Skip pages that fail to render
+        }
+      }
+      if (cancelled) return;
+      loading = false;
+      pdfNextPageRef.current = nextPage;
+      setPdfThumbs((prev) => [...prev, ...batchResults]);
+      setPdfThumbsHasMore(nextPage <= source.numPages);
+      setPdfThumbsLoading(false);
+    };
+
+    pdfLoadMoreRef.current = () => {
+      void loadBatch();
+    };
+    void loadBatch();
+
+    return () => {
+      cancelled = true;
+      pdfLoadMoreRef.current = null;
+    };
+  }, [sidebarTab, pdfThumbnailSource]);
 
   useEffect(() => {
     if (sidebarTab === "toc") {
@@ -304,7 +385,19 @@ export default function ReaderSidebar({
           </div>
         </div>
 
-        <div className="neo-scroll flex-1 overflow-y-auto bg-neo-surface">
+        <div
+          className="neo-scroll flex-1 overflow-y-auto bg-neo-surface"
+          onScroll={(e) => {
+            if (sidebarTab !== "photos" || !pdfThumbnailSource) return;
+            const el = e.currentTarget;
+            if (
+              el.scrollTop + el.clientHeight >=
+              el.scrollHeight - 240
+            ) {
+              pdfLoadMoreRef.current?.();
+            }
+          }}
+        >
           {sidebarTab === "toc" && (
             <div className="p-2 flex flex-col gap-1">
               {toc.length > 0 ? (
@@ -358,7 +451,65 @@ export default function ReaderSidebar({
             </div>
           )}
 
-          {sidebarTab === "photos" && (
+          {sidebarTab === "photos" && pdfThumbnailSource && (
+            <>
+              {pdfThumbsLoading && pdfThumbs.length === 0 ? (
+                <div className="flex items-center justify-center h-40 text-xs font-medium text-neo-muted">
+                  Loading pages...
+                </div>
+              ) : pdfThumbs.length === 0 ? (
+                <p className="p-4 text-center text-xs font-medium text-neo-muted">
+                  No pages found in this PDF.
+                </p>
+              ) : (
+                <>
+                  <p className="neo-label text-center py-2 border-b-2 border-neo-border">
+                    {pdfThumbnailSource.numPages} page
+                    {pdfThumbnailSource.numPages !== 1 ? "s" : ""}
+                  </p>
+                  <div className="grid grid-cols-2 gap-3 p-3">
+                    {pdfThumbs.map((thumb) => (
+                      <button
+                        key={thumb.page}
+                        onClick={() => onOpenPhoto(thumb.url)}
+                        className="neo-lift relative aspect-[3/4] rounded-neo overflow-hidden border-2 border-neo-border bg-white cursor-pointer"
+                        aria-label={`View page ${thumb.page}`}
+                      >
+                        <img
+                          src={thumb.url}
+                          alt={`Page ${thumb.page}`}
+                          loading="lazy"
+                          decoding="async"
+                          className="w-full h-full object-contain"
+                        />
+                        <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded-[2px] border-2 border-neo-border bg-neo-surface text-[10px] font-mono font-bold text-neo-ink">
+                          {thumb.page}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                  {pdfThumbsLoading && (
+                    <div className="text-center py-3 text-xs font-medium text-neo-muted">
+                      Loading more pages...
+                    </div>
+                  )}
+                  {!pdfThumbsLoading && pdfThumbsHasMore && (
+                    <div className="p-3 pt-0">
+                      <button
+                        type="button"
+                        onClick={() => pdfLoadMoreRef.current?.()}
+                        className="neo-btn neo-btn--sm w-full"
+                      >
+                        Load more pages
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
+            </>
+          )}
+
+          {sidebarTab === "photos" && !pdfThumbnailSource && (
             <>
               {photosLoading ? (
                 <div className="flex items-center justify-center h-40 text-xs font-medium text-neo-muted">

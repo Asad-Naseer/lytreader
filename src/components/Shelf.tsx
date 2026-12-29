@@ -2,6 +2,7 @@ import { useState, useEffect, memo } from "react";
 import type { BookSummary, ShelfTheme } from "../App";
 import type { BookDailyStat } from "../utils/sync";
 import { registerBackHandler } from "../platform";
+import { getBookFormat, stripBookExtension } from "../utils/bookFormat";
 import {
   ModalBackdrop,
   ModalCloseButton,
@@ -20,8 +21,7 @@ interface ShelfProps {
   onTogglePin: (book: BookSummary) => void;
 }
 
-const formatDisplayTitle = (name: string): string =>
-  name.replace(/\.epub$/i, "");
+const formatDisplayTitle = (name: string): string => stripBookExtension(name);
 
 const formatStatDate = (dateStr: string): string => {
   const parts = dateStr.split("-").map(Number);
@@ -124,7 +124,7 @@ function Shelf({
           </div>
           <p className="text-lg font-bold tracking-tight">No Books Imported</p>
           <p className="text-sm font-medium mt-1.5 text-neo-muted">
-            Open the menu to import EPUB files
+            Open the menu to import EPUB or PDF files
           </p>
         </div>
       </div>
@@ -359,7 +359,7 @@ function Shelf({
                 />
               ) : (
                 <div className="w-14 h-20 rounded-neo shrink-0 flex items-center justify-center p-1 text-center font-mono text-[10px] font-bold bg-neo-surface-3 text-neo-ink border-2 border-neo-border shadow-[2px_2px_0_0_var(--neo-shadow)]">
-                  EPUB
+                  {getBookFormat(infoBook).toUpperCase()}
                 </div>
               )}
 

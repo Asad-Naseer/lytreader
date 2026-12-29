@@ -1,0 +1,606 @@
+import type { PdfSession } from "../../../pdf/pdfSession";
+import {
+  expandWordAtOffset,
+  formatPdfRangeAnchor,
+  getAnchorGeometryItem,
+  getPdfRangeTextSync,
+  normalizePdfRange,
+  pageIntersection,
+  parsePdfRangeAnchor,
+  type PdfPageTextModel,
+  type PdfPointAnchor,
+  type PdfRangeAnchor,
+} from "../../../pdf/pdfText";
+import type {
+  ContextCardAnchor,
+  SelectionHandlePoint,
+  SelectionOverlayGeometry,
+  SelectionOverlayRect,
+} from "../readerUtils";
+import { normalizeSelectionRects } from "../selectionGeometry";
+import { getCardAnchorFromRect } from "../readerRangeUtils";
+import type { PdfPageRegistry, PdfPageRuntime } from "./pdfPageRuntime";
+import {
+  findAnchorOffsetAtPointInPage,
+  getPdfPageRectForOffsets,
+  getPdfRangeClientRect,
+} from "./pdfPageRuntime";
+
+export interface PdfHighlightHit {
+  key: string;
+  rect: DOMRect;
+}
+
+const clamp = (value: number, min: number, max: number) =>
+  Math.min(max, Math.max(min, value));
+
+export const encodePdfRangeKey = (range: PdfRangeAnchor): string =>
+  formatPdfRangeAnchor(normalizePdfRange(range));
+
+export const normalizePdfRangeAnchor = (
+  range: PdfRangeAnchor,
+): PdfRangeAnchor => normalizePdfRange(range);
+
+export const isSamePdfAnchor = (
+  a: PdfPointAnchor,
+  b: PdfPointAnchor,
+): boolean => a.page === b.page && a.offset === b.offset;
+
+export const isSamePdfRange = (
+  a: PdfRangeAnchor,
+  b: PdfRangeAnchor,
+): boolean => isSamePdfAnchor(a.start, b.start) && isSamePdfAnchor(a.end, b.end);
+
+export const getPdfAnchorPercentage = (
+  anchor: PdfPointAnchor,
+  numPages: number,
+  session: PdfSession | null,
+): number => {
+  const total = Math.max(1, numPages);
+  const page = clamp(Math.round(anchor.page), 1, total);
+  const model = session?.getCachedPageText(page) ?? null;
+  const frac =
+    model && model.chars > 0
+      ? clamp(anchor.offset / model.chars, 0, 1)
+      : 0;
+  const percent = ((page - 1 + frac) / total) * 100;
+  return clamp(Math.round(percent), 0, 100);
+};
+
+export const loadPdfRangeText = async (
+  session: PdfSession,
+  range: PdfRangeAnchor,
+): Promise<{ text: string; pages: Map<number, PdfPageTextModel> }> => {
+  const norm = normalizePdfRange(range);
+  const pages = new Map<number, PdfPageTextModel>();
+  const startPage = Math.max(1, norm.start.page);
+  const endPage = Math.min(session.numPages, norm.end.page);
+  const maxPages = 400;
+  const upper = Math.min(endPage, startPage + maxPages - 1);
+  const models = await Promise.all(
+    Array.from({ length: Math.max(0, upper - startPage + 1) }, (_, i) =>
+      session.getPageText(startPage + i).catch(() => null),
+    ),
+  );
+  models.forEach((model, index) => {
+    if (model) pages.set(startPage + index, model);
+  });
+  const text = getPdfRangeTextSync(pages, norm);
+  return { text, pages };
+};
+
+export const getPdfRangeTextSyncSafe = (
+  session: PdfSession | null,
+  range: PdfRangeAnchor,
+): string => {
+  if (!session) return "";
+  const norm = normalizePdfRange(range);
+  const models = new Map<number, PdfPageTextModel>();
+  for (let page = norm.start.page; page <= norm.end.page; page++) {
+    const model = session.getCachedPageText(page);
+    if (model) models.set(page, model);
+  }
+  return getPdfRangeTextSync(models, norm);
+};
+
+export const findPdfRuntimeAtPoint = (
+  registry: PdfPageRegistry,
+  clientX: number,
+  clientY: number,
+  options?: { clamp?: boolean },
+): { runtime: PdfPageRuntime; offset: number } | null => {
+  const runtimes = registry.values();
+  if (runtimes.length === 0) return null;
+  let target: PdfPageRuntime | null = null;
+  for (const runtime of runtimes) {
+    const rect = runtime.pageEl.getBoundingClientRect();
+    if (
+      clientX >= rect.left - 4 &&
+      clientX <= rect.right + 4 &&
+      clientY >= rect.top - 4 &&
+      clientY <= rect.bottom + 4
+    ) {
+      target = runtime;
+      break;
+    }
+  }
+  if (!target && options?.clamp) {
+    let bestDist = Infinity;
+    for (const runtime of runtimes) {
+      const rect = runtime.pageEl.getBoundingClientRect();
+      const dx =
+        clientX < rect.left
+          ? rect.left - clientX
+          : clientX > rect.right
+            ? clientX - rect.right
+            : 0;
+      const dy =
+        clientY < rect.top
+          ? rect.top - clientY
+          : clientY > rect.bottom
+            ? clientY - rect.bottom
+            : 0;
+      const dist = Math.hypot(dx, dy);
+      if (dist < bestDist && dist <= 240) {
+        bestDist = dist;
+        target = runtime;
+      }
+    }
+  }
+  if (!target) return null;
+  const rect = target.pageEl.getBoundingClientRect();
+  const clampedX = clamp(clientX, rect.left + 1, rect.right - 1);
+  const clampedY = clamp(clientY, rect.top + 1, rect.bottom - 1);
+  const found = findAnchorOffsetAtPointInPage(target, clampedX, clampedY);
+  if (found === null) return null;
+  return {
+    runtime: target,
+    offset: clamp(Math.floor(found), 0, target.textModel.chars),
+  };
+};
+
+export const getPdfAnchorFromPoint = (
+  registry: PdfPageRegistry,
+  clientX: number,
+  clientY: number,
+  options?: { clamp?: boolean },
+): { anchor: PdfPointAnchor; runtime: PdfPageRuntime } | null => {
+  const found = findPdfRuntimeAtPoint(registry, clientX, clientY, options);
+  if (!found) return null;
+  return {
+    anchor: {
+      page: found.runtime.pageNumber,
+      offset: found.offset,
+    },
+    runtime: found.runtime,
+  };
+};
+
+const getRawRangeRects = (
+  range: PdfRangeAnchor,
+  registry: PdfPageRegistry,
+): DOMRect[] => {
+  const norm = normalizePdfRange(range);
+  const rects: DOMRect[] = [];
+  for (let page = norm.start.page; page <= norm.end.page; page++) {
+    const runtime = registry.get(page);
+    if (!runtime) continue;
+    const chars = runtime.textModel.chars;
+    let start = 0;
+    let end = chars;
+    if (page === norm.start.page) start = clamp(norm.start.offset, 0, chars);
+    if (page === norm.end.page) end = clamp(norm.end.offset, 0, chars);
+    if (page === norm.start.page && page === norm.end.page) {
+      start = clamp(norm.start.offset, 0, chars);
+      end = clamp(norm.end.offset, 0, chars);
+    }
+    if (end <= start) continue;
+    rects.push(...getPdfPageRectForOffsets(runtime, start, end));
+  }
+  return rects;
+};
+
+export const getPdfRangeClientRects = (
+  range: PdfRangeAnchor,
+  registry: PdfPageRegistry,
+): DOMRect[] => getRawRangeRects(range, registry);
+
+export const getPdfRangeClientRectUnion = (
+  range: PdfRangeAnchor,
+  registry: PdfPageRegistry,
+): DOMRect | null => {
+  const rects = getRawRangeRects(range, registry);
+  if (rects.length === 0) return null;
+  let left = Infinity;
+  let top = Infinity;
+  let right = -Infinity;
+  let bottom = -Infinity;
+  for (const r of rects) {
+    left = Math.min(left, r.left);
+    top = Math.min(top, r.top);
+    right = Math.max(right, r.right);
+    bottom = Math.max(bottom, r.bottom);
+  }
+  return new DOMRect(
+    left,
+    top,
+    Math.max(1, right - left),
+    Math.max(1, bottom - top),
+  );
+};
+
+export const getPdfSelectionCardAnchor = (
+  range: PdfRangeAnchor,
+  registry: PdfPageRegistry,
+  container: HTMLElement | null,
+  fallbackPoint?: { x: number; y: number } | null,
+): ContextCardAnchor | null => {
+  if (!container) return null;
+  const containerRect = container.getBoundingClientRect();
+  const rects = getRawRangeRects(range, registry).filter(
+    (r) =>
+      r.width > 0 &&
+      r.height > 0 &&
+      r.right > containerRect.left &&
+      r.left < containerRect.right &&
+      r.bottom > containerRect.top &&
+      r.top < containerRect.bottom,
+  );
+  if (rects.length > 0) {
+    const last = rects[rects.length - 1];
+    return getCardAnchorFromRect(container, last, null);
+  }
+  if (fallbackPoint) {
+    const y = fallbackPoint.y - containerRect.top;
+    return {
+      x: fallbackPoint.x - containerRect.left,
+      top: y,
+      bottom: y,
+    };
+  }
+  const union = getPdfRangeClientRectUnion(range, registry);
+  if (!union) return null;
+  return getCardAnchorFromRect(container, union, null);
+};
+
+export const buildPdfSelectionGeometry = (
+  range: PdfRangeAnchor,
+  registry: PdfPageRegistry,
+  container: HTMLElement | null,
+): SelectionOverlayGeometry | null => {
+  if (!container) return null;
+  const containerRect = container.getBoundingClientRect();
+  const rawRects = getRawRangeRects(range, registry);
+  if (rawRects.length === 0) return null;
+  const clipLeft = containerRect.left;
+  const clipTop = containerRect.top;
+  const clipRight = containerRect.right;
+  const clipBottom = containerRect.bottom;
+
+  const clipped: SelectionOverlayRect[] = [];
+  for (const raw of rawRects) {
+    if (raw.width <= 0.5 || raw.height <= 0.5) continue;
+    const left = Math.max(raw.left, clipLeft) - containerRect.left;
+    const top = Math.max(raw.top, clipTop) - containerRect.top;
+    const right = Math.min(raw.right, clipRight) - containerRect.left;
+    const bottom = Math.min(raw.bottom, clipBottom) - containerRect.top;
+    if (right - left < 0.5 || bottom - top < 0.5) continue;
+    clipped.push({ left, top, width: right - left, height: bottom - top });
+  }
+  const rects = normalizeSelectionRects(clipped);
+  if (rects.length === 0) return null;
+
+  const clampX = (value: number) =>
+    Math.max(12, Math.min(containerRect.width - 12, value));
+  const makePoint = (edge: "start" | "end"): SelectionHandlePoint | null => {
+    const boundary =
+      edge === "start" ? rawRects[0] : rawRects[rawRects.length - 1];
+    if (!boundary) return null;
+    const anchorX = edge === "start" ? boundary.left : boundary.right;
+    const lineTop = boundary.top;
+    const lineBottom = boundary.bottom;
+    if (
+      anchorX < clipLeft - 0.5 ||
+      anchorX > clipRight + 0.5 ||
+      lineBottom <= clipTop + 0.5 ||
+      lineTop >= clipBottom - 0.5
+    ) {
+      return null;
+    }
+    const rectTop = lineTop - containerRect.top;
+    const height = Math.max(1, lineBottom - lineTop);
+    const spaceBelow = containerRect.height - (rectTop + height);
+    const spaceAbove = rectTop;
+    const placement: "above" | "below" =
+      spaceBelow >= 46 || spaceBelow >= spaceAbove ? "below" : "above";
+    return {
+      x: clampX(anchorX - containerRect.left),
+      y: placement === "below" ? rectTop + height : rectTop,
+      placement,
+    };
+  };
+
+  return {
+    rects,
+    start: makePoint("start"),
+    end: makePoint("end"),
+  };
+};
+
+export const findPdfHighlightAtPoint = (
+  clientX: number,
+  clientY: number,
+  highlights: Array<{ cfi: string }>,
+  registry: PdfPageRegistry,
+  hiddenKey?: string | null,
+): PdfHighlightHit | null => {
+  for (const highlight of highlights) {
+    if (hiddenKey && highlight.cfi === hiddenKey) continue;
+    const range = parsePdfRangeAnchor(highlight.cfi);
+    if (!range) continue;
+    const norm = normalizePdfRange(range);
+    for (let page = norm.start.page; page <= norm.end.page; page++) {
+      const runtime = registry.get(page);
+      if (!runtime) continue;
+      const intersection = pageIntersection(
+        norm,
+        page,
+        runtime.textModel.chars,
+      );
+      if (!intersection) continue;
+      const pageRect = runtime.pageEl.getBoundingClientRect();
+      if (
+        clientY < pageRect.top ||
+        clientY > pageRect.bottom ||
+        clientX < pageRect.left ||
+        clientX > pageRect.right
+      ) {
+        continue;
+      }
+      const relRects = getPdfPageRelativeRectsForRange(
+        runtime,
+        intersection.start,
+        intersection.end,
+      );
+      for (const rel of relRects) {
+        const rect = new DOMRect(
+          pageRect.left + rel.left,
+          pageRect.top + rel.top,
+          rel.width,
+          rel.height,
+        );
+        if (
+          clientX >= rect.left - 2 &&
+          clientX <= rect.right + 2 &&
+          clientY >= rect.top - 2 &&
+          clientY <= rect.bottom + 2
+        ) {
+          return { key: highlight.cfi, rect };
+        }
+      }
+    }
+  }
+  return null;
+};
+
+
+const getPdfPageRelativeRectsForRange = (
+  runtime: PdfPageRuntime,
+  start: number,
+  end: number,
+): Array<{ left: number; top: number; width: number; height: number }> => {
+  const raw = getPdfPageRectForOffsets(runtime, start, end);
+  if (raw.length === 0) return [];
+  const pageRect = runtime.pageEl.getBoundingClientRect();
+  return raw.map((rect) => ({
+    left: rect.left - pageRect.left,
+    top: rect.top - pageRect.top,
+    width: rect.width,
+    height: rect.height,
+  }));
+};
+
+export const getPdfFirstRectForRange = (
+  range: PdfRangeAnchor,
+  registry: PdfPageRegistry,
+): DOMRect | null => {
+  const rects = getRawRangeRects(range, registry);
+  return rects[0] ?? null;
+};
+
+export interface PdfReadAloudSentence {
+  index: number;
+  page: number;
+  start: number;
+  end: number;
+  text: string;
+  speechText: string;
+}
+
+const SENTENCE_SPEAKABLE_RE = /[\p{L}\p{N}]/u;
+
+const cleanSpeechText = (raw: string): string =>
+  raw
+    .replace(/[\u00AD\u200B-\u200D\uFEFF]/g, "")
+    .replace(/\u00A0/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+export const extractPdfPageSentences = (
+  model: PdfPageTextModel,
+  indexOffset = 0,
+): PdfReadAloudSentence[] => {
+  const text = model.flatText;
+  if (!text) return [];
+  const spans: Array<{ start: number; end: number }> = [];
+  const Segmenter = (
+    Intl as unknown as {
+      Segmenter?: new (
+        locales?: string | string[],
+        options?: { granularity?: "sentence" },
+      ) => {
+        segment: (
+          input: string,
+        ) => Iterable<{ segment: string; index: number }>;
+      };
+    }
+  ).Segmenter;
+  if (Segmenter) {
+    const segmenter = new Segmenter("en", { granularity: "sentence" });
+    for (const seg of segmenter.segment(text)) {
+      const start = seg.index;
+      const end = start + seg.segment.length;
+      if (end > start) spans.push({ start, end });
+    }
+  } else {
+    const regex = /[^.!?…]+(?:[.!?…]+["'”’)\]]*|\s+|$)/g;
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(text)) !== null) {
+      if (match[0].length === 0) break;
+      spans.push({ start: match.index, end: match.index + match[0].length });
+    }
+  }
+  if (spans.length === 0) spans.push({ start: 0, end: text.length });
+
+  const out: PdfReadAloudSentence[] = [];
+  for (const span of spans) {
+    let start = span.start;
+    let end = span.end;
+    while (start < end && /\s/.test(text[start])) start++;
+    while (end > start && /\s/.test(text[end - 1])) end--;
+    if (end <= start) continue;
+    // Split overly long spans near sentence punctuation or whitespace
+    const chunks: Array<{ start: number; end: number }> = [];
+    let cursor = start;
+    while (cursor < end) {
+      while (cursor < end && /\s/.test(text[cursor])) cursor++;
+      if (cursor >= end) break;
+      if (end - cursor <= 320) {
+        chunks.push({ start: cursor, end });
+        break;
+      }
+      const windowEnd = Math.min(end, cursor + 320);
+      let splitAt = -1;
+      for (let i = windowEnd - 1; i >= cursor + 120; i--) {
+        const ch = text[i];
+        if (ch === ";" || ch === ":" || ch === "—" || ch === "–") {
+          splitAt = i + 1;
+          break;
+        }
+      }
+      if (splitAt === -1) {
+        for (let i = windowEnd - 1; i >= cursor + 120; i--) {
+          if (text[i] === ",") {
+            splitAt = i + 1;
+            break;
+          }
+        }
+      }
+      if (splitAt === -1) {
+        for (let i = windowEnd - 1; i >= cursor + 80; i--) {
+          if (/\s/.test(text[i])) {
+            splitAt = i;
+            break;
+          }
+        }
+      }
+      if (splitAt === -1 || splitAt <= cursor) splitAt = windowEnd;
+      chunks.push({ start: cursor, end: splitAt });
+      cursor = splitAt;
+    }
+    for (const chunk of chunks) {
+      const slice = text.slice(chunk.start, chunk.end);
+      const speechText = cleanSpeechText(slice);
+      if (!speechText || !SENTENCE_SPEAKABLE_RE.test(speechText)) continue;
+      out.push({
+        index: indexOffset + out.length,
+        page: model.pageNumber,
+        start: chunk.start,
+        end: chunk.end,
+        text: slice,
+        speechText,
+      });
+    }
+  }
+  return out;
+};
+
+export const getPdfWordRangeAtPoint = (
+  registry: PdfPageRegistry,
+  clientX: number,
+  clientY: number,
+): { range: PdfRangeAnchor; runtime: PdfPageRuntime } | null => {
+  const found = getPdfAnchorFromPoint(registry, clientX, clientY);
+  if (!found) return null;
+  const { runtime, anchor } = found;
+  const word = expandWordAtOffset(runtime.textModel.flatText, anchor.offset);
+  if (!word) return null;
+  return {
+    runtime,
+    range: {
+      start: { page: anchor.page, offset: word.start },
+      end: { page: anchor.page, offset: word.end },
+    },
+  };
+};
+
+export const getPdfRangeGeometryItem = (
+  session: PdfSession | null,
+  anchor: PdfPointAnchor,
+) => {
+  if (!session) return null;
+  const model = session.getCachedPageText(anchor.page);
+  if (!model) return null;
+  return getAnchorGeometryItem(model, anchor.offset);
+};
+
+export const getPdfRangeClientRectFallback = (
+  range: PdfRangeAnchor,
+  registry: PdfPageRegistry,
+): DOMRect | null => {
+  const norm = normalizePdfRange(range);
+  const runtime = registry.get(norm.start.page);
+  if (!runtime) return null;
+  return getPdfRangeClientRect(runtime, norm.start.offset, norm.end.offset);
+};
+
+export const getVisiblePdfSelectionRect = (
+  range: PdfRangeAnchor,
+  registry: PdfPageRegistry,
+  container: HTMLElement | null,
+): DOMRect | null => {
+  if (!container) return null;
+  const containerRect = container.getBoundingClientRect();
+  const rects = getRawRangeRects(range, registry).filter(
+    (r) =>
+      r.width > 0 &&
+      r.height > 0 &&
+      r.right > containerRect.left - 8 &&
+      r.left < containerRect.right + 8 &&
+      r.bottom > containerRect.top - 8 &&
+      r.top < containerRect.bottom + 8,
+  );
+  return rects[rects.length - 1] ?? null;
+};
+
+export const getPdfRangeSentencesForPages = (
+  session: PdfSession,
+  startPage: number,
+  endPage: number,
+): Promise<PdfReadAloudSentence[]> => {
+  const pages: number[] = [];
+  const first = Math.max(1, startPage);
+  const last = Math.min(session.numPages, endPage);
+  for (let page = first; page <= last; page++) pages.push(page);
+  return Promise.all(
+    pages.map((page) => session.getPageText(page).catch(() => null)),
+  ).then((models) => {
+    const out: PdfReadAloudSentence[] = [];
+    for (const model of models) {
+      if (!model) continue;
+      out.push(...extractPdfPageSentences(model, out.length));
+    }
+    // Reindex sequentially
+    return out.map((sentence, index) => ({ ...sentence, index }));
+  });
+};

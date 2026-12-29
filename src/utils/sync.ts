@@ -1,7 +1,13 @@
 import localforage from "localforage";
 import type { Dropbox, files } from "dropbox";
 import type { Book, BookSummary } from "../App";
-import { extractEpubDetails } from "./cover";
+import { extractBookDetails } from "./bookCover";
+import {
+  getBookFileExtension,
+  getBookFormat,
+  stripBookExtension,
+  type BookFormat,
+} from "./bookFormat";
 import { getDropboxClient } from "./dropbox";
 import {
   DROPBOX_BOOKS_DIR,
@@ -156,18 +162,26 @@ export const syncWithDropbox = async (): Promise<SyncResult> => {
 
   // 2. Compare /lytreader/books/ against local books
   const remoteBookEntries = await listRemoteBooks(dbx);
-  const remoteByBookId = new Map<string, files.FileMetadataReference>();
+  const remoteByBookId = new Map<
+    string,
+    { entry: files.FileMetadataReference; format: BookFormat }
+  >();
 
   for (const entry of remoteBookEntries) {
-    const bookId = entry.name.slice(0, -5); // strip ".epub"
-    remoteByBookId.set(bookId, entry);
+    const match = /^(.*)\.(epub|pdf)$/i.exec(entry.name);
+    if (!match) continue;
+    const bookId = match[1];
+    const format: BookFormat =
+      match[2].toLowerCase() === "pdf" ? "pdf" : "epub";
+    remoteByBookId.set(bookId, { entry, format });
   }
 
   // 2a. Delete any books from Dropbox that were deleted on any device
   let deletedFromCloudCount = 0;
   for (const bookId of Object.keys(mergedData.deletedBooks ?? {})) {
-    const entry = remoteByBookId.get(bookId);
-    if (entry) {
+    const remote = remoteByBookId.get(bookId);
+    if (remote) {
+      const { entry } = remote;
       const removed = await deleteRemoteBookBinary(
         dbx,
         entry.path_lower || `${DROPBOX_BOOKS_DIR}/${entry.name}`,
@@ -184,10 +198,12 @@ export const syncWithDropbox = async (): Promise<SyncResult> => {
     if (!remoteByBookId.has(bookId)) {
       const fullBook = await localforage.getItem<Book>(bookId);
       if (!fullBook?.data) continue;
+      const format = getBookFormat(fullBook);
       await uploadBookBinary(
         dbx,
-        `${DROPBOX_BOOKS_DIR}/${bookId}.epub`,
+        `${DROPBOX_BOOKS_DIR}/${bookId}.${getBookFileExtension(format)}`,
         fullBook.data,
+        format,
       );
       uploadedBooksCount++;
     }
@@ -195,22 +211,34 @@ export const syncWithDropbox = async (): Promise<SyncResult> => {
 
   // 2c. Download any Dropbox books missing locally
   const downloadedBooks: BookSummary[] = [];
-  for (const [bookId, entry] of remoteByBookId.entries()) {
+  for (const [bookId, remote] of remoteByBookId.entries()) {
     if (mergedData.deletedBooks?.[bookId]) continue;
     if (!localBookSummaries[bookId]) {
       try {
+        const { entry, format } = remote;
         const res = await dbx.filesDownload({
           path: entry.path_lower || `${DROPBOX_BOOKS_DIR}/${entry.name}`,
         });
         const blob = readDownloadedBlob(res.result as any);
         const arrayBuffer = await blob.arrayBuffer();
         const cloudName = mergedData.books[bookId]?.name || entry.name;
-        const { cover, title } = await extractEpubDetails(arrayBuffer, cloudName);
+        const { cover, title } = await extractBookDetails(
+          arrayBuffer,
+          cloudName,
+          format,
+        );
+        const preferredName = mergedData.books[bookId]?.name || title;
+        const extension = getBookFileExtension(format);
+        const normalizedName =
+          preferredName && preferredName.toLowerCase().endsWith(`.${extension}`)
+            ? preferredName
+            : `${stripBookExtension(preferredName || entry.name || bookId)}.${extension}`;
 
         const newBookObj: Book = {
           id: bookId,
-          name: mergedData.books[bookId]?.name || title,
+          name: normalizedName,
           cover,
+          format,
           data: arrayBuffer,
         };
         const summary = toBookSummary(newBookObj);

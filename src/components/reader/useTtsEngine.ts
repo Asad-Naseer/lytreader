@@ -1,5 +1,5 @@
 import { useRef, type Dispatch, type SetStateAction } from "react";
-import { PIPER_VOICE_ID, type ReadAloudSentence } from "../../utils/readAloud";
+import { PIPER_VOICE_ID } from "../../utils/readAloud";
 import type {
   WorkerInMessage,
   WorkerOutMessage,
@@ -18,7 +18,7 @@ export type TtsStage =
 
 interface UseTtsEngineParams {
   ttsIsPlayingRef: { readonly current: boolean };
-  ttsSentencesRef: { readonly current: ReadAloudSentence[] };
+  ttsSentencesRef: { readonly current: ReadonlyArray<{ speechText: string }> };
   setTtsStage: Dispatch<SetStateAction<TtsStage>>;
   setTtsDownloadPercent: Dispatch<SetStateAction<number | null>>;
   setTtsIsPlaying: Dispatch<SetStateAction<boolean>>;

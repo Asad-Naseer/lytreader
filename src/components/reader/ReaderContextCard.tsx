@@ -187,6 +187,7 @@ export default function ReaderContextCard({
   return (
     <div
       ref={contextCardRef}
+      data-reader-context-card="true"
       style={{
         left: contextCardCoords ? `${contextCardCoords.left}px` : "0px",
         top: contextCardCoords ? `${contextCardCoords.top}px` : "0px",
