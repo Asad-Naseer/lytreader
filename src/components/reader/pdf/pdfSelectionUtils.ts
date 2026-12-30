@@ -12,6 +12,10 @@ import {
   type PdfRangeAnchor,
 } from "../../../pdf/pdfText";
 import { getPdfPagePassages } from "../../../pdf/pdfPassages";
+import {
+  buildNormalizedReadAloudText,
+  splitNormalizedTextIntoSentences,
+} from "../../../utils/readAloudText";
 import type {
   ContextCardAnchor,
   SelectionHandlePoint,
@@ -156,6 +160,15 @@ const resolveRuntimeFromPoint = (
   clientX: number,
   clientY: number,
 ): PdfPageRuntime | null => {
+  try {
+    const el = doc.elementFromPoint(clientX, clientY);
+    if (el) {
+      const fromEl = findPageRuntimeForNode(registry, el);
+      if (fromEl) return fromEl;
+    }
+  } catch {
+    // Ignore hit-test failures
+  }
   const anyDoc = doc as Document & {
     caretRangeFromPoint?: (x: number, y: number) => Range | null;
     caretPositionFromPoint?: (
@@ -178,15 +191,6 @@ const resolveRuntimeFromPoint = (
     const fromCaret = findPageRuntimeForNode(registry, caretNode);
     if (fromCaret) return fromCaret;
   }
-  try {
-    const el = doc.elementFromPoint(clientX, clientY);
-    if (el) {
-      const fromEl = findPageRuntimeForNode(registry, el);
-      if (fromEl) return fromEl;
-    }
-  } catch {
-    // Ignore hit-test failures
-  }
   return null;
 };
 
@@ -202,7 +206,7 @@ export const findPdfRuntimeAtPoint = (
   let target: PdfPageRuntime | null = null;
   let pointX = clientX;
   let pointY = clientY;
-  let direct = resolveRuntimeFromPoint(registry, doc, clientX, clientY);
+  const direct = resolveRuntimeFromPoint(registry, doc, clientX, clientY);
   if (direct) {
     target = direct;
   } else if (options?.clamp) {
@@ -216,9 +220,6 @@ export const findPdfRuntimeAtPoint = (
       const found = resolveRuntimeFromPoint(registry, doc, probeX, clientY);
       if (found) {
         target = found;
-        direct = found;
-        pointX = probeX;
-        pointY = clientY;
         break;
       }
     }
@@ -402,6 +403,56 @@ export const getPdfSelectionCardAnchor = (
   return getCardAnchorFromRect(container, union, null);
 };
 
+const buildHandlePointFromBoundary = (
+  anchorX: number,
+  lineTop: number,
+  lineBottom: number,
+  container: HTMLElement | null,
+): SelectionHandlePoint | null => {
+  if (!container) return null;
+  const containerRect = container.getBoundingClientRect();
+  if (
+    anchorX < containerRect.left - 0.5 ||
+    anchorX > containerRect.right + 0.5 ||
+    lineBottom <= containerRect.top + 0.5 ||
+    lineTop >= containerRect.bottom - 0.5
+  ) {
+    return null;
+  }
+  const clampX = (value: number) =>
+    Math.max(12, Math.min(containerRect.width - 12, value));
+  const rectTop = lineTop - containerRect.top;
+  const height = Math.max(1, lineBottom - lineTop);
+  const spaceBelow = containerRect.height - (rectTop + height);
+  const spaceAbove = rectTop;
+  const placement: "above" | "below" =
+    spaceBelow >= 46 || spaceBelow >= spaceAbove ? "below" : "above";
+  return {
+    x: clampX(anchorX - containerRect.left),
+    y: placement === "below" ? rectTop + height : rectTop,
+    placement,
+  };
+};
+
+export const getPdfHandlePointForAnchor = (
+  anchor: PdfPointAnchor,
+  edge: "start" | "end",
+  registry: PdfPageRegistry,
+  container: HTMLElement | null,
+): SelectionHandlePoint | null => {
+  if (!container) return null;
+  const runtime = registry.get(anchor.page);
+  if (!runtime) return null;
+  const boundary = getPdfPageBoundaryRect(runtime, anchor.offset, edge);
+  if (!boundary) return null;
+  return buildHandlePointFromBoundary(
+    edge === "start" ? boundary.left : boundary.right,
+    boundary.top,
+    boundary.bottom,
+    container,
+  );
+};
+
 export const buildPdfSelectionGeometry = (
   range: PdfRangeAnchor,
   registry: PdfPageRegistry,
@@ -427,33 +478,15 @@ export const buildPdfSelectionGeometry = (
   }
   const rects = normalizeSelectionRects(clipped);
 
-  const clampX = (value: number) =>
-    Math.max(12, Math.min(containerRect.width - 12, value));
   const makePoint = (edge: "start" | "end"): SelectionHandlePoint | null => {
     const boundary = getPdfRangeBoundaryClientInfo(range, registry, edge);
     if (!boundary) return null;
-    const anchorX = boundary.x;
-    const lineTop = boundary.lineTop;
-    const lineBottom = boundary.lineBottom;
-    if (
-      anchorX < clipLeft - 0.5 ||
-      anchorX > clipRight + 0.5 ||
-      lineBottom <= clipTop + 0.5 ||
-      lineTop >= clipBottom - 0.5
-    ) {
-      return null;
-    }
-    const rectTop = lineTop - containerRect.top;
-    const height = Math.max(1, lineBottom - lineTop);
-    const spaceBelow = containerRect.height - (rectTop + height);
-    const spaceAbove = rectTop;
-    const placement: "above" | "below" =
-      spaceBelow >= 46 || spaceBelow >= spaceAbove ? "below" : "above";
-    return {
-      x: clampX(anchorX - containerRect.left),
-      y: placement === "below" ? rectTop + height : rectTop,
-      placement,
-    };
+    return buildHandlePointFromBoundary(
+      boundary.x,
+      boundary.lineTop,
+      boundary.lineBottom,
+      container,
+    );
   };
 
   const start = makePoint("start");
@@ -592,112 +625,40 @@ export interface PdfReadAloudSentence {
   speechText: string;
 }
 
-const SENTENCE_SPEAKABLE_RE = /[\p{L}\p{N}]/u;
-
-const cleanSpeechText = (raw: string): string =>
-  raw
-    .replace(/[\u00AD\u200B-\u200D\uFEFF]/g, "")
-    .replace(/\u00A0/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-
 export const extractPdfPageSentences = (
   model: PdfPageTextModel,
   indexOffset = 0,
 ): PdfReadAloudSentence[] => {
-  const text = model.flatText;
-  if (!text) return [];
-  const spans: Array<{ start: number; end: number }> = [];
-  const Segmenter = (
-    Intl as unknown as {
-      Segmenter?: new (
-        locales?: string | string[],
-        options?: { granularity?: "sentence" },
-      ) => {
-        segment: (
-          input: string,
-        ) => Iterable<{ segment: string; index: number }>;
-      };
-    }
-  ).Segmenter;
-  if (Segmenter) {
-    const segmenter = new Segmenter("en", { granularity: "sentence" });
-    for (const seg of segmenter.segment(text)) {
-      const start = seg.index;
-      const end = start + seg.segment.length;
-      if (end > start) spans.push({ start, end });
-    }
-  } else {
-    const regex = /[^.!?…]+(?:[.!?…]+["'”’)\]]*|\s+|$)/g;
-    let match: RegExpExecArray | null;
-    while ((match = regex.exec(text)) !== null) {
-      if (match[0].length === 0) break;
-      spans.push({ start: match.index, end: match.index + match[0].length });
-    }
-  }
-  if (spans.length === 0) spans.push({ start: 0, end: text.length });
-
+  const raw = model.flatText;
+  if (!raw) return [];
+  const normalized = buildNormalizedReadAloudText(raw);
+  const spans = splitNormalizedTextIntoSentences(normalized.normalized);
   const out: PdfReadAloudSentence[] = [];
   for (const span of spans) {
-    let start = span.start;
-    let end = span.end;
-    while (start < end && /\s/.test(text[start])) start++;
-    while (end > start && /\s/.test(text[end - 1])) end--;
-    if (end <= start) continue;
-    // Split overly long spans near sentence punctuation or whitespace
-    const chunks: Array<{ start: number; end: number }> = [];
-    let cursor = start;
-    while (cursor < end) {
-      while (cursor < end && /\s/.test(text[cursor])) cursor++;
-      if (cursor >= end) break;
-      if (end - cursor <= 320) {
-        chunks.push({ start: cursor, end });
-        break;
-      }
-      const windowEnd = Math.min(end, cursor + 320);
-      let splitAt = -1;
-      for (let i = windowEnd - 1; i >= cursor + 120; i--) {
-        const ch = text[i];
-        if (ch === ";" || ch === ":" || ch === "—" || ch === "–") {
-          splitAt = i + 1;
-          break;
-        }
-      }
-      if (splitAt === -1) {
-        for (let i = windowEnd - 1; i >= cursor + 120; i--) {
-          if (text[i] === ",") {
-            splitAt = i + 1;
-            break;
-          }
-        }
-      }
-      if (splitAt === -1) {
-        for (let i = windowEnd - 1; i >= cursor + 80; i--) {
-          if (/\s/.test(text[i])) {
-            splitAt = i;
-            break;
-          }
-        }
-      }
-      if (splitAt === -1 || splitAt <= cursor) splitAt = windowEnd;
-      chunks.push({ start: cursor, end: splitAt });
-      cursor = splitAt;
-    }
-    for (const chunk of chunks) {
-      const slice = text.slice(chunk.start, chunk.end);
-      const speechText = cleanSpeechText(slice);
-      if (!speechText || !SENTENCE_SPEAKABLE_RE.test(speechText)) continue;
-      out.push({
-        index: indexOffset + out.length,
-        page: model.pageNumber,
-        start: chunk.start,
-        end: chunk.end,
-        text: slice,
-        speechText,
-      });
-    }
+    const start = normalized.charStarts[span.start];
+    const end = normalized.charEnds[span.end - 1];
+    if (start === undefined || end === undefined || end <= start) continue;
+    out.push({
+      index: indexOffset + out.length,
+      page: model.pageNumber,
+      start,
+      end,
+      text: span.text,
+      speechText: span.speechText,
+    });
   }
   return out;
+};
+
+export const pdfTextEndsMidSentence = (raw: string): boolean => {
+  const normalized = buildNormalizedReadAloudText(raw).normalized.trim();
+  if (!normalized) return false;
+  const withoutTrailingClosers = normalized.replace(
+    /[\s"'”’)\]}»]+$/u,
+    "",
+  );
+  if (!withoutTrailingClosers) return false;
+  return !/[.!?…。！？]$/u.test(withoutTrailingClosers);
 };
 
 export const getPdfWordRangeAtPoint = (

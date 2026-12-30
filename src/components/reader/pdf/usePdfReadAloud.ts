@@ -19,6 +19,7 @@ import { getPdfPageRectForOffsets } from "./pdfPageRuntime";
 import {
   extractPdfPageSentences,
   getPdfAnchorFromPoint,
+  pdfTextEndsMidSentence,
   type PdfReadAloudSentence,
 } from "./pdfSelectionUtils";
 import { normalizeSelectionRects } from "../selectionGeometry";
@@ -33,6 +34,7 @@ interface UsePdfReadAloudParams {
   bookTitle: string;
   isClosingRef: RefObject<boolean>;
   hasUserInputRef: RefObject<boolean>;
+  extractedText?: boolean;
   getCurrentAnchor: () => PdfPointAnchor;
   getCurrentChapter: () => string;
   goToAnchor: (anchor: PdfPointAnchor) => Promise<void>;
@@ -56,6 +58,7 @@ export function usePdfReadAloud({
   bookTitle,
   isClosingRef,
   hasUserInputRef,
+  extractedText = false,
   getCurrentAnchor,
   getCurrentChapter,
   goToAnchor,
@@ -83,6 +86,8 @@ export function usePdfReadAloud({
   sessionRef.current = session;
   const numPagesRef = useRef(numPages);
   numPagesRef.current = numPages;
+  const extractedTextRef = useRef(extractedText);
+  extractedTextRef.current = extractedText;
   const getCurrentAnchorRef = useRef(getCurrentAnchor);
   getCurrentAnchorRef.current = getCurrentAnchor;
   const goToAnchorRef = useRef(goToAnchor);
@@ -510,6 +515,61 @@ export function usePdfReadAloud({
     }
   };
 
+  const findExtractedPageSentenceStart = (): {
+    page: number;
+    sentences: PdfReadAloudSentence[];
+    targetIndex: number;
+  } | null => {
+    const viewer = viewerRef.current;
+    if (!viewer) return null;
+    const viewerRect = viewer.getBoundingClientRect();
+    if (viewerRect.width <= 2 || viewerRect.height <= 2) return null;
+    const runtimes = registry
+      .values()
+      .filter((runtime) => {
+        if (!runtime.pageEl?.isConnected) return false;
+        const rect = runtime.pageEl.getBoundingClientRect();
+        return (
+          rect.right > viewerRect.left - 1 &&
+          rect.left < viewerRect.right + 1 &&
+          rect.bottom > viewerRect.top - 1 &&
+          rect.top < viewerRect.bottom + 1
+        );
+      })
+      .sort((a, b) => a.pageNumber - b.pageNumber);
+    for (const runtime of runtimes) {
+      const chars = runtime.textModel.chars;
+      if (chars <= 0) continue;
+      const sentences = extractPdfPageSentences(runtime.textModel);
+      if (sentences.length === 0) continue;
+      for (let index = 0; index < sentences.length; index++) {
+        const start = Math.max(
+          0,
+          Math.min(chars - 1, Math.floor(sentences[index].start)),
+        );
+        const rect = getPdfPageRectForOffsets(
+          runtime,
+          start,
+          Math.min(chars, start + 1),
+        )[0];
+        if (!rect || rect.width <= 0.5 || rect.height <= 0.5) continue;
+        const startsOnExtractedPage =
+          rect.right > viewerRect.left + 1 &&
+          rect.left < viewerRect.right - 1 &&
+          rect.bottom > viewerRect.top + 1 &&
+          rect.top < viewerRect.bottom - 1;
+        if (startsOnExtractedPage) {
+          return {
+            page: runtime.pageNumber,
+            sentences,
+            targetIndex: index,
+          };
+        }
+      }
+    }
+    return null;
+  };
+
   const startOrResumeReadAloud = async () => {
     if (!sessionRef.current) return;
     unlockTtsAudio();
@@ -540,26 +600,66 @@ export function usePdfReadAloud({
     }
 
     let page = Math.max(1, Math.min(numPagesRef.current || 1, anchor.page));
-    let sentences = await loadSentencesForPage(page, gen);
-    if (gen !== ttsSessionGenRef.current || isClosingRef.current) return;
-    // Skip forward over image-only pages
-    let hops = 0;
-    while ((!sentences || sentences.length === 0) && page < numPagesRef.current && hops < 8) {
-      page += 1;
-      hops += 1;
+    let sentences: PdfReadAloudSentence[] | null = null;
+    let targetIndex = 0;
+    const extractedPaginated =
+      extractedTextRef.current && readingModeRef.current === "paginated";
+    if (extractedPaginated) {
+      const located = findExtractedPageSentenceStart();
+      if (located) {
+        page = located.page;
+        sentences = located.sentences;
+        targetIndex = located.targetIndex;
+        sentencesRef.current = sentences;
+        pageRef.current = page;
+        runIdRef.current += 1;
+        ttsPrefetchMapRef.current.clear();
+      }
+    }
+    if (!sentences) {
       sentences = await loadSentencesForPage(page, gen);
       if (gen !== ttsSessionGenRef.current || isClosingRef.current) return;
+      // Skip forward over image-only pages
+      let hops = 0;
+      while ((!sentences || sentences.length === 0) && page < numPagesRef.current && hops < 8) {
+        page += 1;
+        hops += 1;
+        sentences = await loadSentencesForPage(page, gen);
+        if (gen !== ttsSessionGenRef.current || isClosingRef.current) return;
+      }
+      if (!sentences || sentences.length === 0) {
+        setTtsError("No readable text found in this PDF.");
+        setTtsIsPlaying(false);
+        setTtsStage("idle");
+        return;
+      }
+      if (
+        !extractedTextRef.current &&
+        readingModeRef.current === "paginated"
+      ) {
+        // Pure PDF pages: start from the first sentence that starts on the
+        // current PDF page. Skip a leading continuation fragment whose
+        // sentence began on the previous page.
+        targetIndex = 0;
+        if (sentences.length > 1 && page > 1) {
+          const previousModel = await sessionRef.current
+            ?.getPageText(page - 1)
+            .catch(() => null);
+          if (gen !== ttsSessionGenRef.current || isClosingRef.current) return;
+          if (previousModel && pdfTextEndsMidSentence(previousModel.flatText)) {
+            targetIndex = 1;
+          }
+        }
+      } else if (page === anchor.page && anchor.offset > 0) {
+        const found = sentences.findIndex((s) => s.end > anchor.offset);
+        targetIndex = found >= 0 ? found : sentences.length - 1;
+      }
     }
     if (!sentences || sentences.length === 0) {
       setTtsError("No readable text found in this PDF.");
       setTtsIsPlaying(false);
       setTtsStage("idle");
       return;
-    }
-    let targetIndex = 0;
-    if (page === anchor.page && anchor.offset > 0) {
-      const found = sentences.findIndex((s) => s.end > anchor.offset);
-      targetIndex = found >= 0 ? found : sentences.length - 1;
     }
     if (page !== anchor.page) {
       hasUserInputRef.current = true;

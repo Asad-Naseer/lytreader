@@ -195,6 +195,88 @@ const splitLongSpan = (
   return out;
 };
 
+export interface NormalizedReadAloudText {
+  normalized: string;
+  charStarts: number[];
+  charEnds: number[];
+}
+
+export interface ReadAloudSentenceSpan {
+  start: number;
+  end: number;
+  text: string;
+  speechText: string;
+}
+
+export const buildNormalizedReadAloudText = (
+  raw: string,
+  baseOffset = 0,
+): NormalizedReadAloudText => {
+  const chars: string[] = [];
+  const charStarts: number[] = [];
+  const charEnds: number[] = [];
+  let pendingSpaceStart = -1;
+  let pendingSpaceEnd = -1;
+  let i = 0;
+  while (i < raw.length) {
+    const ch = raw[i];
+    if (
+      ch === "\u00AD" ||
+      ch === "\u200B" ||
+      ch === "\u200C" ||
+      ch === "\u200D" ||
+      ch === "\uFEFF"
+    ) {
+      i++;
+      continue;
+    }
+    if (/\s|\u00A0/.test(ch)) {
+      const wsStart = i;
+      while (i < raw.length && /\s|\u00A0/.test(raw[i])) i++;
+      if (chars.length > 0 && pendingSpaceStart === -1) {
+        pendingSpaceStart = wsStart;
+        pendingSpaceEnd = i;
+      }
+      continue;
+    }
+    if (pendingSpaceStart !== -1) {
+      chars.push(" ");
+      charStarts.push(baseOffset + pendingSpaceStart);
+      charEnds.push(baseOffset + pendingSpaceEnd);
+      pendingSpaceStart = -1;
+      pendingSpaceEnd = -1;
+    }
+    chars.push(ch);
+    charStarts.push(baseOffset + i);
+    charEnds.push(baseOffset + i + 1);
+    i++;
+  }
+  return { normalized: chars.join(""), charStarts, charEnds };
+};
+
+export const splitNormalizedTextIntoSentences = (
+  normalized: string,
+): ReadAloudSentenceSpan[] => {
+  if (!normalized || !SPEAKABLE_RE.test(normalized)) return [];
+  const out: ReadAloudSentenceSpan[] = [];
+  const baseSpans = segmentSentenceSpans(normalized);
+  for (const baseSpan of baseSpans) {
+    const subSpans = splitLongSpan(normalized, baseSpan.start, baseSpan.end);
+    for (const span of subSpans) {
+      let start = span.start;
+      let end = span.end;
+      while (start < end && /\s/.test(normalized[start])) start++;
+      while (end > start && /\s/.test(normalized[end - 1])) end--;
+      if (end <= start) continue;
+      const text = normalized.slice(start, end);
+      const speechText = cleanTextForSpeech(text);
+      if (!speechText || !SPEAKABLE_RE.test(speechText)) continue;
+      out.push({ start, end, text, speechText });
+    }
+  }
+  return out;
+};
+
 export const extractChapterSentences = (
   doc: Document | null | undefined,
 ): ReadAloudSentence[] => {
@@ -268,49 +350,27 @@ export const extractChapterSentences = (
       return;
     }
     const normalized = normChars.join("");
-    if (!SPEAKABLE_RE.test(normalized)) {
-      return;
-    }
+    const sentenceSpans = splitNormalizedTextIntoSentences(normalized);
+    for (const span of sentenceSpans) {
+      const start = span.start;
+      const end = span.end;
+      const startRefNode = charNodes[start];
+      const endRefNode = charNodes[end - 1];
+      if (!startRefNode || !endRefNode) continue;
 
-    const baseSpans = segmentSentenceSpans(normalized);
-    for (const baseSpan of baseSpans) {
-      const subSpans = splitLongSpan(normalized, baseSpan.start, baseSpan.end);
+      try {
+        const range = doc.createRange();
+        range.setStart(startRefNode, charStarts[start]);
+        range.setEnd(endRefNode, charEnds[end - 1]);
 
-      for (const span of subSpans) {
-        let start = span.start;
-        let end = span.end;
-
-        while (start < end && /\s/.test(normalized[start])) {
-          start++;
-        }
-        while (end > start && /\s/.test(normalized[end - 1])) {
-          end--;
-        }
-
-        if (end <= start) continue;
-
-        const slice = normalized.slice(start, end);
-        const speechText = cleanTextForSpeech(slice);
-        if (!speechText || !SPEAKABLE_RE.test(speechText)) continue;
-
-        const startRefNode = charNodes[start];
-        const endRefNode = charNodes[end - 1];
-        if (!startRefNode || !endRefNode) continue;
-
-        try {
-          const range = doc.createRange();
-          range.setStart(startRefNode, charStarts[start]);
-          range.setEnd(endRefNode, charEnds[end - 1]);
-
-          sentences.push({
-            index: sentences.length,
-            text: slice,
-            speechText,
-            range,
-          });
-        } catch {
-          // Ignore invalid range edges
-        }
+        sentences.push({
+          index: sentences.length,
+          text: span.text,
+          speechText: span.speechText,
+          range,
+        });
+      } catch {
+        // Ignore invalid range edges
       }
     }
   };

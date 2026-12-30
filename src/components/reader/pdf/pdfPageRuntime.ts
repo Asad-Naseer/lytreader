@@ -339,109 +339,113 @@ const findLastTextNode = (node: Node): Text | null => {
   return null;
 };
 
-const getTextNodeClientRect = (node: Text): DOMRect | null => {
+const getTextNodeClientRects = (node: Text): DOMRect[] => {
   try {
     const range = node.ownerDocument.createRange();
     range.selectNodeContents(node);
+    const raw = range.getClientRects();
+    const out: DOMRect[] = [];
+    for (let i = 0; i < raw.length; i++) {
+      const rect = raw[i];
+      if (rect.width > 0.1 && rect.height > 0.1) out.push(rect);
+    }
+    if (out.length > 0) return out;
+    const rect = range.getBoundingClientRect();
+    return rect.width > 0.1 && rect.height > 0.1 ? [rect] : [];
+  } catch {
+    return [];
+  }
+};
+
+const getTextOffsetRect = (node: Text, offset: number): DOMRect | null => {
+  const length = node.data.length;
+  if (length === 0) return null;
+  const idx = Math.max(0, Math.min(length - 1, offset));
+  try {
+    const range = node.ownerDocument.createRange();
+    range.setStart(node, idx);
+    range.setEnd(node, Math.min(length, idx + 1));
     const rects = range.getClientRects();
     let best: DOMRect | null = null;
     for (let i = 0; i < rects.length; i++) {
-      const r = rects[i];
-      if (r.width <= 0 && r.height <= 0) continue;
-      if (!best) best = r;
+      const rect = rects[i];
+      if (rect.width <= 0.1 && rect.height <= 0.1) continue;
+      if (!best) best = rect;
     }
     if (best) return best;
     const rect = range.getBoundingClientRect();
-    return rect.width > 0 || rect.height > 0 ? rect : null;
+    return rect.width > 0.1 || rect.height > 0.1 ? rect : null;
   } catch {
     return null;
   }
 };
 
-const findNearestItemNode = (
-  runtime: PdfPageRuntime,
-  clientX: number,
-  clientY: number,
-): Text | null => {
-  // Fragmented pages in CSS multicol have one border box per column. Restrict
-  // the nearest-item search to the fragment containing the pointer so a line
-  // in an offscreen column is never picked over the visible one.
-  const fragments: DOMRect[] = [];
-  const rawFragments =
+const rectsOverlap = (
+  a: DOMRect,
+  b: DOMRect,
+  tolerance = 2,
+): boolean =>
+  a.right >= b.left - tolerance &&
+  a.left <= b.right + tolerance &&
+  a.bottom >= b.top - tolerance &&
+  a.top <= b.bottom + tolerance;
+
+const distanceToRect = (rect: DOMRect, x: number, y: number) => {
+  const dx =
+    x < rect.left ? rect.left - x : x > rect.right ? x - rect.right : 0;
+  const dy =
+    y < rect.top ? rect.top - y : y > rect.bottom ? y - rect.bottom : 0;
+  return { dx, dy };
+};
+
+const getRuntimeFragments = (runtime: PdfPageRuntime): DOMRect[] => {
+  const raw =
     typeof runtime.pageEl.getClientRects === "function"
       ? runtime.pageEl.getClientRects()
       : null;
-  if (rawFragments && rawFragments.length > 0) {
-    for (let i = 0; i < rawFragments.length; i++) {
-      const rect = rawFragments[i];
-      if (rect.width > 0.5 && rect.height > 0.5) fragments.push(rect);
+  const out: DOMRect[] = [];
+  if (raw) {
+    for (let i = 0; i < raw.length; i++) {
+      const rect = raw[i];
+      if (rect.width > 0.5 && rect.height > 0.5) out.push(rect);
     }
   }
-  let activeFragment: DOMRect | null = null;
-  if (fragments.length > 1) {
-    let bestDist = Infinity;
-    for (const rect of fragments) {
-      const x = Math.max(rect.left, Math.min(rect.right, clientX));
-      const y = Math.max(rect.top, Math.min(rect.bottom, clientY));
-      const dist = Math.hypot(clientX - x, clientY - y);
-      if (dist < bestDist) {
-        bestDist = dist;
-        activeFragment = rect;
-      }
-    }
-  }
-  let bestNode: Text | null = null;
-  let bestScore = Infinity;
-  for (let i = 0; i < runtime.textNodes.length; i++) {
-    const node = runtime.textNodes[i];
-    const item = runtime.textModel.items[i];
-    if (!node || !item || !node.isConnected || !item.str) continue;
-    const rect = getTextNodeClientRect(node);
-    if (!rect) continue;
-    if (activeFragment) {
-      const overlapsFragment =
-        rect.right >= activeFragment.left - 1 &&
-        rect.left <= activeFragment.right + 1 &&
-        rect.bottom >= activeFragment.top - 1 &&
-        rect.top <= activeFragment.bottom + 1;
-      if (!overlapsFragment) continue;
-    }
-    const dx =
-      clientX < rect.left
-        ? rect.left - clientX
-        : clientX > rect.right
-          ? clientX - rect.right
-          : 0;
-    const dy =
-      clientY < rect.top
-        ? rect.top - clientY
-        : clientY > rect.bottom
-          ? clientY - rect.bottom
-          : 0;
-    const score = dy * 4 + dx;
-    if (score < bestScore) {
-      bestScore = score;
-      bestNode = node;
-    }
-  }
-  return bestNode;
+  if (out.length > 0) return out;
+  const rect = runtime.pageEl.getBoundingClientRect();
+  return rect.width > 0.5 && rect.height > 0.5 ? [rect] : [];
 };
 
-export const findAnchorOffsetAtPointInPage = (
+const getActivePageFragment = (
   runtime: PdfPageRuntime,
   clientX: number,
   clientY: number,
-): number | null => {
-  const pageRect = runtime.pageEl.getBoundingClientRect();
-  if (
-    clientX < pageRect.left - 4 ||
-    clientX > pageRect.right + 4 ||
-    clientY < pageRect.top - 4 ||
-    clientY > pageRect.bottom + 4
-  ) {
-    return null;
+): DOMRect | null => {
+  const fragments = getRuntimeFragments(runtime);
+  if (fragments.length === 0) return null;
+  if (fragments.length === 1) return fragments[0];
+  let best = fragments[0];
+  let bestDist = Infinity;
+  for (const rect of fragments) {
+    const { dx, dy } = distanceToRect(rect, clientX, clientY);
+    const dist = Math.hypot(dx, dy);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = rect;
+    }
   }
-  const doc = runtime.pageEl.ownerDocument;
+  return best;
+};
+
+interface CaretPoint {
+  node: Node;
+  offset: number;
+}
+
+const getCaretPointAt = (
+  doc: Document,
+  x: number,
+  y: number,
+): CaretPoint | null => {
   const anyDoc = doc as Document & {
     caretRangeFromPoint?: (x: number, y: number) => Range | null;
     caretPositionFromPoint?: (
@@ -449,47 +453,185 @@ export const findAnchorOffsetAtPointInPage = (
       y: number,
     ) => { offsetNode: Node; offset: number } | null;
   };
-  if (typeof anyDoc.caretRangeFromPoint === "function") {
-    const range = anyDoc.caretRangeFromPoint(clientX, clientY);
-    if (range) {
-      if (range.startContainer.nodeType === Node.TEXT_NODE) {
-        const offset = getPdfOffsetFromDomPoint(
-          runtime,
-          range.startContainer,
-          range.startOffset,
-        );
-        if (offset !== null) return offset;
-      } else if (isNodeInsideRuntime(runtime, range.startContainer)) {
-        const node = findNearestItemNode(runtime, clientX, clientY);
-        const item = node ? runtime.itemByNode.get(node) : null;
-        if (item) {
-          const rect = getTextNodeClientRect(node as Text);
-          if (rect && rect.width > 0) {
-            const frac = Math.max(
-              0,
-              Math.min(1, (clientX - rect.left) / rect.width),
-            );
-            return item.start + Math.round(frac * item.str.length);
-          }
-          return item.start;
-        }
+  try {
+    if (typeof anyDoc.caretRangeFromPoint === "function") {
+      const range = anyDoc.caretRangeFromPoint(x, y);
+      if (!range) return null;
+      return { node: range.startContainer, offset: range.startOffset };
+    }
+    if (typeof anyDoc.caretPositionFromPoint === "function") {
+      const pos = anyDoc.caretPositionFromPoint(x, y);
+      if (!pos) return null;
+      return { node: pos.offsetNode, offset: pos.offset };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+};
+
+const validateCaretPoint = (
+  runtime: PdfPageRuntime,
+  caret: CaretPoint | null,
+  pointerY: number,
+  activeFragment: DOMRect | null,
+  requiredRect?: DOMRect,
+): number | null => {
+  if (!caret || caret.node.nodeType !== Node.TEXT_NODE) return null;
+  const node = caret.node as Text;
+  if (!runtime.itemByNode.get(node)) return null;
+  const offset = getPdfOffsetFromDomPoint(runtime, node, caret.offset);
+  if (offset === null) return null;
+  const rects = [
+    getTextOffsetRect(node, caret.offset),
+    getTextOffsetRect(node, Math.max(0, caret.offset - 1)),
+  ].filter((rect): rect is DOMRect => rect !== null);
+  if (rects.length === 0) return offset;
+  for (const rect of rects) {
+    if (activeFragment && !rectsOverlap(rect, activeFragment, 4)) continue;
+    if (requiredRect && !rectsOverlap(rect, requiredRect, 2)) continue;
+    // Only trust caret hit-testing when the pointer is actually on a rendered
+    // line box. In CSS multicol, Chromium can report a stale caret on an
+    // offscreen column for points in the gap between line boxes.
+    if (pointerY >= rect.top - 1.5 && pointerY <= rect.bottom + 1.5) {
+      return offset;
+    }
+  }
+  return null;
+};
+
+interface NearestTextFragment {
+  node: Text;
+  item: { start: number; str: string };
+  rect: DOMRect;
+}
+
+const findNearestTextFragment = (
+  runtime: PdfPageRuntime,
+  clientX: number,
+  clientY: number,
+  activeFragment: DOMRect | null,
+): NearestTextFragment | null => {
+  let best: NearestTextFragment | null = null;
+  let bestScore = Infinity;
+  for (let i = 0; i < runtime.textNodes.length; i++) {
+    const node = runtime.textNodes[i];
+    const item = runtime.textModel.items[i];
+    if (!node || !item || !node.isConnected || !item.str) continue;
+    const rects = getTextNodeClientRects(node);
+    for (const rect of rects) {
+      if (activeFragment && !rectsOverlap(rect, activeFragment, 2)) {
+        continue;
+      }
+      const { dx, dy } = distanceToRect(rect, clientX, clientY);
+      const score = dy * 100 + dx;
+      if (score < bestScore) {
+        bestScore = score;
+        best = { node, item, rect };
       }
     }
   }
-  const nearest = findNearestItemNode(runtime, clientX, clientY);
-  if (!nearest) return null;
-  const item = runtime.itemByNode.get(nearest);
-  if (!item) return null;
-  const rect = getTextNodeClientRect(nearest);
-  if (!rect || rect.width <= 0) return item.start;
-  const frac = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-  return item.start + Math.round(frac * item.str.length);
+  return best;
 };
 
-const isNodeInsideRuntime = (runtime: PdfPageRuntime, node: Node): boolean => {
-  const el =
-    node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
-  return Boolean(el && runtime.pageEl.contains(el));
+const resolveOffsetInNearestFragment = (
+  runtime: PdfPageRuntime,
+  nearest: NearestTextFragment,
+  clientX: number,
+  activeFragment: DOMRect | null,
+): number => {
+  const doc = runtime.pageEl.ownerDocument;
+  const probeX = Math.max(
+    nearest.rect.left + 1,
+    Math.min(nearest.rect.right - 1, clientX),
+  );
+  const probeY = nearest.rect.top + nearest.rect.height / 2;
+  const caret = getCaretPointAt(doc, probeX, probeY);
+  if (
+    caret &&
+    caret.node === nearest.node &&
+    caret.node.nodeType === Node.TEXT_NODE
+  ) {
+    const offset = getPdfOffsetFromDomPoint(
+      runtime,
+      caret.node,
+      caret.offset,
+    );
+    if (offset !== null) return offset;
+  }
+  if (caret) {
+    const validated = validateCaretPoint(
+      runtime,
+      caret,
+      probeY,
+      activeFragment,
+      nearest.rect,
+    );
+    if (validated !== null) return validated;
+  }
+  // Last-resort geometric scan of a single text node (rarely needed): pick
+  // the character on the chosen visual line closest to the pointer.
+  const node = nearest.node;
+  const length = node.data.length;
+  let bestOffset = nearest.item.start;
+  let bestDist = Infinity;
+  for (let i = 0; i < length; i++) {
+    const rect = getTextOffsetRect(node, i);
+    if (!rect) continue;
+    if (
+      rect.bottom < nearest.rect.top - 2 ||
+      rect.top > nearest.rect.bottom + 2
+    ) {
+      continue;
+    }
+    const centerX = rect.left + rect.width / 2;
+    const dist = Math.abs(clientX - centerX);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestOffset = nearest.item.start + (clientX > centerX ? i + 1 : i);
+    }
+  }
+  return bestOffset;
+};
+
+export const findAnchorOffsetAtPointInPage = (
+  runtime: PdfPageRuntime,
+  clientX: number,
+  clientY: number,
+): number | null => {
+  const pageRects = getRuntimeFragments(runtime);
+  const pageBounds = runtime.pageEl.getBoundingClientRect();
+  if (
+    clientX < pageBounds.left - 4 ||
+    clientX > pageBounds.right + 4 ||
+    clientY < pageBounds.top - 4 ||
+    clientY > pageBounds.bottom + 4
+  ) {
+    return null;
+  }
+  const doc = runtime.pageEl.ownerDocument;
+  const activeFragment = getActivePageFragment(runtime, clientX, clientY);
+  const caret = getCaretPointAt(doc, clientX, clientY);
+  const direct = validateCaretPoint(
+    runtime,
+    caret,
+    clientY,
+    activeFragment,
+  );
+  if (direct !== null) return direct;
+  const nearest = findNearestTextFragment(
+    runtime,
+    clientX,
+    clientY,
+    activeFragment,
+  );
+  if (!nearest || pageRects.length === 0) return null;
+  return resolveOffsetInNearestFragment(
+    runtime,
+    nearest,
+    clientX,
+    activeFragment,
+  );
 };
 
 export class PdfPageRegistry {

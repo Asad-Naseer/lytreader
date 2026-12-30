@@ -177,12 +177,6 @@ export default function SelectionOverlay({
       finish(event.clientX, event.clientY, true, event.pointerId);
     };
 
-    const handleLostPointerCapture = (event: PointerEvent) => {
-      const drag = dragRef.current;
-      if (!drag || drag.pointerId !== event.pointerId) return;
-      finish(drag.lastClientX, drag.lastClientY, false, event.pointerId);
-    };
-
     const handleBlur = () => {
       const drag = dragRef.current;
       if (!drag) return;
@@ -207,11 +201,6 @@ export default function SelectionOverlay({
     window.addEventListener("pointermove", handlePointerMove, true);
     window.addEventListener("pointerup", handlePointerUp, true);
     window.addEventListener("pointercancel", handlePointerCancel, true);
-    window.addEventListener(
-      "lostpointercapture",
-      handleLostPointerCapture,
-      true,
-    );
     window.addEventListener("blur", handleBlur);
     document.addEventListener(
       "pointerleave",
@@ -223,11 +212,6 @@ export default function SelectionOverlay({
       window.removeEventListener("pointermove", handlePointerMove, true);
       window.removeEventListener("pointerup", handlePointerUp, true);
       window.removeEventListener("pointercancel", handlePointerCancel, true);
-      window.removeEventListener(
-        "lostpointercapture",
-        handleLostPointerCapture,
-        true,
-      );
       window.removeEventListener("blur", handleBlur);
       document.removeEventListener(
         "pointerleave",

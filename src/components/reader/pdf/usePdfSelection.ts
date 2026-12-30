@@ -33,6 +33,7 @@ import {
   findPdfHighlightAtPoint,
   getPdfAnchorFromPoint,
   getPdfParagraphRangeAtPoint,
+  getPdfHandlePointForAnchor,
   getPdfRangeBoundaryClientPoint,
   getPdfSelectionCardAnchor,
   getPdfWordRangeAtPoint,
@@ -344,6 +345,12 @@ export function usePdfSelection({
   } | null>(null);
   const handleDragRef = useRef<HandleDragState | null>(null);
   const touchDragRef = useRef<TouchDragState | null>(null);
+  const pendingTouchDismissRef = useRef<{
+    touchId: number;
+    startX: number;
+    startY: number;
+    moved: boolean;
+  } | null>(null);
   const selectionGenRef = useRef(0);
   const suppressClickRef = useRef(false);
   const suppressClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
@@ -397,36 +404,11 @@ export function usePdfSelection({
   const selectionGeometryRef = useRef<SelectionOverlayGeometry | null>(null);
   const setSelectionGeometrySafe = useCallback(
     (geometry: SelectionOverlayGeometry | null) => {
-      let next = geometry;
-      const activeHandle = handleDragRef.current;
-      const previous = selectionGeometryRef.current;
-      if (activeHandle?.hasMoved && previous) {
-        if (!next) {
-          // Keep the mounted overlay/handle alive while a page turn swaps
-          // runtimes; unmounting would drop active pointer capture.
-          next = previous;
-        } else if (activeHandle.edge === "start" && !next.start && previous.start) {
-          next = { ...next, start: previous.start };
-        } else if (activeHandle.edge === "end" && !next.end && previous.end) {
-          next = { ...next, end: previous.end };
-        }
-      }
-      selectionGeometryRef.current = next;
-      setSelectionGeometry(next);
+      selectionGeometryRef.current = geometry;
+      setSelectionGeometry(geometry);
     },
     [],
   );
-  const scrollAutoRafRef = useRef<number | null>(null);
-  const scrollAutoDirRef = useRef<-1 | 0 | 1>(0);
-  const scrollAutoSpeedRef = useRef(0);
-  const stopScrolledAutoScroll = useCallback(() => {
-    scrollAutoDirRef.current = 0;
-    scrollAutoSpeedRef.current = 0;
-    if (scrollAutoRafRef.current !== null) {
-      cancelAnimationFrame(scrollAutoRafRef.current);
-      scrollAutoRafRef.current = null;
-    }
-  }, []);
 
   const highlightsListRef = useRef(highlightsList);
   highlightsListRef.current = highlightsList;
@@ -662,85 +644,16 @@ export function usePdfSelection({
     performEdgeTurnRef.current = performEdgeTurn;
   }, [armEdgeTurn, performEdgeTurn]);
 
-  const startScrolledAutoScroll = useCallback(
-    (direction: -1 | 1, speed: number) => {
-      scrollAutoDirRef.current = direction;
-      scrollAutoSpeedRef.current = speed;
-      if (scrollAutoRafRef.current !== null) return;
-      const step = () => {
-        scrollAutoRafRef.current = null;
-        if (!edgeDragActiveRef.current || scrollAutoDirRef.current === 0) {
-          return;
-        }
-        const viewer = viewerRef.current;
-        if (!viewer) {
-          stopScrolledAutoScroll();
-          return;
-        }
-        const maxTop = Math.max(
-          0,
-          viewer.scrollHeight - viewer.clientHeight,
-        );
-        const delta = scrollAutoDirRef.current * scrollAutoSpeedRef.current;
-        const nextTop = Math.min(maxTop, Math.max(0, viewer.scrollTop + delta));
-        if (Math.abs(nextTop - viewer.scrollTop) > 0.25) {
-          viewer.scrollTop = nextTop;
-          const pointer = edgeTurnPointerRef.current;
-          if (pointer) {
-            reapplyActiveDragRef.current?.(pointer.x, pointer.y);
-          }
-        }
-        const dirNow: number = scrollAutoDirRef.current;
-        if (edgeDragActiveRef.current && dirNow !== 0) {
-          scrollAutoRafRef.current = requestAnimationFrame(step);
-        }
-      };
-      scrollAutoRafRef.current = requestAnimationFrame(step);
-    },
-    [stopScrolledAutoScroll, viewerRef],
-  );
-
   const updateEdgeAutoTurn = useCallback(
     (clientX: number, clientY: number) => {
       edgeTurnPointerRef.current = { x: clientX, y: clientY };
-      if (!edgeDragActiveRef.current) {
-        stopScrolledAutoScroll();
-        return;
-      }
+      if (!edgeDragActiveRef.current) return;
       if (readingModeRef.current !== "paginated") {
         if (edgeTurnDirRef.current || edgeTurnTimerRef.current) {
           clearEdgeTurnHold();
         }
-        const viewport = readerViewportRef.current;
-        if (!viewport) {
-          stopScrolledAutoScroll();
-          return;
-        }
-        const rect = viewport.getBoundingClientRect();
-        const zone = Math.min(84, Math.max(48, rect.height * 0.12));
-        let direction: -1 | 0 | 1 = 0;
-        let depth = 0;
-        if (clientY < rect.top + zone) {
-          direction = -1;
-          depth = rect.top + zone - clientY;
-        } else if (clientY > rect.bottom - zone) {
-          direction = 1;
-          depth = clientY - (rect.bottom - zone);
-        }
-        if (direction === 0) {
-          stopScrolledAutoScroll();
-          return;
-        }
-        const speed = Math.min(26, 6 + depth * 0.35);
-        if (scrollAutoDirRef.current !== direction) {
-          stopScrolledAutoScroll();
-          startScrolledAutoScroll(direction, speed);
-        } else {
-          scrollAutoSpeedRef.current = speed;
-        }
         return;
       }
-      stopScrolledAutoScroll();
       if (edgeTurnInFlightRef.current) return;
       const target = getEdgeTurnTarget(clientX, clientY);
       if (!target) {
@@ -763,16 +676,12 @@ export function usePdfSelection({
       clearEdgeTurnTimer,
       getEdgeTurnTarget,
       readingModeRef,
-      readerViewportRef,
-      startScrolledAutoScroll,
-      stopScrolledAutoScroll,
     ],
   );
 
   const resetSelectionState = useCallback(() => {
     selectionGenRef.current += 1;
     clearEdgeTurn();
-    stopScrolledAutoScroll();
     edgeDragActiveRef.current = false;
     updateRangeRef(null);
     updateText("");
@@ -784,7 +693,7 @@ export function usePdfSelection({
     setSelectionHandlesHidden(false);
     activeEditRef.current = null;
     setIsHighlightModified(false);
-  }, [clearEdgeTurn, stopScrolledAutoScroll, updateCardAnchor, updateDeleteMenu, updateHiddenKey, updateRangeRef, updateText]);
+  }, [clearEdgeTurn, updateCardAnchor, updateDeleteMenu, updateHiddenKey, updateRangeRef, updateText]);
 
   const closeContextUI = useCallback(() => {
     if (handleDragRef.current) {
@@ -851,7 +760,15 @@ export function usePdfSelection({
   );
 
   const applyLiveRange = useCallback(
-    (range: PdfRangeAnchor, editingPreview: boolean, swapHandles = false) => {
+    (
+      range: PdfRangeAnchor,
+      editingPreview: boolean,
+      dragAnchors?: {
+        edge: SelectionHandleEdge;
+        fixed: PdfPointAnchor;
+        moving: PdfPointAnchor;
+      } | null,
+    ) => {
       const norm = normalizePdfRange(range);
       selectionRangeRef.current = norm;
       setSelectionRange(norm);
@@ -860,11 +777,32 @@ export function usePdfSelection({
         registry,
         readerViewportRef.current,
       );
-      if (geometry && swapHandles) {
+      if (geometry && dragAnchors) {
+        const container = readerViewportRef.current;
+        const fixedEdge: SelectionHandleEdge =
+          dragAnchors.edge === "start" ? "end" : "start";
+        const fixedPoint = getPdfHandlePointForAnchor(
+          dragAnchors.fixed,
+          fixedEdge,
+          registry,
+          container,
+        );
+        const movingPoint = getPdfHandlePointForAnchor(
+          dragAnchors.moving,
+          dragAnchors.edge,
+          registry,
+          container,
+        );
         geometry = {
           ...geometry,
-          start: geometry.end,
-          end: geometry.start,
+          start:
+            dragAnchors.edge === "start"
+              ? (movingPoint ?? geometry.start)
+              : (fixedPoint ?? geometry.start),
+          end:
+            dragAnchors.edge === "start"
+              ? (fixedPoint ?? geometry.end)
+              : (movingPoint ?? geometry.end),
         };
       }
       setSelectionGeometrySafe(geometry);
@@ -1023,7 +961,6 @@ export function usePdfSelection({
         dismissedHighlightOnGestureRef.current = false;
       }
       edgeDragActiveRef.current = false;
-      stopScrolledAutoScroll();
       clearEdgeTurnHold();
       onInteractionStartRef.current?.();
 
@@ -1168,7 +1105,6 @@ export function usePdfSelection({
       clearTouchTimer(state);
       touchDragRef.current = null;
       edgeDragActiveRef.current = false;
-      stopScrolledAutoScroll();
       clearEdgeTurnHold();
       if (state.selecting) {
         markSuppressClick();
@@ -1333,7 +1269,6 @@ export function usePdfSelection({
       if (!drag || drag.pointerId !== event.pointerId) return;
       mouseDragRef.current = null;
       edgeDragActiveRef.current = false;
-      stopScrolledAutoScroll();
       clearEdgeTurnHold();
       if (drag.mode === "highlight") {
         if (!drag.moved) {
@@ -1366,7 +1301,6 @@ export function usePdfSelection({
       if (!drag || drag.pointerId !== event.pointerId) return;
       mouseDragRef.current = null;
       edgeDragActiveRef.current = false;
-      stopScrolledAutoScroll();
       clearEdgeTurnHold();
       if (drag.mode === "word" || drag.mode === "block") {
         setSelectionHandlesHidden(false);
@@ -1460,6 +1394,7 @@ export function usePdfSelection({
 
     const onTouchStart = (event: TouchEvent) => {
       lastTouchAtRef.current = Date.now();
+      pendingTouchDismissRef.current = null;
       const existing = touchDragRef.current;
       if (existing) {
         clearTouchTimer(existing);
@@ -1476,18 +1411,28 @@ export function usePdfSelection({
       const target = event.target as Element | null;
       if (target?.closest?.(".neo-pdf-link")) return;
       if (target?.closest?.("[data-reader-context-card]")) return;
+      if (target?.closest?.(".neo-selection-handle")) return;
       if (target?.closest?.(".neo-pdf-text-figure__button")) return;
-      if (
-        dismissedHighlightOnGestureRef.current ||
+      const hasSelectionUI = Boolean(
         selectionRangeRef.current ||
-        contextCardAnchorRef.current ||
-        deleteMenuRef.current
-      ) {
+          contextCardAnchorRef.current ||
+          deleteMenuRef.current,
+      );
+      if (dismissedHighlightOnGestureRef.current || hasSelectionUI) {
         dismissedHighlightOnGestureRef.current = true;
+        if (hasSelectionUI) {
+          // Keep the selection while the user scrolls; dismiss only on a
+          // stationary tap outside the card/handles.
+          pendingTouchDismissRef.current = {
+            touchId: touch.identifier,
+            startX: touch.clientX,
+            startY: touch.clientY,
+            moved: false,
+          };
+        }
         return;
       }
       edgeDragActiveRef.current = false;
-      stopScrolledAutoScroll();
       clearEdgeTurnHold();
       const imageHit = findCachedPdfImageHitAtClientPoint(
         viewer,
@@ -1581,7 +1526,22 @@ export function usePdfSelection({
         return;
       }
       const state = touchDragRef.current;
-      if (!state) return;
+      if (!state) {
+        const pending = pendingTouchDismissRef.current;
+        if (pending) {
+          const pendingTouch = findTouch(event.touches, pending.touchId);
+          if (
+            pendingTouch &&
+            Math.hypot(
+              pendingTouch.clientX - pending.startX,
+              pendingTouch.clientY - pending.startY,
+            ) > 8
+          ) {
+            pending.moved = true;
+          }
+        }
+        return;
+      }
       const touch = findTouch(event.touches, state.touchId);
       if (!touch) return;
       state.lastX = touch.clientX;
@@ -1652,6 +1612,20 @@ export function usePdfSelection({
         }
         return;
       }
+      const pending = pendingTouchDismissRef.current;
+      if (pending) {
+        const pendingTouch = findTouch(event.changedTouches, pending.touchId);
+        if (pendingTouch) {
+          pendingTouchDismissRef.current = null;
+          if (!pending.moved) {
+            dismissedHighlightOnGestureRef.current = true;
+            closeContextUI();
+            markSuppressClick(250);
+          }
+          dismissedHighlightOnGestureRef.current = false;
+          return;
+        }
+      }
       const state = touchDragRef.current;
       if (!state) return;
       const touch = findTouch(event.changedTouches, state.touchId);
@@ -1661,6 +1635,7 @@ export function usePdfSelection({
     };
 
     const onTouchCancel = () => {
+      pendingTouchDismissRef.current = null;
       const holding = imageHoldRef.current;
       if (holding) {
         if (holding.timer) clearTimeout(holding.timer);
@@ -1699,7 +1674,7 @@ export function usePdfSelection({
       const touching = touchDragRef.current;
       if (touching) clearTouchTimer(touching);
       touchDragRef.current = null;
-      stopScrolledAutoScroll();
+      pendingTouchDismissRef.current = null;
     };
   }, [
     session,
@@ -1719,11 +1694,11 @@ export function usePdfSelection({
     updateHiddenKey,
     updateRangeRef,
     updateText,
+    closeContextUI,
     clearEdgeTurnHold,
     updateEdgeAutoTurn,
     removeImageHoldFeedback,
     showImageHoldFeedback,
-    stopScrolledAutoScroll,
   ]);
 
   // Recompute overlay geometry when page runtimes / layout change or scroll
@@ -1816,6 +1791,11 @@ export function usePdfSelection({
       ) {
         return;
       }
+      if (event.pointerType === "touch" || event.pointerType === "pen") {
+        // Touch scrolling must preserve the active selection; a stationary
+        // tap is handled on touchend.
+        return;
+      }
       // Let selection pointerdown handle starting a new selection; still close
       // the existing card first so stale UI never lingers. The upcoming
       // pointerup/touchend for this same gesture must not reopen the highlight.
@@ -1852,7 +1832,6 @@ export function usePdfSelection({
       if (!range) return;
       onInteractionStartRef.current?.();
       edgeDragActiveRef.current = false;
-      stopScrolledAutoScroll();
       clearEdgeTurnHold();
       const wasEditing = Boolean(activeEditRef.current);
       const boundary = getPdfRangeBoundaryClientPoint(range, registry, edge);
@@ -1883,7 +1862,6 @@ export function usePdfSelection({
       isHighlightModified,
       registry,
       selectionHighlightColor,
-      stopScrolledAutoScroll,
     ],
   );
 
@@ -1919,10 +1897,11 @@ export function usePdfSelection({
           ? { start: hit.anchor, end: drag.fixed }
           : { start: drag.fixed, end: hit.anchor },
       );
-      const comparison = comparePdfAnchors(hit.anchor, drag.fixed);
-      const movingBoundary =
-        comparison < 0 ? "start" : comparison > 0 ? "end" : drag.edge;
-      applyLiveRange(range, false, movingBoundary !== drag.edge);
+      applyLiveRange(range, false, {
+        edge: drag.edge,
+        fixed: drag.fixed,
+        moving: hit.anchor,
+      });
     },
     [
       applyLiveRange,
@@ -1945,7 +1924,6 @@ export function usePdfSelection({
       if (!drag || drag.edge !== edge) return;
       handleDragRef.current = null;
       edgeDragActiveRef.current = false;
-      stopScrolledAutoScroll();
       clearEdgeTurnHold();
       if (!drag.hasMoved) return;
       setSelectionHandlesHidden(false);
@@ -2017,7 +1995,6 @@ export function usePdfSelection({
       commitSelection,
       readerViewportRef,
       registry,
-      stopScrolledAutoScroll,
       updateCardAnchor,
       updateDeleteMenu,
       updateHiddenKey,
@@ -2162,14 +2139,11 @@ export function usePdfSelection({
             ? { start: hit.anchor, end: handleDrag.fixed }
             : { start: handleDrag.fixed, end: hit.anchor },
         );
-        const comparison = comparePdfAnchors(hit.anchor, handleDrag.fixed);
-        const movingBoundary =
-          comparison < 0
-            ? "start"
-            : comparison > 0
-              ? "end"
-              : handleDrag.edge;
-        applyLiveRange(range, false, movingBoundary !== handleDrag.edge);
+        applyLiveRange(range, false, {
+          edge: handleDrag.edge,
+          fixed: handleDrag.fixed,
+          moving: hit.anchor,
+        });
         return;
       }
       const mouseDrag = mouseDragRef.current;

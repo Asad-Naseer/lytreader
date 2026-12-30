@@ -409,6 +409,7 @@ export default function PdfReader({
     bookTitle,
     isClosingRef,
     hasUserInputRef,
+    extractedText,
     getCurrentAnchor,
     getCurrentChapter: () => currentChapterRef.current,
     goToAnchor,
