@@ -192,6 +192,8 @@ export default function EpubReader({
 
   const pauseReadAloudRef = useRef(pauseReadAloud);
   pauseReadAloudRef.current = pauseReadAloud;
+  const closeReadAloudRef = useRef(closeReadAloud);
+  closeReadAloudRef.current = closeReadAloud;
   const unlockTtsAudioRef = useRef(unlockTtsAudio);
   unlockTtsAudioRef.current = unlockTtsAudio;
   const getActiveReaderDocRef = useRef(getActiveReaderDoc);
@@ -591,6 +593,8 @@ export default function EpubReader({
     setShowFontMenu,
     highlightColorHintSeenRef,
     colorNoticeTimerRef,
+    ttsBarOpen,
+    closeReadAloudRef,
     onRegisterClose,
     handleCloseRef,
     clearAnchorTimers,

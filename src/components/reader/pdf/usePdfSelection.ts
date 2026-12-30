@@ -375,15 +375,66 @@ export function usePdfSelection({
     const region = hit.region;
     const pageWidth = Math.max(1, region.pageWidth);
     const pageHeight = Math.max(1, region.pageHeight);
+    const leftFraction = Math.max(0, Math.min(1, region.left / pageWidth));
+    const topFraction = Math.max(0, Math.min(1, region.top / pageHeight));
+    const rightFraction = Math.max(
+      leftFraction,
+      Math.min(1, (region.left + region.width) / pageWidth),
+    );
+    const bottomFraction = Math.max(
+      topFraction,
+      Math.min(1, (region.top + region.height) / pageHeight),
+    );
+    const pageCanvas = pageEl.querySelector<HTMLCanvasElement>(
+      "canvas.neo-pdf-canvas",
+    );
+    if (
+      !pageCanvas ||
+      pageCanvas.width <= 0 ||
+      pageCanvas.height <= 0
+    ) {
+      return;
+    }
+    const sx = Math.floor(leftFraction * pageCanvas.width);
+    const sy = Math.floor(topFraction * pageCanvas.height);
+    const sw = Math.max(1, Math.round((rightFraction - leftFraction) * pageCanvas.width));
+    const sh = Math.max(1, Math.round((bottomFraction - topFraction) * pageCanvas.height));
+    const crop = document.createElement("canvas");
+    crop.className = "neo-pdf-image-hold-crop";
+    crop.width = sw;
+    crop.height = sh;
+    const cropContext = crop.getContext("2d");
+    if (!cropContext) return;
+    try {
+      cropContext.drawImage(
+        pageCanvas,
+        sx,
+        sy,
+        sw,
+        sh,
+        0,
+        0,
+        sw,
+        sh,
+      );
+    } catch {
+      return;
+    }
     const el = document.createElement("div");
     el.className = "neo-pdf-image-hold-feedback";
     el.setAttribute("aria-hidden", "true");
-    el.style.left = `${(region.left / pageWidth) * 100}%`;
-    el.style.top = `${(region.top / pageHeight) * 100}%`;
-    el.style.width = `${(region.width / pageWidth) * 100}%`;
-    el.style.height = `${(region.height / pageHeight) * 100}%`;
+    el.style.left = `${leftFraction * 100}%`;
+    el.style.top = `${topFraction * 100}%`;
+    el.style.width = `${(rightFraction - leftFraction) * 100}%`;
+    el.style.height = `${(bottomFraction - topFraction) * 100}%`;
+    el.appendChild(crop);
     pageEl.appendChild(el);
     hold.feedbackEl = el;
+    requestAnimationFrame(() => {
+      if (el.isConnected) {
+        el.classList.add("neo-pdf-image-hold-feedback--held");
+      }
+    });
   }, []);
   const lastTouchAtRef = useRef(0);
   const edgeTurnIndicatorTokenRef = useRef(0);

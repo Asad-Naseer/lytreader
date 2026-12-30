@@ -393,11 +393,17 @@ export default function PdfReader({
     return documentHandleRef.current?.getCurrentAnchor() ?? currentAnchorRef.current;
   }, []);
 
-  const goToAnchor = useCallback(async (anchor: PdfPointAnchor) => {
-    const handle = documentHandleRef.current;
-    if (!handle) return;
-    await handle.goToAnchor(anchor);
-  }, []);
+  const goToAnchor = useCallback(
+    async (
+      anchor: PdfPointAnchor,
+      opts?: { keepVisible?: boolean },
+    ) => {
+      const handle = documentHandleRef.current;
+      if (!handle) return;
+      await handle.goToAnchor(anchor, opts);
+    },
+    [],
+  );
 
   const tts = usePdfReadAloud({
     session,
@@ -418,6 +424,8 @@ export default function PdfReader({
   ttsHookRef.current = tts;
   const pauseReadAloudRef = useRef(tts.pauseReadAloud);
   pauseReadAloudRef.current = tts.pauseReadAloud;
+  const closeReadAloudRef = useRef(tts.closeReadAloud);
+  closeReadAloudRef.current = tts.closeReadAloud;
 
   const stats = usePdfReadingStats({
     bookId: bookData.id,
@@ -826,6 +834,8 @@ export default function PdfReader({
     setShowFontMenu,
     highlightColorHintSeenRef,
     colorNoticeTimerRef,
+    ttsBarOpen: tts.ttsBarOpen,
+    closeReadAloudRef,
     onRegisterClose,
     handleCloseRef,
     clearAnchorTimers,

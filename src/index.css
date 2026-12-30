@@ -1422,6 +1422,11 @@ html.using-touch
   border-top: 0;
 }
 
+.neo-pdf-text-stage--paginated .neo-pdf-text-page__label,
+.neo-pdf-text-stage--paginated .neo-pdf-text-page__empty {
+  display: none;
+}
+
 .neo-pdf-text-figure {
   margin: 0.9em 0;
   display: flex;
@@ -1722,12 +1727,23 @@ html.using-touch
   z-index: 6;
   box-sizing: border-box;
   pointer-events: none;
-  border: 2px solid var(--neo-accent);
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--neo-accent) 18%, transparent);
-  opacity: 0.82;
-  transform: scale(0.97);
+  overflow: hidden;
+  background: #ffffff;
+}
+
+.neo-pdf-image-hold-crop {
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform-origin: center center;
+  opacity: 1;
+  transform: scale(1);
   transition: transform 140ms ease, opacity 140ms ease;
+}
+
+.neo-pdf-image-hold-feedback--held .neo-pdf-image-hold-crop {
+  opacity: 0.8;
+  transform: scale(0.97);
 }
 
 .neo-pdf-highlight-rect {

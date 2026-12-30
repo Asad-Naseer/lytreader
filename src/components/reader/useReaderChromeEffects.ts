@@ -25,6 +25,8 @@ interface UseReaderChromeEffectsParams {
   setShowFontMenu: (update: boolean | ((prev: boolean) => boolean)) => void;
   highlightColorHintSeenRef: MutableRef<boolean>;
   colorNoticeTimerRef: MutableRef<ReturnType<typeof setTimeout> | null>;
+  ttsBarOpen?: boolean;
+  closeReadAloudRef?: MutableRef<() => void>;
   onRegisterClose?: (closeFn: (() => Promise<void> | void) | null) => void;
   handleCloseRef: MutableRef<() => Promise<void> | void>;
   clearAnchorTimers: () => void;
@@ -47,6 +49,8 @@ export function useReaderChromeEffects({
   setShowFontMenu,
   highlightColorHintSeenRef,
   colorNoticeTimerRef,
+  ttsBarOpen = false,
+  closeReadAloudRef,
   onRegisterClose,
   handleCloseRef,
   clearAnchorTimers,
@@ -89,6 +93,15 @@ export function useReaderChromeEffects({
       return true;
     });
   }, [hasContextBackTarget]);
+
+  // Escape/Back closes an open Read Aloud player before the book itself.
+  useEffect(() => {
+    if (!ttsBarOpen || !closeReadAloudRef) return;
+    return registerBackHandler(() => {
+      closeReadAloudRef.current();
+      return true;
+    });
+  }, [ttsBarOpen, closeReadAloudRef]);
 
   useEffect(() => {
     let cancelled = false;

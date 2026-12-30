@@ -378,6 +378,7 @@ export default function PdfReaderView({
           <div className="flex-1 min-h-0 relative">
             {extractedTextMode ? (
               <PdfExtractedDocumentView
+                bookId={bookData.id}
                 session={session}
                 numPages={numPages}
                 registry={registry}

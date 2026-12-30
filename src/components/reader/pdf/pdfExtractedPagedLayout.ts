@@ -1,0 +1,188 @@
+import type { PdfPointAnchor } from "../../../pdf/pdfText";
+
+// Match epub.js's reflowable paginated layout:
+// - body padding: 20px top/bottom, gap / 2 left/right (box-sizing: border-box)
+// - gap: even floor(width / 12)
+// - dual columns: columnWidth = width / 2 - gap, pitch = width / 2
+// - single column: content width = width - gap, pitch = width
+export const PDF_PAGED_PAD_TOP = 20;
+export const PDF_PAGED_PAD_BOTTOM = 20;
+
+export interface PdfPagedLayoutGeometry {
+  cols: number;
+  gap: number;
+  padX: number;
+  contentWidth: number;
+  columnWidth: number;
+  advance: number;
+  contentHeight: number;
+}
+
+export const getPdfPagedLayoutGeometry = (
+  viewportWidth: number,
+  viewportHeight: number,
+  cols: number,
+): PdfPagedLayoutGeometry => {
+  const width = Math.max(1, viewportWidth);
+  const height = Math.max(1, viewportHeight);
+  const section = Math.floor(width / 12);
+  const gap = section % 2 === 0 ? section : Math.max(0, section - 1);
+  const padX = gap / 2;
+  const contentWidth = Math.max(1, width - gap);
+  const columnCount = cols === 2 ? 2 : 1;
+  const columnWidth =
+    columnCount === 2 ? Math.max(1, width / 2 - gap) : contentWidth;
+  const advance = columnWidth + gap;
+  const contentHeight = Math.max(
+    1,
+    height - PDF_PAGED_PAD_TOP - PDF_PAGED_PAD_BOTTOM,
+  );
+  return {
+    cols: columnCount,
+    gap,
+    padX,
+    contentWidth,
+    columnWidth,
+    advance,
+    contentHeight,
+  };
+};
+
+export const getPdfPagedColumnForContentLeft = (
+  contentLeft: number,
+  geometry: PdfPagedLayoutGeometry,
+  totalColumns: number,
+): number => {
+  const count = Math.max(1, totalColumns);
+  const tolerance = Math.min(4, Math.max(1, geometry.advance * 0.01));
+  const column = Math.floor(
+    (contentLeft + tolerance) / Math.max(1, geometry.advance),
+  );
+  return Math.min(Math.max(0, column), count - 1);
+};
+
+export const getPdfPagedColumnForRect = (
+  rect: DOMRect,
+  trackRect: DOMRect,
+  geometry: PdfPagedLayoutGeometry,
+  totalColumns: number,
+): number =>
+  getPdfPagedColumnForContentLeft(
+    rect.left - trackRect.left - geometry.padX,
+    geometry,
+    totalColumns,
+  );
+
+// Image-only anchors use offsets beyond the text length so they round-trip
+// through the existing `pdf:<page>:<offset>` progress format.
+export const encodePdfImageAnchor = (
+  page: number,
+  chars: number,
+  imageIndex: number,
+): PdfPointAnchor => {
+  const index = Math.max(0, Math.floor(imageIndex));
+  if (chars <= 0 && index === 0) return { page, offset: 0 };
+  return { page, offset: Math.max(0, chars) + 1 + index };
+};
+
+export type DecodedPdfAnchorOffset =
+  | { kind: "text"; offset: number }
+  | { kind: "image"; imageIndex: number };
+
+export const decodePdfAnchorOffset = (
+  chars: number,
+  rawOffset: number,
+): DecodedPdfAnchorOffset => {
+  const offset = Math.max(0, Math.floor(rawOffset));
+  if (offset > chars) {
+    return {
+      kind: "image",
+      imageIndex: Math.max(0, offset - chars - 1),
+    };
+  }
+  if (chars <= 0) {
+    return {
+      kind: "image",
+      imageIndex: offset === 0 ? 0 : Math.max(0, offset - 1),
+    };
+  }
+  return { kind: "text", offset };
+};
+
+export interface PdfPagedViewSnapshot {
+  version: 1;
+  anchor: PdfPointAnchor;
+  rangeStart: number;
+  rangeEnd: number;
+  leftColumn: number;
+  cols: number;
+  width: number;
+  height: number;
+  textSizePercent: number;
+}
+
+export const getPdfPagedViewSnapshotKey = (bookId: string): string =>
+  `lytreader-pdf-paged-view-v1-${bookId}`;
+
+export const isPdfPagedViewSnapshot = (
+  value: unknown,
+): value is PdfPagedViewSnapshot => {
+  if (!value || typeof value !== "object") return false;
+  const snap = value as Partial<PdfPagedViewSnapshot>;
+  return (
+    snap.version === 1 &&
+    Boolean(snap.anchor) &&
+    Number.isFinite(snap.anchor?.page) &&
+    Number.isFinite(snap.anchor?.offset) &&
+    Number.isFinite(snap.rangeStart) &&
+    Number.isFinite(snap.rangeEnd) &&
+    Number.isFinite(snap.leftColumn) &&
+    Number.isFinite(snap.cols) &&
+    Number.isFinite(snap.width) &&
+    Number.isFinite(snap.height) &&
+    Number.isFinite(snap.textSizePercent)
+  );
+};
+
+export interface PdfScrolledViewSnapshot {
+  version: 1;
+  anchor: PdfPointAnchor;
+  scrollTop: number;
+  rangeStart: number;
+  rangeEnd: number;
+  width: number;
+  height: number;
+  textSizePercent: number;
+  pageHeights: Record<string, number>;
+}
+
+export const getPdfScrolledViewSnapshotKey = (bookId: string): string =>
+  `lytreader-pdf-scrolled-view-v1-${bookId}`;
+
+export const isPdfScrolledViewSnapshot = (
+  value: unknown,
+): value is PdfScrolledViewSnapshot => {
+  if (!value || typeof value !== "object") return false;
+  const snap = value as Partial<PdfScrolledViewSnapshot>;
+  return (
+    snap.version === 1 &&
+    Boolean(snap.anchor) &&
+    Number.isFinite(snap.anchor?.page) &&
+    Number.isFinite(snap.anchor?.offset) &&
+    Number.isFinite(snap.scrollTop) &&
+    (snap.scrollTop ?? -1) >= 0 &&
+    Number.isFinite(snap.rangeStart) &&
+    Number.isFinite(snap.rangeEnd) &&
+    Number.isFinite(snap.width) &&
+    Number.isFinite(snap.height) &&
+    Number.isFinite(snap.textSizePercent) &&
+    Boolean(snap.pageHeights) &&
+    typeof snap.pageHeights === "object" &&
+    !Array.isArray(snap.pageHeights)
+  );
+};
+
+export const isSamePdfPointAnchor = (
+  a: PdfPointAnchor,
+  b: PdfPointAnchor,
+): boolean => a.page === b.page && a.offset === b.offset;

@@ -32,7 +32,7 @@ export interface PdfDocumentHandle {
   ) => Promise<void>;
   goToAnchor: (
     anchor: PdfPointAnchor,
-    opts?: { smooth?: boolean },
+    opts?: { smooth?: boolean; keepVisible?: boolean },
   ) => Promise<void>;
   turnPage: (dir: "prev" | "next") => Promise<boolean>;
   canTurnPage: (dir: "prev" | "next") => boolean;

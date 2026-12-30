@@ -37,7 +37,10 @@ interface UsePdfReadAloudParams {
   extractedText?: boolean;
   getCurrentAnchor: () => PdfPointAnchor;
   getCurrentChapter: () => string;
-  goToAnchor: (anchor: PdfPointAnchor) => Promise<void>;
+  goToAnchor: (
+    anchor: PdfPointAnchor,
+    opts?: { keepVisible?: boolean },
+  ) => Promise<void>;
 }
 
 export interface PdfTtsHighlight {
@@ -217,10 +220,13 @@ export function usePdfReadAloud({
     const activeSession = sessionRef.current;
     if (!activeSession) return;
     if (readingModeRef.current === "paginated") {
-      await goToAnchorRef.current({
-        page: sentence.page,
-        offset: sentence.start,
-      });
+      await goToAnchorRef.current(
+        {
+          page: sentence.page,
+          offset: sentence.start,
+        },
+        { keepVisible: true },
+      );
       return;
     }
     const runtime = await waitForRuntime(sentence.page, 700);
@@ -409,7 +415,10 @@ export function usePdfReadAloud({
 
     setActiveSentence({ page, start: sentence.start, end: sentence.end });
     if (readingModeRef.current === "paginated") {
-      await goToAnchorRef.current({ page, offset: sentence.start });
+      await goToAnchorRef.current(
+        { page, offset: sentence.start },
+        { keepVisible: true },
+      );
       if (
         expectedGen !== ttsSessionGenRef.current ||
         isClosingRef.current
@@ -515,15 +524,31 @@ export function usePdfReadAloud({
     }
   };
 
-  const findExtractedPageSentenceStart = (): {
+  const findExtractedPageSentenceStart = async (): Promise<{
     page: number;
     sentences: PdfReadAloudSentence[];
     targetIndex: number;
-  } | null => {
+  } | null> => {
     const viewer = viewerRef.current;
     if (!viewer) return null;
     const viewerRect = viewer.getBoundingClientRect();
     if (viewerRect.width <= 2 || viewerRect.height <= 2) return null;
+    const continuationCache = new Map<number, boolean>();
+    const pageContinuesFromPrevious = async (
+      page: number,
+    ): Promise<boolean> => {
+      if (page <= 1) return false;
+      const cached = continuationCache.get(page);
+      if (cached !== undefined) return cached;
+      const previousModel = await sessionRef.current
+        ?.getPageText(page - 1)
+        .catch(() => null);
+      const continues = previousModel
+        ? pdfTextEndsMidSentence(previousModel.flatText)
+        : false;
+      continuationCache.set(page, continues);
+      return continues;
+    };
     const runtimes = registry
       .values()
       .filter((runtime) => {
@@ -542,7 +567,15 @@ export function usePdfReadAloud({
       if (chars <= 0) continue;
       const sentences = extractPdfPageSentences(runtime.textModel);
       if (sentences.length === 0) continue;
-      for (let index = 0; index < sentences.length; index++) {
+      const skipLeadingContinuation = await pageContinuesFromPrevious(
+        runtime.pageNumber,
+      );
+      if (!ttsBarOpenRef.current || isClosingRef.current) return null;
+      for (
+        let index = skipLeadingContinuation ? 1 : 0;
+        index < sentences.length;
+        index++
+      ) {
         const start = Math.max(
           0,
           Math.min(chars - 1, Math.floor(sentences[index].start)),
@@ -605,7 +638,8 @@ export function usePdfReadAloud({
     const extractedPaginated =
       extractedTextRef.current && readingModeRef.current === "paginated";
     if (extractedPaginated) {
-      const located = findExtractedPageSentenceStart();
+      const located = await findExtractedPageSentenceStart();
+      if (!ttsBarOpenRef.current || isClosingRef.current) return;
       if (located) {
         page = located.page;
         sentences = located.sentences;
@@ -663,7 +697,10 @@ export function usePdfReadAloud({
     }
     if (page !== anchor.page) {
       hasUserInputRef.current = true;
-      await goToAnchorRef.current({ page, offset: sentences[targetIndex].start });
+      await goToAnchorRef.current(
+        { page, offset: sentences[targetIndex].start },
+        { keepVisible: true },
+      );
       if (gen !== ttsSessionGenRef.current || isClosingRef.current) return;
     }
     setTtsIsPlaying(true);
@@ -725,10 +762,13 @@ export function usePdfReadAloud({
     });
     setTtsHighlightVersion((v) => v + 1);
     if (readingModeRef.current === "paginated") {
-      void goToAnchorRef.current({
-        page: pageRef.current,
-        offset: sentence.start,
-      });
+      void goToAnchorRef.current(
+        {
+          page: pageRef.current,
+          offset: sentence.start,
+        },
+        { keepVisible: true },
+      );
     } else {
       void ensureSentenceVisible(sentence);
     }
