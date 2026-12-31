@@ -16,7 +16,6 @@ const PAGINATED_SWIPE_MIN_PX = 42;
 const PAGINATED_SWIPE_MAX_MS = 600;
 const PAGINATED_SWIPE_MAX_HOLD_MS = 220;
 const PAGINATED_EDGE_OVERSCROLL_THRESHOLD = 115;
-const PAGINATED_EDGE_DRAIN_MS = 1000;
 const MOUSE_DBLCLICK_GUARD_MS = 150;
 
 export interface PdfInteractionTts {
@@ -133,8 +132,6 @@ export function usePdfViewerInteractions({
     let touchEdgeProgress = 0;
     let touchEdgeReady = false;
     let touchEdgeTurnFired = false;
-    let edgeDrainRaf: number | null = null;
-    let edgeDrainLastTs = 0;
     let edgeIndicatorClearTimer: ReturnType<typeof setTimeout> | null = null;
     let lastEmittedEdge: ChapterOverscrollState | null = null;
     let lastTouchEndAt = 0;
@@ -193,52 +190,6 @@ export function usePdfViewerInteractions({
       }
       lastEmittedEdge = { direction, progress: clamped };
       setPageOverscroll({ direction, progress: clamped });
-    };
-
-    const stopEdgeDrain = () => {
-      if (edgeDrainRaf !== null) {
-        cancelAnimationFrame(edgeDrainRaf);
-        edgeDrainRaf = null;
-      }
-      edgeDrainLastTs = 0;
-    };
-
-    const startEdgeDrain = () => {
-      if (
-        !touchActive ||
-        touchEdgeDir === null ||
-        touchEdgeProgress <= 0 ||
-        edgeDrainRaf !== null
-      ) {
-        return;
-      }
-      edgeDrainLastTs = 0;
-      const step = (ts: number) => {
-        edgeDrainRaf = null;
-        if (!touchActive || touchEdgeDir === null || touchEdgeProgress <= 0) {
-          edgeDrainLastTs = 0;
-          return;
-        }
-        if (edgeDrainLastTs === 0) edgeDrainLastTs = ts;
-        const dt = Math.min(64, Math.max(0, ts - edgeDrainLastTs));
-        edgeDrainLastTs = ts;
-        touchEdgeProgress = Math.max(
-          0,
-          touchEdgeProgress - dt / PAGINATED_EDGE_DRAIN_MS,
-        );
-        if (touchEdgeProgress <= 0.001) {
-          touchEdgeProgress = 0;
-          touchEdgeDir = null;
-          touchEdgeReady = false;
-          edgeDrainLastTs = 0;
-          clearPageOverscroll();
-          return;
-        }
-        touchEdgeReady = touchEdgeProgress >= 1;
-        emitPageOverscroll(touchEdgeDir, touchEdgeProgress);
-        edgeDrainRaf = requestAnimationFrame(step);
-      };
-      edgeDrainRaf = requestAnimationFrame(step);
     };
 
     const getPinchDist = (touches: TouchList) =>
@@ -319,7 +270,6 @@ export function usePdfViewerInteractions({
     };
 
     const resetEdgeOverscroll = () => {
-      stopEdgeDrain();
       if (
         touchEdgeDir !== null ||
         touchEdgeProgress > 0 ||
@@ -335,7 +285,6 @@ export function usePdfViewerInteractions({
 
     const handleTouchStart = (event: TouchEvent) => {
       clearPendingToggle();
-      stopEdgeDrain();
       clearPageOverscroll();
       if (event.touches.length !== 1) {
         touchActive = false;
@@ -368,7 +317,6 @@ export function usePdfViewerInteractions({
       const touch = event.touches[0];
       if (!touch) return;
       if (event.touches.length !== 1) {
-        stopEdgeDrain();
         touchEdgeDir = null;
         touchEdgeProgress = 0;
         touchEdgeReady = false;
@@ -427,7 +375,6 @@ export function usePdfViewerInteractions({
           resetEdgeOverscroll();
           return;
         }
-        stopEdgeDrain();
         if (touchEdgeDir !== dir) {
           touchEdgeDir = dir;
           touchEdgeProgress = 0;
@@ -452,11 +399,25 @@ export function usePdfViewerInteractions({
         return;
       }
 
-      // Reversing direction (or scrolling back off the edge): keep the ring
-      // visible and drain it gradually instead of clearing progress instantly.
+      // Reversing direction (or scrolling back off the edge): drain the ring
+      // by the distance the user moved back, matching the EPUB scrolled
+      // chapter-overscroll indicator.
       if (touchEdgeDir !== null && touchEdgeProgress > 0) {
-        startEdgeDrain();
-        return;
+        const reverseX = touchEdgeDir === "next" ? stepX : -stepX;
+        if (reverseX > 0) {
+          touchEdgeProgress = Math.max(
+            0,
+            touchEdgeProgress -
+              reverseX / PAGINATED_EDGE_OVERSCROLL_THRESHOLD,
+          );
+          if (touchEdgeProgress <= 0) {
+            resetEdgeOverscroll();
+            return;
+          }
+          touchEdgeReady = touchEdgeProgress >= 1;
+          emitPageOverscroll(touchEdgeDir, touchEdgeProgress);
+          return;
+        }
       }
       resetEdgeOverscroll();
     };
@@ -475,7 +436,6 @@ export function usePdfViewerInteractions({
       const edgeDir = touchEdgeDir;
       const edgeReady = touchEdgeReady;
       touchActive = false;
-      stopEdgeDrain();
       touchEdgeDir = null;
       touchEdgeProgress = 0;
       touchEdgeReady = false;
@@ -537,7 +497,6 @@ export function usePdfViewerInteractions({
     const handleTouchCancel = () => {
       touchActive = false;
       touchMoved = true;
-      stopEdgeDrain();
       touchEdgeDir = null;
       touchEdgeProgress = 0;
       touchEdgeReady = false;
@@ -692,7 +651,6 @@ export function usePdfViewerInteractions({
       const dist = getPinchDist(event.touches);
       if (dist < 10) return;
       clearPendingToggle();
-      stopEdgeDrain();
       clearPageOverscroll();
       touchEdgeDir = null;
       touchEdgeProgress = 0;
@@ -790,7 +748,6 @@ export function usePdfViewerInteractions({
         clearTimeout(edgeIndicatorClearTimer);
         edgeIndicatorClearTimer = null;
       }
-      stopEdgeDrain();
       lastEmittedEdge = null;
       setPageOverscroll(null);
       if (pinch) {
