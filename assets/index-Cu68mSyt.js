@@ -1,0 +1,1 @@
+import{e as t}from"./epub-CPg87ToW.js";import{B as p,C as i,E as m,L as n,R as u}from"./epub-CPg87ToW.js";import"./react-vendor-DIM0hs7L.js";import"./index-CGF23fEX.js";export{p as Book,i as Contents,m as EpubCFI,n as Layout,u as Rendition,t as default};
