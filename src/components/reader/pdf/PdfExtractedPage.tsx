@@ -27,6 +27,8 @@ interface PdfExtractedPageProps {
   registry: PdfPageRegistry;
   onOpenImage?: (url: string) => void;
   onPageReady?: (pageNumber: number) => void;
+  topPadding?: number;
+  topMargin?: number;
 }
 
 const needsSpaceBetween = (prev: string, next: string): boolean => {
@@ -62,6 +64,8 @@ function PdfExtractedPage({
   registry,
   onOpenImage,
   onPageReady,
+  topPadding,
+  topMargin,
 }: PdfExtractedPageProps) {
   const pageElRef = useRef<HTMLElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -329,6 +333,18 @@ function PdfExtractedPage({
       data-pdf-page-number={pageNumber}
       data-pdf-text-page="true"
       data-pdf-page-loading={isLoading ? "true" : undefined}
+      style={
+        topPadding !== undefined || topMargin !== undefined
+          ? {
+              ...(topPadding !== undefined
+                ? { paddingTop: `${Math.max(0, topPadding)}px` }
+                : {}),
+              ...(topMargin !== undefined
+                ? { marginTop: `${topMargin}px` }
+                : {}),
+            }
+          : undefined
+      }
     >
       <span className="neo-pdf-text-page__label" aria-hidden="true">
         Page {pageNumber}

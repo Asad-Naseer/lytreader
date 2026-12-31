@@ -18,10 +18,14 @@ export interface PdfPagedLayoutGeometry {
   contentHeight: number;
 }
 
+export const getPdfPagedLineHeight = (textSizePercent: number): number =>
+  Math.round((16 * textSizePercent) / 100 * 1.68 * 1000) / 1000;
+
 export const getPdfPagedLayoutGeometry = (
   viewportWidth: number,
   viewportHeight: number,
   cols: number,
+  lineHeight?: number,
 ): PdfPagedLayoutGeometry => {
   const width = Math.max(1, viewportWidth);
   const height = Math.max(1, viewportHeight);
@@ -33,10 +37,14 @@ export const getPdfPagedLayoutGeometry = (
   const columnWidth =
     columnCount === 2 ? Math.max(1, width / 2 - gap) : contentWidth;
   const advance = columnWidth + gap;
-  const contentHeight = Math.max(
+  const rawContentHeight = Math.max(
     1,
     height - PDF_PAGED_PAD_TOP - PDF_PAGED_PAD_BOTTOM,
   );
+  const contentHeight =
+    lineHeight && lineHeight > 0
+      ? Math.max(1, Math.floor(rawContentHeight / lineHeight) * lineHeight)
+      : rawContentHeight;
   return {
     cols: columnCount,
     gap,
@@ -126,6 +134,13 @@ export interface PdfPagedViewSnapshot {
   // First-column phase for pages seen in this layout, so prepending trimmed
   // pages restores the same column breaks after reopening from the library.
   pagePhases?: Record<string, number>;
+  // Per-page top padding overrides that resolve multicol fragmentation dead
+  // zones (page number -> padding in px). Restored only when geometry matches.
+  pageTopPadding?: Record<string, number>;
+  // Per-page top margin overrides (page number -> margin in px). Negative
+  // values can close a page gap by up to the paginated margin-bottom; positive
+  // values open additional space above a page. Restored with matching geometry.
+  pageTopMargin?: Record<string, number>;
 }
 
 export const getPdfPagedViewSnapshotKey = (bookId: string): string =>
@@ -156,6 +171,30 @@ export const isPdfPagedViewSnapshot = (
         !Array.isArray(snap.pagePhases) &&
         Object.values(snap.pagePhases).every(
           (value) => Number.isFinite(value) && value >= 0,
+        ))) &&
+    (snap.pageTopPadding === undefined ||
+      (Boolean(snap.pageTopPadding) &&
+        typeof snap.pageTopPadding === "object" &&
+        !Array.isArray(snap.pageTopPadding) &&
+        Object.entries(snap.pageTopPadding).every(
+          ([key, value]) =>
+            Number.isFinite(Number(key)) &&
+            Number(key) >= 1 &&
+            Number.isFinite(value) &&
+            value >= 0 &&
+            value <= 200,
+        ))) &&
+    (snap.pageTopMargin === undefined ||
+      (Boolean(snap.pageTopMargin) &&
+        typeof snap.pageTopMargin === "object" &&
+        !Array.isArray(snap.pageTopMargin) &&
+        Object.entries(snap.pageTopMargin).every(
+          ([key, value]) =>
+            Number.isFinite(Number(key)) &&
+            Number(key) >= 1 &&
+            Number.isFinite(value) &&
+            value >= -200 &&
+            value <= 200,
         )))
   );
 };
