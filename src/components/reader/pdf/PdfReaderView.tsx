@@ -39,6 +39,9 @@ import HighlightColorInfoModal from "../HighlightColorInfoModal";
 import DictionaryPromptModal from "../../DictionaryPromptModal";
 import DictionaryDefinitionModal from "../../DictionaryDefinitionModal";
 import ImageViewerModal from "../../ImageViewerModal";
+import ChapterOverscrollIndicator, {
+  type ChapterOverscrollState,
+} from "../ChapterOverscrollIndicator";
 import { isDoublePageViewport } from "../readerLayoutPolicy";
 
 interface PdfReaderViewProps {
@@ -57,6 +60,7 @@ interface PdfReaderViewProps {
   registry: PdfPageRegistry;
   readingMode: ReadingMode;
   zoomPercent: number;
+  pageOverscroll: ChapterOverscrollState | null;
   extractedTextMode: boolean;
   textSizePercent: number;
   documentHandleRef: RefObject<PdfDocumentHandle | null>;
@@ -177,6 +181,7 @@ export default function PdfReaderView({
   registry,
   readingMode,
   zoomPercent,
+  pageOverscroll,
   extractedTextMode,
   textSizePercent,
   documentHandleRef,
@@ -483,6 +488,13 @@ export default function PdfReaderView({
                 onCloseSelection={selection.closeContextUI}
               />
             )}
+
+          <ChapterOverscrollIndicator
+            chapterOverscroll={pageOverscroll}
+            isLight={isLight}
+            showTtsBar={ttsOccupyingBottom}
+            orientation="horizontal"
+          />
 
           {showReturnPositionBar && (
             <ReturnPositionBar

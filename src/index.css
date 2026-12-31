@@ -1417,14 +1417,17 @@ html.using-touch
 }
 
 .neo-pdf-text-stage--paginated .neo-pdf-text-page {
-  padding: 0;
   margin: 0;
-  border-top: 0;
 }
 
-.neo-pdf-text-stage--paginated .neo-pdf-text-page__label,
-.neo-pdf-text-stage--paginated .neo-pdf-text-page__empty {
-  display: none;
+.neo-pdf-text-paged-prefix {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  break-inside: auto;
+  pointer-events: none;
 }
 
 .neo-pdf-text-figure {
@@ -1499,8 +1502,7 @@ html.using-touch
   cursor: text;
 }
 
-.neo-pdf-text-stage:not(.neo-pdf-text-stage--paginated)
-  .neo-pdf-text-page:not([data-pdf-page-number="1"]) {
+.neo-pdf-text-page:not([data-pdf-page-number="1"]) {
   padding-top: 42px;
   border-top: 1px solid
     color-mix(in srgb, var(--neo-ink) 18%, transparent);
@@ -1508,6 +1510,8 @@ html.using-touch
 
 .neo-pdf-text-page__label {
   display: block;
+  break-after: avoid;
+  column-break-after: avoid;
   margin-bottom: 10px;
   font-family: var(--font-mono);
   font-size: 10px;

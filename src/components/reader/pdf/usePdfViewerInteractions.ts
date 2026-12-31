@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { RefObject, Dispatch, SetStateAction } from "react";
 import type { PdfSession } from "../../../pdf/pdfSession";
 import type { PdfPointAnchor } from "../../../pdf/pdfText";
 import type { ReadingMode } from "../readerUtils";
+import type { ChapterOverscrollState } from "../ChapterOverscrollIndicator";
 import type { PdfDocumentHandle } from "./PdfDocumentView";
 import type { PdfSelectionController } from "./usePdfSelection";
 
@@ -14,6 +15,7 @@ const PAGINATED_WHEEL_COOLDOWN_MS = 320;
 const PAGINATED_SWIPE_MIN_PX = 42;
 const PAGINATED_SWIPE_MAX_MS = 600;
 const PAGINATED_SWIPE_MAX_HOLD_MS = 220;
+const PAGINATED_EDGE_OVERSCROLL_THRESHOLD = 115;
 const MOUSE_DBLCLICK_GUARD_MS = 150;
 
 export interface PdfInteractionTts {
@@ -80,6 +82,8 @@ export function usePdfViewerInteractions({
   setZoomToRef,
   isTouchSelecting,
 }: UsePdfViewerInteractionsParams) {
+  const [pageOverscroll, setPageOverscroll] =
+    useState<ChapterOverscrollState | null>(null);
   const pinchSettleRef = useRef<{
     pageNumber: number;
     fractionX: number;
@@ -124,7 +128,10 @@ export function usePdfViewerInteractions({
     let touchOverflowX = false;
     let touchEdgeDir: "prev" | "next" | null = null;
     let touchEdgeOverscroll = 0;
+    let touchEdgeReady = false;
     let touchEdgeTurnFired = false;
+    let edgeIndicatorClearTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastEmittedEdge: ChapterOverscrollState | null = null;
     let lastTouchEndAt = 0;
     let lastSwipeTurnAt = 0;
     let wheelAccum = 0;
@@ -155,6 +162,32 @@ export function usePdfViewerInteractions({
         clearTimeout(pendingBarToggleTimerRef.current);
         pendingBarToggleTimerRef.current = null;
       }
+    };
+
+    const clearPageOverscroll = () => {
+      if (edgeIndicatorClearTimer) {
+        clearTimeout(edgeIndicatorClearTimer);
+        edgeIndicatorClearTimer = null;
+      }
+      lastEmittedEdge = null;
+      setPageOverscroll(null);
+    };
+
+    const emitPageOverscroll = (
+      direction: "prev" | "next",
+      progress: number,
+    ) => {
+      const clamped = Math.max(0, Math.min(1, progress));
+      if (
+        lastEmittedEdge &&
+        lastEmittedEdge.direction === direction &&
+        (Math.abs(lastEmittedEdge.progress - clamped) < 0.02 ||
+          (lastEmittedEdge.progress >= 1 && clamped >= 1))
+      ) {
+        return;
+      }
+      lastEmittedEdge = { direction, progress: clamped };
+      setPageOverscroll({ direction, progress: clamped });
     };
 
     const getPinchDist = (touches: TouchList) =>
@@ -234,12 +267,28 @@ export function usePdfViewerInteractions({
       }, MOUSE_DBLCLICK_GUARD_MS);
     };
 
+    const resetEdgeOverscroll = () => {
+      if (
+        touchEdgeDir !== null ||
+        touchEdgeOverscroll > 0 ||
+        touchEdgeReady ||
+        lastEmittedEdge !== null
+      ) {
+        touchEdgeDir = null;
+        touchEdgeOverscroll = 0;
+        touchEdgeReady = false;
+        clearPageOverscroll();
+      }
+    };
+
     const handleTouchStart = (event: TouchEvent) => {
       clearPendingToggle();
+      clearPageOverscroll();
       if (event.touches.length !== 1) {
         touchActive = false;
         touchEdgeDir = null;
         touchEdgeOverscroll = 0;
+        touchEdgeReady = false;
         return;
       }
       const touch = event.touches[0];
@@ -256,6 +305,7 @@ export function usePdfViewerInteractions({
         viewer.scrollWidth > viewer.clientWidth + 2;
       touchEdgeDir = null;
       touchEdgeOverscroll = 0;
+      touchEdgeReady = false;
       touchEdgeTurnFired = false;
       hasUserInputRef.current = true;
     };
@@ -267,6 +317,8 @@ export function usePdfViewerInteractions({
       if (event.touches.length !== 1) {
         touchEdgeDir = null;
         touchEdgeOverscroll = 0;
+        touchEdgeReady = false;
+        clearPageOverscroll();
         return;
       }
       const stepX = touch.clientX - touchLastX;
@@ -284,9 +336,7 @@ export function usePdfViewerInteractions({
       touchLastY = touch.clientY;
       const totalDx = touch.clientX - touchStartX;
       const totalDy = touch.clientY - touchStartY;
-      if (
-        Math.hypot(totalDx, totalDy) > 6
-      ) {
+      if (Math.hypot(totalDx, totalDy) > 6) {
         touchMoved = true;
       }
 
@@ -294,13 +344,13 @@ export function usePdfViewerInteractions({
         readingModeRef.current !== "paginated" ||
         !touchOverflowX ||
         touchEdgeTurnFired ||
-        event.touches.length !== 1 ||
         overlayBlockingRef.current ||
         isTouchSelecting() ||
         selectionRef.current.suppressClickRef.current ||
         Math.abs(totalDx) <= Math.abs(totalDy) * 1.15 ||
         stepX === 0
       ) {
+        resetEdgeOverscroll();
         return;
       }
 
@@ -314,26 +364,38 @@ export function usePdfViewerInteractions({
           : stepX > 0 && viewer.scrollLeft <= 1.5
             ? "prev"
             : null;
-      if (!dir) {
-        touchEdgeDir = null;
-        touchEdgeOverscroll = 0;
+      if (
+        !dir ||
+        (documentHandleRef.current &&
+          !documentHandleRef.current.canTurnPage(dir))
+      ) {
+        resetEdgeOverscroll();
         return;
       }
       if (touchEdgeDir !== dir) {
         touchEdgeDir = dir;
         touchEdgeOverscroll = 0;
+        touchEdgeReady = false;
       }
-      touchEdgeOverscroll += Math.abs(stepX);
-      if (touchEdgeOverscroll < PAGINATED_SWIPE_MIN_PX) return;
-      const now = Date.now();
-      if (now - lastSwipeTurnAt <= 180) return;
-      lastSwipeTurnAt = now;
-      touchEdgeTurnFired = true;
-      touchEdgeOverscroll = 0;
+      touchEdgeOverscroll = Math.min(
+        PAGINATED_EDGE_OVERSCROLL_THRESHOLD * 1.35,
+        touchEdgeOverscroll + Math.abs(stepX),
+      );
+      const progress = Math.min(
+        1,
+        touchEdgeOverscroll / PAGINATED_EDGE_OVERSCROLL_THRESHOLD,
+      );
+      const wasReady = touchEdgeReady;
+      touchEdgeReady = progress >= 1;
+      if (!wasReady && touchEdgeReady) {
+        try {
+          navigator.vibrate?.(12);
+        } catch {
+          // Ignore unsupported vibration
+        }
+      }
       touchMoved = true;
-      suppressClickUntilRef.current = now + 350;
-      clearPendingToggle();
-      turnPageRef.current(dir);
+      emitPageOverscroll(dir, progress);
     };
 
     const handleTouchEnd = (event: TouchEvent) => {
@@ -347,12 +409,41 @@ export function usePdfViewerInteractions({
       const dt = now - touchStartTime;
       const holdBeforeMove =
         (touchFirstMoveAt > 0 ? touchFirstMoveAt : now) - touchStartTime;
+      const edgeDir = touchEdgeDir;
+      const edgeReady = touchEdgeReady;
       touchActive = false;
+      touchEdgeDir = null;
+      touchEdgeOverscroll = 0;
+      touchEdgeReady = false;
       lastTouchEndAt = now;
       const blocked =
         overlayBlockingRef.current ||
         selectionRef.current.suppressClickRef.current ||
         isTouchSelecting();
+      if (edgeDir) {
+        if (!blocked && edgeReady && !touchEdgeTurnFired) {
+          touchEdgeTurnFired = true;
+          touchMoved = true;
+          lastSwipeTurnAt = now;
+          suppressClickUntilRef.current = now + 350;
+          clearPendingToggle();
+          if (edgeIndicatorClearTimer) {
+            clearTimeout(edgeIndicatorClearTimer);
+          }
+          lastEmittedEdge = { direction: edgeDir, progress: 1 };
+          setPageOverscroll({ direction: edgeDir, progress: 1 });
+          edgeIndicatorClearTimer = setTimeout(() => {
+            edgeIndicatorClearTimer = null;
+            lastEmittedEdge = null;
+            setPageOverscroll(null);
+          }, 220);
+          turnPageRef.current(edgeDir);
+        } else {
+          clearPageOverscroll();
+        }
+        return;
+      }
+      if (lastEmittedEdge) clearPageOverscroll();
       const isExtractedPaginated = viewer.classList.contains(
         "neo-pdf-text-view--paginated",
       );
@@ -382,6 +473,10 @@ export function usePdfViewerInteractions({
     const handleTouchCancel = () => {
       touchActive = false;
       touchMoved = true;
+      touchEdgeDir = null;
+      touchEdgeOverscroll = 0;
+      touchEdgeReady = false;
+      clearPageOverscroll();
     };
 
     const handleWheel = (event: WheelEvent) => {
@@ -532,6 +627,10 @@ export function usePdfViewerInteractions({
       const dist = getPinchDist(event.touches);
       if (dist < 10) return;
       clearPendingToggle();
+      clearPageOverscroll();
+      touchEdgeDir = null;
+      touchEdgeOverscroll = 0;
+      touchEdgeReady = false;
       hasUserInputRef.current = true;
       const touchA = event.touches[0];
       const touchB = event.touches[1];
@@ -621,6 +720,12 @@ export function usePdfViewerInteractions({
         pendingBarToggleTimerRef.current = null;
       }
       if (wheelIdleTimer) clearTimeout(wheelIdleTimer);
+      if (edgeIndicatorClearTimer) {
+        clearTimeout(edgeIndicatorClearTimer);
+        edgeIndicatorClearTimer = null;
+      }
+      lastEmittedEdge = null;
+      setPageOverscroll(null);
       if (pinch) {
         clearPinchStageStyle(pinch.stageEl);
         pinch = null;
@@ -661,4 +766,6 @@ export function usePdfViewerInteractions({
     setZoomToRef,
     isTouchSelecting,
   ]);
+
+  return { pageOverscroll };
 }

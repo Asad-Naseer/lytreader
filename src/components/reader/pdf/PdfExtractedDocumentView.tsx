@@ -104,7 +104,7 @@ const findParagraphAnchorOffsetInColumn = (
     if (!item || !node || node.nodeType !== Node.TEXT_NODE) continue;
     const textNode = node as Text;
     const range = span.ownerDocument.createRange();
-    range.selectNodeContents(span);
+    range.selectNodeContents(textNode);
     const lineRects = Array.from(range.getClientRects());
     for (const lineRect of lineRects) {
       if (lineRect.width <= 0.1 || lineRect.height <= 0.1) continue;
@@ -117,22 +117,29 @@ const findParagraphAnchorOffsetInColumn = (
       ) {
         continue;
       }
-      if (lineRect.bottom <= fragmentRect.top - 2 || lineRect.top >= fragmentRect.bottom + 2) {
+      if (
+        lineRect.bottom <= fragmentRect.top - 2 ||
+        lineRect.top >= fragmentRect.bottom + 2
+      ) {
         continue;
       }
       let offset = item.start;
       if (lineRects.length > 1 && textNode.data.length > 0) {
-        // A single text item can fragment across columns; map the first
-        // character on this visual line back to its text offset.
+        const charRange = span.ownerDocument.createRange();
         for (let i = 0; i < textNode.data.length; i++) {
-          const charRange = span.ownerDocument.createRange();
           charRange.setStart(textNode, i);
           charRange.setEnd(textNode, i + 1);
           const charRect = charRange.getClientRects()[0];
-          if (!charRect || (charRect.width <= 0.05 && charRect.height <= 0.05)) {
+          if (
+            !charRect ||
+            (charRect.width <= 0.05 && charRect.height <= 0.05)
+          ) {
             continue;
           }
-          if (charRect.right <= colLeft - 1 || charRect.left >= colRight + 1) {
+          if (
+            charRect.right <= colLeft - 1 ||
+            charRect.left >= colRight + 1
+          ) {
             continue;
           }
           if (
@@ -326,6 +333,9 @@ function PdfExtractedDocumentView({
     start: 1,
     end: 1,
   });
+  const [pagedPrefixHeight, setPagedPrefixHeightState] = useState(0);
+  const pagedPrefixHeightRef = useRef(0);
+  const pagedPagePhasesRef = useRef<Map<number, number>>(new Map());
   const [scrollRange, setScrollRange] = useState<{ start: number; end: number }>(
     { start: 1, end: 4 },
   );
@@ -346,7 +356,17 @@ function PdfExtractedDocumentView({
   const registryRef = useRef(registry);
   const currentAnchorRef = useRef<PdfPointAnchor>({ page: 1, offset: 0 });
   const pinnedPagedAnchorRef = useRef<PdfPointAnchor | null>(null);
+  const previousReadingModeRef = useRef<ReadingMode>(readingMode);
+  const pendingPagedEntryFromScrolledRef = useRef(false);
+  const pagedEntrySourceScrolledAnchorRef = useRef<PdfPointAnchor | null>(null);
+  const pagedEntryDisplayedAnchorRef = useRef<PdfPointAnchor | null>(null);
+  const pagedEntryNavigateFlagRef = useRef(false);
+  const pendingScrolledRoundTripRef = useRef<{
+    source: PdfPointAnchor;
+    displayed: PdfPointAnchor;
+  } | null>(null);
   const pinnedReapplyIdRef = useRef(0);
+  const allowPinnedSyncReflowRef = useRef(false);
   const lastReportedKeyRef = useRef("");
   const scrollRafRef = useRef<number | null>(null);
   const isDoublePageRef = useRef(isDoublePage);
@@ -359,6 +379,8 @@ function PdfExtractedDocumentView({
   const layoutVersion = `${textSizePercent}:${textStatus}:${readingMode}${isDoublePage ? ":double" : ""}`;
   const navTokenRef = useRef(0);
   const navigationInFlightRef = useRef(false);
+  const pagedTurnChainRef = useRef<Promise<boolean>>(Promise.resolve(false));
+  const pagedTurnEpochRef = useRef(0);
   const snapshotKey = bookId ? getPdfPagedViewSnapshotKey(bookId) : "";
   const scrolledSnapshotKey = bookId
     ? getPdfScrolledViewSnapshotKey(bookId)
@@ -391,6 +413,25 @@ function PdfExtractedDocumentView({
   const pagedForwardStackRef = useRef<PdfPagedViewSnapshot[]>([]);
 
   useLayoutEffect(() => {
+    if (previousReadingModeRef.current !== readingMode) {
+      const previousMode = previousReadingModeRef.current;
+      previousReadingModeRef.current = readingMode;
+      if (previousMode === "scrolled" && readingMode === "paginated") {
+        pendingPagedEntryFromScrolledRef.current = true;
+        pendingScrolledRoundTripRef.current = null;
+      } else if (previousMode === "paginated" && readingMode === "scrolled") {
+        const source = pagedEntrySourceScrolledAnchorRef.current;
+        const displayed = pagedEntryDisplayedAnchorRef.current;
+        pendingScrolledRoundTripRef.current =
+          source && displayed && !pagedEntryNavigateFlagRef.current
+            ? { source: { ...source }, displayed: { ...displayed } }
+            : null;
+        pagedEntrySourceScrolledAnchorRef.current = null;
+        pagedEntryDisplayedAnchorRef.current = null;
+        pagedEntryNavigateFlagRef.current = false;
+        pendingPagedEntryFromScrolledRef.current = false;
+      }
+    }
     sessionRef.current = session;
     numPagesRef.current = numPages;
     onPositionChangeRef.current = onPositionChange;
@@ -411,6 +452,14 @@ function PdfExtractedDocumentView({
     };
     pagedRangeRef.current = initialPagedRange;
     setPagedRange(initialPagedRange);
+    pagedPrefixHeightRef.current = 0;
+    setPagedPrefixHeightState(0);
+    pagedPagePhasesRef.current.clear();
+    pendingPagedEntryFromScrolledRef.current = false;
+    pagedEntrySourceScrolledAnchorRef.current = null;
+    pagedEntryDisplayedAnchorRef.current = null;
+    pagedEntryNavigateFlagRef.current = false;
+    pendingScrolledRoundTripRef.current = null;
     const initialEnd = Math.min(total, 4);
     const initialRange = { start: 1, end: Math.max(1, initialEnd) };
     scrollRangeRef.current = initialRange;
@@ -419,6 +468,8 @@ function PdfExtractedDocumentView({
     setPageCount(1);
     pinnedPagedAnchorRef.current = null;
     navTokenRef.current += 1;
+    pagedTurnEpochRef.current += 1;
+    pagedTurnChainRef.current = Promise.resolve(false);
     navigationInFlightRef.current = false;
     pagedSnapshotRef.current = null;
     snapshotLoadRef.current = null;
@@ -443,6 +494,7 @@ function PdfExtractedDocumentView({
   useEffect(() => {
     pagedBackStackRef.current = [];
     pagedForwardStackRef.current = [];
+    pagedPagePhasesRef.current.clear();
   }, [box.height, box.width, isDoublePage, readingMode, textSizePercent]);
 
   useLayoutEffect(() => {
@@ -580,6 +632,18 @@ function PdfExtractedDocumentView({
         maxColumn,
       );
       const range = pagedRangeRef.current;
+      const pagePhases: Record<string, number> = {};
+      for (const [page, phase] of pagedPagePhasesRef.current) {
+        if (
+          Number.isFinite(page) &&
+          page >= 1 &&
+          Number.isFinite(phase) &&
+          phase >= 0
+        ) {
+          pagePhases[String(Math.round(page))] =
+            Math.round(phase * 100) / 100;
+        }
+      }
       return {
         version: 1,
         anchor: { page: targetAnchor.page, offset: targetAnchor.offset },
@@ -590,6 +654,9 @@ function PdfExtractedDocumentView({
         width,
         height,
         textSizePercent,
+        prefixHeight: pagedPrefixHeightRef.current,
+        pagePhases:
+          Object.keys(pagePhases).length > 0 ? pagePhases : undefined,
       };
     },
     [getColsPerSpread, scrollElRef, textSizePercent],
@@ -611,6 +678,17 @@ function PdfExtractedDocumentView({
         .catch(() => {});
     },
     [capturePagedViewSnapshot, snapshotKey],
+  );
+
+  const savePagedSnapshotRef = useRef(savePagedSnapshot);
+  savePagedSnapshotRef.current = savePagedSnapshot;
+  useEffect(
+    () => () => {
+      if (readingModeRef.current === "paginated") {
+        savePagedSnapshotRef.current(currentAnchorRef.current);
+      }
+    },
+    [],
   );
 
   const loadScrolledSnapshot =
@@ -927,6 +1005,42 @@ function PdfExtractedDocumentView({
         const best = candidates[0];
         return { page: best.page, offset: best.offset };
       }
+      // Fallback for columns whose visible page has no text or figure (for
+      // example a blank/cover page): use the page section fragment itself so
+      // the reported anchor never sticks to a stale page from before a turn.
+      let pageFallback: { column: number; top: number; page: number } | null =
+        null;
+      const pageEls = viewer.querySelectorAll<HTMLElement>(
+        "[data-pdf-text-page]",
+      );
+      for (const pageEl of pageEls) {
+        const pageNumber = Number(pageEl.dataset.pdfPageNumber);
+        if (!Number.isFinite(pageNumber)) continue;
+        const rects = pageEl.getClientRects();
+        for (let i = 0; i < rects.length; i++) {
+          const rect = rects[i];
+          if (rect.width <= 0.5 || rect.height <= 0.5) continue;
+          if (rect.bottom <= columnTop + 0.5 || rect.top >= columnBottom - 0.5) {
+            continue;
+          }
+          const column = getPdfPagedColumnForRect(
+            rect,
+            trackRect,
+            geometry,
+            totalColumns,
+          );
+          if (column < start || column >= wantedEnd) continue;
+          const top = Math.max(rect.top, columnTop);
+          if (
+            !pageFallback ||
+            column < pageFallback.column ||
+            (column === pageFallback.column && top < pageFallback.top - 0.5)
+          ) {
+            pageFallback = { column, top, page: pageNumber };
+          }
+        }
+      }
+      if (pageFallback) return { page: pageFallback.page, offset: 0 };
       const fallbackPage = clamp(
         pagedPageRef.current || currentAnchorRef.current.page,
         1,
@@ -1046,6 +1160,92 @@ function PdfExtractedDocumentView({
     },
     [],
   );
+
+  const setPagedPrefixHeight = useCallback(
+    (nextHeight: number) => {
+      const height = Number.isFinite(nextHeight)
+        ? Math.max(0, Math.round(nextHeight * 100) / 100)
+        : 0;
+      if (Math.abs(height - pagedPrefixHeightRef.current) < 0.01) return;
+      pagedPrefixHeightRef.current = height;
+      setPagedPrefixHeightState(height);
+    },
+    [],
+  );
+
+  const getPagedColumnTop = useCallback((): number => {
+    const viewer = scrollElRef.current;
+    if (!viewer) return 0;
+    return viewer.getBoundingClientRect().top + PDF_PAGED_PAD_TOP;
+  }, [scrollElRef]);
+
+  const getPagedContentHeight = useCallback((): number => {
+    const viewer = scrollElRef.current;
+    if (!viewer) return 1;
+    return getPdfPagedLayoutGeometry(
+      Math.max(1, viewer.clientWidth),
+      Math.max(1, viewer.clientHeight),
+      getColsPerSpread(),
+    ).contentHeight;
+  }, [getColsPerSpread, scrollElRef]);
+
+  const getPageTopPhase = useCallback(
+    (pageElement: HTMLElement | null): number | null => {
+      if (!pageElement) return null;
+      const rects = pageElement.getClientRects();
+      // A page can span multiple columns. Its first fragment is the leftmost
+      // column (not necessarily the one with the smallest top, because the
+      // continuation in the next column starts at the column top).
+      let firstRect: DOMRect | null = null;
+      for (let i = 0; i < rects.length; i++) {
+        const rect = rects[i];
+        if (rect.width <= 0.5 || rect.height <= 0.5) continue;
+        if (
+          !firstRect ||
+          rect.left < firstRect.left - 0.5 ||
+          (Math.abs(rect.left - firstRect.left) <= 0.5 &&
+            rect.top < firstRect.top)
+        ) {
+          firstRect = rect;
+        }
+      }
+      let top: number;
+      if (!firstRect) {
+        const rect = pageElement.getBoundingClientRect();
+        if (rect.width <= 0.5 || rect.height <= 0.5) return null;
+        top = rect.top;
+      } else {
+        top = firstRect.top;
+      }
+      const contentHeight = Math.max(1, getPagedContentHeight());
+      const relative = top - getPagedColumnTop();
+      const phase = ((relative % contentHeight) + contentHeight) % contentHeight;
+      return Math.abs(phase - contentHeight) < 0.5 ? 0 : phase;
+    },
+    [getPagedColumnTop, getPagedContentHeight],
+  );
+
+  const getPreferredPagedPrefix = useCallback((pageNumber: number): number => {
+    const page = Math.max(1, Math.round(pageNumber));
+    return pagedPagePhasesRef.current.get(page) ?? 0;
+  }, []);
+
+  const rememberPagedPagePhases = useCallback(() => {
+    const viewer = scrollElRef.current;
+    if (!viewer) return;
+    const pageEls = viewer.querySelectorAll<HTMLElement>(
+      "[data-pdf-text-page]",
+    );
+    for (let i = 0; i < pageEls.length; i++) {
+      const el = pageEls[i];
+      const pageNumber = Number(el.dataset.pdfPageNumber);
+      if (!Number.isFinite(pageNumber)) continue;
+      const phase = getPageTopPhase(el);
+      if (phase !== null) {
+        pagedPagePhasesRef.current.set(pageNumber, phase);
+      }
+    }
+  }, [getPageTopPhase, scrollElRef]);
 
   const buildPagedWindowAround = useCallback(
     (pageNumber: number, total: number): { start: number; end: number } => {
@@ -1578,90 +1778,108 @@ function PdfExtractedDocumentView({
       const viewer = scrollElRef.current;
       const track = trackRef.current;
       if (!viewer || !track) return null;
-      const pageWidth = Math.max(1, viewer.clientWidth);
-      const pageHeight = Math.max(1, viewer.clientHeight);
-      if (pageWidth <= 0 || pageHeight <= 0) return null;
-      const runtime = await waitForRuntime(pageNumber, timeoutMs);
-      if (!runtime) return null;
-      const pageEl =
-        knownPageEl ??
-        viewer.querySelector<HTMLElement>(
-          `[data-pdf-page-number="${pageNumber}"]`,
-        ) ??
-        runtime.pageEl;
-      if (!pageEl) return null;
-      const rect = getPdfPageAnchorRect(runtime, pageEl, offset);
-      const count = Math.max(1, await measurePagedColumnsSettled());
-      if (!rect || rect.width <= 0.1 || rect.height <= 0.1) return 0;
-      const geometry = getPdfPagedLayoutGeometry(
-        pageWidth,
-        pageHeight,
-        getColsPerSpread(),
-      );
-      return getPdfPagedColumnForRect(
-        rect,
-        track.getBoundingClientRect(),
-        geometry,
-        count,
-      );
+      const deadline = performance.now() + timeoutMs;
+      while (true) {
+        const pageWidth = Math.max(1, viewer.clientWidth);
+        const pageHeight = Math.max(1, viewer.clientHeight);
+        if (pageWidth <= 0 || pageHeight <= 0) {
+          if (performance.now() >= deadline) return null;
+          await waitFrame();
+          continue;
+        }
+        const registryNow = registryRef.current;
+        const runtime = registryNow.get(pageNumber);
+        if (!runtime) {
+          if (performance.now() >= deadline) return null;
+          await waitFrame();
+          continue;
+        }
+        const pageEl =
+          (knownPageEl?.isConnected ? knownPageEl : null) ??
+          viewer.querySelector<HTMLElement>(
+            `[data-pdf-page-number="${pageNumber}"]`,
+          ) ??
+          (runtime.pageEl?.isConnected ? runtime.pageEl : null);
+        if (!pageEl) {
+          if (performance.now() >= deadline) return null;
+          await waitFrame();
+          continue;
+        }
+        const count = Math.max(1, await measurePagedColumnsSettled());
+        const rect = getPdfPageAnchorRect(runtime, pageEl, offset);
+        if (rect && rect.width > 0.1 && rect.height > 0.1) {
+          const geometry = getPdfPagedLayoutGeometry(
+            pageWidth,
+            pageHeight,
+            getColsPerSpread(),
+          );
+          return getPdfPagedColumnForRect(
+            rect,
+            track.getBoundingClientRect(),
+            geometry,
+            count,
+          );
+        }
+        if (performance.now() >= deadline) return null;
+        await waitFrame();
+      }
     },
-    [
-      getColsPerSpread,
-      measurePagedColumnsSettled,
-      scrollElRef,
-      waitForRuntime,
-    ],
+    [getColsPerSpread, measurePagedColumnsSettled, scrollElRef],
   );
 
-  const reapplyPinnedPagedAnchor = useCallback(() => {
-    const anchor = pinnedPagedAnchorRef.current;
-    const viewer = scrollElRef.current;
-    if (
-      !anchor ||
-      !viewer ||
-      readingModeRef.current !== "paginated" ||
-      navigationInFlightRef.current
-    ) {
-      return;
-    }
-    const reapplyId = ++pinnedReapplyIdRef.current;
-    const token = navTokenRef.current;
-    const applyColumn = (column: number | null) => {
+  const reapplyPinnedPagedAnchor = useCallback(
+    (allowDuringNavigation = false) => {
+      const anchor = pinnedPagedAnchorRef.current;
+      const viewer = scrollElRef.current;
       if (
-        reapplyId !== pinnedReapplyIdRef.current ||
-        token !== navTokenRef.current ||
-        pinnedPagedAnchorRef.current !== anchor ||
+        !anchor ||
+        !viewer ||
         readingModeRef.current !== "paginated" ||
-        navigationInFlightRef.current
+        (navigationInFlightRef.current && !allowDuringNavigation)
       ) {
         return;
       }
-      const currentViewer = scrollElRef.current;
-      if (!currentViewer || column === null) return;
-      const geometry = getPdfPagedLayoutGeometry(
-        Math.max(1, currentViewer.clientWidth),
-        Math.max(1, currentViewer.clientHeight),
-        getColsPerSpread(),
-      );
-      const nextLeft = column * geometry.advance;
-      if (Math.abs(currentViewer.scrollLeft - nextLeft) > 1) {
-        currentViewer.scrollLeft = nextLeft;
-      }
-    };
-    applyColumn(computePagedColumnForAnchorNow(anchor.page, anchor.offset));
-    void (async () => {
-      const column = await locatePagedColumnForAnchor(
-        anchor.page,
-        anchor.offset,
-      );
-      applyColumn(column);
-    })();
-  }, [
-    computePagedColumnForAnchorNow,
-    getColsPerSpread,
-    locatePagedColumnForAnchor,
-    scrollElRef,
-  ]);
+      const reapplyId = ++pinnedReapplyIdRef.current;
+      const token = navTokenRef.current;
+      const applyColumn = (column: number | null) => {
+        if (
+          reapplyId !== pinnedReapplyIdRef.current ||
+          token !== navTokenRef.current ||
+          pinnedPagedAnchorRef.current !== anchor ||
+          readingModeRef.current !== "paginated" ||
+          (navigationInFlightRef.current && !allowDuringNavigation)
+        ) {
+          return;
+        }
+        const currentViewer = scrollElRef.current;
+        if (!currentViewer || column === null) return;
+        const geometry = getPdfPagedLayoutGeometry(
+          Math.max(1, currentViewer.clientWidth),
+          Math.max(1, currentViewer.clientHeight),
+          getColsPerSpread(),
+        );
+        const nextLeft = column * geometry.advance;
+        if (Math.abs(currentViewer.scrollLeft - nextLeft) > 1) {
+          currentViewer.scrollLeft = nextLeft;
+        }
+      };
+      applyColumn(computePagedColumnForAnchorNow(anchor.page, anchor.offset));
+      if (allowDuringNavigation) return;
+      void (async () => {
+        const column = await locatePagedColumnForAnchor(
+          anchor.page,
+          anchor.offset,
+        );
+        applyColumn(column);
+      })();
+    },
+    [
+      computePagedColumnForAnchorNow,
+      getColsPerSpread,
+      locatePagedColumnForAnchor,
+      scrollElRef,
+    ],
+  );
 
   const restorePagedViewSnapshot = useCallback(
     async (
@@ -1676,17 +1894,54 @@ function PdfExtractedDocumentView({
         page: clamp(Math.round(snapshot.anchor.page), 1, total),
         offset: Math.max(0, Math.floor(snapshot.anchor.offset)),
       };
-      const start = clamp(Math.round(snapshot.rangeStart), 1, total);
-      const end = clamp(
-        Math.max(Math.round(snapshot.rangeEnd), anchor.page),
+      let start = clamp(Math.round(snapshot.rangeStart), 1, total);
+      let end = clamp(
+        Math.max(Math.round(snapshot.rangeEnd), start),
         start,
         total,
       );
+      const currentContentHeight = Math.max(1, getPagedContentHeight());
+      const width = Math.max(1, viewer.clientWidth);
+      const height = Math.max(1, viewer.clientHeight);
+      const cols = getColsPerSpread();
+      const geometryMatches =
+        Math.abs(width - snapshot.width) <= 1 &&
+        Math.abs(height - snapshot.height) <= 1 &&
+        snapshot.cols === cols &&
+        snapshot.textSizePercent === textSizePercent;
+      let rangeAdjusted = false;
+      if (start > anchor.page || end < anchor.page) {
+        const around = buildPagedWindowAround(anchor.page, total);
+        start = around.start;
+        end = around.end;
+        rangeAdjusted = true;
+      }
       if (pagedPageRef.current !== anchor.page) {
         pagedPageRef.current = anchor.page;
         setPagedPage(anchor.page);
       }
+      if (!rangeAdjusted && geometryMatches && snapshot.pagePhases) {
+        for (const [key, value] of Object.entries(snapshot.pagePhases)) {
+          const page = Number(key);
+          if (
+            Number.isFinite(page) &&
+            page >= 1 &&
+            Number.isFinite(value) &&
+            value >= 0
+          ) {
+            pagedPagePhasesRef.current.set(Math.round(page), value);
+          }
+        }
+      }
+      const savedPrefix =
+        !rangeAdjusted &&
+        typeof snapshot.prefixHeight === "number" &&
+        Number.isFinite(snapshot.prefixHeight) &&
+        snapshot.prefixHeight >= 0
+          ? snapshot.prefixHeight % currentContentHeight
+          : getPreferredPagedPrefix(start);
       applyPagedRange({ start, end });
+      setPagedPrefixHeight(savedPrefix);
       const rendered = await waitForPagedRangeRendered(
         start,
         end,
@@ -1704,33 +1959,27 @@ function PdfExtractedDocumentView({
         // Ignore font loading errors
       }
       if (token !== navTokenRef.current) return false;
-      const width = Math.max(1, viewer.clientWidth);
-      const height = Math.max(1, viewer.clientHeight);
-      const cols = getColsPerSpread();
+      rememberPagedPagePhases();
       const count = await measurePagedColumnsSettled();
       if (token !== navTokenRef.current) return false;
-      const geometryMatches =
-        Math.abs(width - snapshot.width) <= 1 &&
-        Math.abs(height - snapshot.height) <= 1 &&
-        snapshot.cols === cols &&
-        snapshot.textSizePercent === textSizePercent;
-      let targetColumn: number | null = null;
-      if (
-        geometryMatches &&
-        snapshot.leftColumn >= 0 &&
-        snapshot.leftColumn < count
-      ) {
-        targetColumn = snapshot.leftColumn;
-      }
-      if (targetColumn === null) {
-        targetColumn = await locatePagedColumnForAnchor(
-          anchor.page,
-          anchor.offset,
-          undefined,
-          timeoutMs,
-        );
-      }
+      let targetColumn = await locatePagedColumnForAnchor(
+        anchor.page,
+        anchor.offset,
+        undefined,
+        timeoutMs,
+      );
       if (token !== navTokenRef.current) return false;
+      if (targetColumn === null) {
+        if (
+          geometryMatches &&
+          snapshot.leftColumn >= 0 &&
+          snapshot.leftColumn < count
+        ) {
+          targetColumn = snapshot.leftColumn;
+        } else {
+          targetColumn = 0;
+        }
+      }
       if (targetColumn === null) targetColumn = 0;
       await ensurePagedCoverageForSpread(targetColumn, timeoutMs, token);
       if (token !== navTokenRef.current) return false;
@@ -1738,22 +1987,29 @@ function PdfExtractedDocumentView({
       targetColumn = clamp(targetColumn, 0, Math.max(0, settledCount - 1));
       await setPagedScrollColumn(targetColumn, token);
       if (token !== navTokenRef.current) return false;
-      pinnedPagedAnchorRef.current = anchor;
-      currentAnchorRef.current = anchor;
+      const displayedAnchor = computePagedAnchorForColumn(targetColumn);
+      pinnedPagedAnchorRef.current = displayedAnchor;
+      currentAnchorRef.current = displayedAnchor;
       lastReportedKeyRef.current = "";
-      emitPosition(anchor);
-      savePagedSnapshot(anchor);
+      emitPosition(displayedAnchor);
+      savePagedSnapshot(displayedAnchor);
       return true;
     },
     [
       applyPagedRange,
+      buildPagedWindowAround,
+      computePagedAnchorForColumn,
       emitPosition,
       ensurePagedCoverageForSpread,
       getColsPerSpread,
+      getPagedContentHeight,
+      getPreferredPagedPrefix,
       locatePagedColumnForAnchor,
       measurePagedColumnsSettled,
+      rememberPagedPagePhases,
       savePagedSnapshot,
       scrollElRef,
+      setPagedPrefixHeight,
       setPagedScrollColumn,
       textSizePercent,
       waitForPagedRangeRendered,
@@ -1848,13 +2104,30 @@ function PdfExtractedDocumentView({
       const viewer = scrollElRef.current;
       if (!viewer) return;
       const total = Math.max(1, numPagesRef.current);
-      const pageNumber = clamp(Math.round(rawAnchor.page), 1, total);
-      const anchor: PdfPointAnchor = {
+      let pageNumber = clamp(Math.round(rawAnchor.page), 1, total);
+      let anchor: PdfPointAnchor = {
         page: pageNumber,
         offset: Math.max(0, Math.floor(rawAnchor.offset)),
       };
+      if (readingModeRef.current !== "paginated") {
+        const roundTrip = pendingScrolledRoundTripRef.current;
+        pendingScrolledRoundTripRef.current = null;
+        if (roundTrip && isSamePdfPointAnchor(anchor, roundTrip.displayed)) {
+          pageNumber = clamp(Math.round(roundTrip.source.page), 1, total);
+          anchor = {
+            page: pageNumber,
+            offset: Math.max(0, Math.floor(roundTrip.source.offset)),
+          };
+        }
+      }
 
       if (readingModeRef.current === "paginated") {
+        const enteredFromScrolled =
+          pendingPagedEntryFromScrolledRef.current;
+        pendingPagedEntryFromScrolledRef.current = false;
+        if (!enteredFromScrolled) {
+          pagedEntryNavigateFlagRef.current = true;
+        }
         const token = ++navTokenRef.current;
         navigationInFlightRef.current = true;
         const keepVisible = opts?.keepVisible === true;
@@ -1882,7 +2155,16 @@ function PdfExtractedDocumentView({
             }
           }
           if (!handled) {
+            const rangeBefore = pagedRangeRef.current;
             showPagedPage(pageNumber);
+            if (
+              pagedRangeRef.current.start !== rangeBefore.start ||
+              pagedRangeRef.current.end !== rangeBefore.end
+            ) {
+              setPagedPrefixHeight(
+                getPreferredPagedPrefix(pagedRangeRef.current.start),
+              );
+            }
             const targetPage = await waitForTargetPage(
               pageNumber,
               PAGED_RESTORE_TIMEOUT_MS,
@@ -1968,15 +2250,23 @@ function PdfExtractedDocumentView({
             column = clamp(column, 0, Math.max(0, settledCount - 1));
             await setPagedScrollColumn(column, token);
             if (token !== navTokenRef.current) return;
-            pinnedPagedAnchorRef.current = anchor;
-            currentAnchorRef.current = anchor;
+            const displayedAnchor = computePagedAnchorForColumn(column);
+            pinnedPagedAnchorRef.current = displayedAnchor;
+            currentAnchorRef.current = displayedAnchor;
             lastReportedKeyRef.current = "";
-            emitPosition(anchor);
-            savePagedSnapshot(anchor);
+            emitPosition(displayedAnchor);
+            savePagedSnapshot(displayedAnchor);
           }
         } finally {
           if (token === navTokenRef.current) {
             navigationInFlightRef.current = false;
+            if (enteredFromScrolled) {
+              pagedEntrySourceScrolledAnchorRef.current = { ...anchor };
+              pagedEntryDisplayedAnchorRef.current = {
+                ...currentAnchorRef.current,
+              };
+              pagedEntryNavigateFlagRef.current = false;
+            }
           }
         }
         return;
@@ -2084,9 +2374,11 @@ function PdfExtractedDocumentView({
       }
     },
     [
+      computePagedAnchorForColumn,
       emitPosition,
       ensurePagedCoverageForSpread,
       getColsPerSpread,
+      getPreferredPagedPrefix,
       loadPagedSnapshot,
       loadScrolledSnapshot,
       locatePagedColumnForAnchor,
@@ -2096,6 +2388,7 @@ function PdfExtractedDocumentView({
       savePagedSnapshot,
       scheduleScrolledSnapshotSave,
       scrollElRef,
+      setPagedPrefixHeight,
       setPagedScrollColumn,
       showPagedPage,
       syncScrolledRange,
@@ -2108,50 +2401,85 @@ function PdfExtractedDocumentView({
 
   const trimPagedWindowStart = useCallback(async () => {
     if (readingModeRef.current !== "paginated") return;
+    const viewer = scrollElRef.current;
+    if (!viewer) return;
     const range = pagedRangeRef.current;
     const size = range.end - range.start + 1;
     const limit = PAGED_TRIM_WINDOW_SIZE;
     if (size <= limit) return;
-    const anchor = pinnedPagedAnchorRef.current ?? currentAnchorRef.current;
+    const anchor = currentAnchorRef.current;
     const remove = Math.min(
       size - limit,
-      Math.max(0, anchor.page - range.start - 1),
+      Math.max(0, anchor.page - range.start - PAGED_WINDOW_BEHIND),
     );
     if (remove <= 0) return;
+    const newStart = range.start + remove;
+    const keptPageEl = viewer.querySelector<HTMLElement>(
+      `[data-pdf-page-number="${newStart}"]`,
+    );
+    rememberPagedPagePhases();
+    const keptPhase = getPageTopPhase(keptPageEl);
+    if (keptPhase === null) return;
     const token = navTokenRef.current;
-    applyPagedRange({ start: range.start + remove, end: range.end });
-    await waitAnimationFrames(2);
-    if (token !== navTokenRef.current) return;
-    const column = await locatePagedColumnForAnchor(anchor.page, anchor.offset);
-    if (token !== navTokenRef.current) return;
-    let nextAnchor = anchor;
+    // Replace the removed pages by a spacer matching the kept page's old
+    // column phase. Column breaks for everything from newStart onward remain
+    // identical, so trimming never shifts or skips the visible content.
+    pinnedPagedAnchorRef.current = anchor;
+    allowPinnedSyncReflowRef.current = true;
+    setPagedPrefixHeight(keptPhase);
+    applyPagedRange({ start: newStart, end: range.end });
+    const rendered = await waitForPagedRangeRendered(
+      newStart,
+      range.end,
+      PAGED_NAV_TIMEOUT_MS,
+      token,
+    );
+    if (token !== navTokenRef.current) {
+      allowPinnedSyncReflowRef.current = false;
+      return;
+    }
+    if (!rendered) {
+      allowPinnedSyncReflowRef.current = false;
+      return;
+    }
+    await waitAnimationFrames(1);
+    if (token !== navTokenRef.current) {
+      allowPinnedSyncReflowRef.current = false;
+      return;
+    }
+    allowPinnedSyncReflowRef.current = false;
+    const count = Math.max(1, measurePagedColumns());
+    const column = computePagedColumnForAnchorNow(anchor.page, anchor.offset);
     if (column !== null) {
-      const count = await measurePagedColumnsSettled();
-      if (token !== navTokenRef.current) return;
+      const geometry = getPdfPagedLayoutGeometry(
+        Math.max(1, viewer.clientWidth),
+        Math.max(1, viewer.clientHeight),
+        getColsPerSpread(),
+      );
       const targetColumn = clamp(column, 0, Math.max(0, count - 1));
-      const scrolled = await setPagedScrollColumn(targetColumn, token);
-      if (token !== navTokenRef.current) return;
-      if (scrolled) {
-        // Trimming earlier pages from the window reflows content; re-report
-        // the first content of the displayed spread so the footer page and
-        // saved anchor stay in sync with what is actually visible.
-        nextAnchor = computePagedAnchorForColumn(targetColumn);
+      const targetLeft = Math.max(0, targetColumn * geometry.advance);
+      viewer.scrollTop = 0;
+      if (Math.abs(viewer.scrollLeft - targetLeft) > 1) {
+        viewer.scrollLeft = targetLeft;
       }
     }
-    if (token !== navTokenRef.current) return;
-    pinnedPagedAnchorRef.current = nextAnchor;
-    currentAnchorRef.current = nextAnchor;
+    pinnedPagedAnchorRef.current = anchor;
+    currentAnchorRef.current = anchor;
     lastReportedKeyRef.current = "";
-    emitPosition(nextAnchor);
-    savePagedSnapshot(nextAnchor);
+    emitPosition(anchor);
+    savePagedSnapshot(anchor);
   }, [
     applyPagedRange,
-    computePagedAnchorForColumn,
+    computePagedColumnForAnchorNow,
     emitPosition,
-    locatePagedColumnForAnchor,
-    measurePagedColumnsSettled,
+    getColsPerSpread,
+    getPageTopPhase,
+    measurePagedColumns,
+    rememberPagedPagePhases,
     savePagedSnapshot,
-    setPagedScrollColumn,
+    scrollElRef,
+    setPagedPrefixHeight,
+    waitForPagedRangeRendered,
   ]);
 
   const handle: PdfDocumentHandle = useMemo(
@@ -2159,6 +2487,7 @@ function PdfExtractedDocumentView({
       goToPage: async (pageNumber, opts) => {
         pagedBackStackRef.current = [];
         pagedForwardStackRef.current = [];
+        pagedTurnEpochRef.current += 1;
         await goToAnchorInternal({
           page: pageNumber,
           offset: opts?.offset ?? 0,
@@ -2167,19 +2496,29 @@ function PdfExtractedDocumentView({
       goToAnchor: async (anchor, opts) => {
         pagedBackStackRef.current = [];
         pagedForwardStackRef.current = [];
+        pagedTurnEpochRef.current += 1;
         await goToAnchorInternal(anchor, opts);
       },
       turnPage: async (dir) => {
         const viewer = scrollElRef.current;
         if (!viewer) return false;
         if (readingModeRef.current === "paginated") {
-          const token = ++navTokenRef.current;
-          navigationInFlightRef.current = true;
-          const startSnapshot = capturePagedViewSnapshot(
-            currentAnchorRef.current,
-          );
-          try {
-            const cols = getColsPerSpread();
+          const epoch = pagedTurnEpochRef.current;
+          const run = async (): Promise<boolean> => {
+            if (
+              epoch !== pagedTurnEpochRef.current ||
+              readingModeRef.current !== "paginated" ||
+              !scrollElRef.current
+            ) {
+              return false;
+            }
+            const token = ++navTokenRef.current;
+            navigationInFlightRef.current = true;
+            const startSnapshot = capturePagedViewSnapshot(
+              currentAnchorRef.current,
+            );
+            try {
+              const cols = getColsPerSpread();
             let count = await measurePagedColumnsSettled();
             if (token !== navTokenRef.current) return false;
             const getCurrentLeftColumn = () => {
@@ -2195,9 +2534,18 @@ function PdfExtractedDocumentView({
               );
             };
             const adoptColumn = async (target: number) => {
-              const startColumn = clamp(target, 0, Math.max(0, count - 1));
-              await setPagedScrollColumn(startColumn, token);
+              const freshCount = Math.max(
+                1,
+                await measurePagedColumnsSettled(),
+              );
               if (token !== navTokenRef.current) return false;
+              const startColumn = clamp(
+                target,
+                0,
+                Math.max(0, freshCount - 1),
+              );
+              const scrolled = await setPagedScrollColumn(startColumn, token);
+              if (!scrolled || token !== navTokenRef.current) return false;
               const anchor = computePagedAnchorForColumn(startColumn);
               pinnedPagedAnchorRef.current = anchor;
               currentAnchorRef.current = anchor;
@@ -2229,8 +2577,6 @@ function PdfExtractedDocumentView({
               const target = startColumn + cols;
               if (target >= count) {
                 const total = Math.max(1, numPagesRef.current);
-                pinnedPagedAnchorRef.current =
-                  computePagedAnchorForColumn(startColumn);
                 let attempts = 0;
                 while (
                   target >= count &&
@@ -2245,6 +2591,7 @@ function PdfExtractedDocumentView({
                   if (token !== navTokenRef.current) return false;
                   if (!extended) break;
                   count = await measurePagedColumnsSettled();
+                  if (token !== navTokenRef.current) return false;
                   attempts += 1;
                 }
                 if (target >= count) return false;
@@ -2256,6 +2603,7 @@ function PdfExtractedDocumentView({
               );
               if (token !== navTokenRef.current) return false;
               count = await measurePagedColumnsSettled();
+              if (token !== navTokenRef.current) return false;
               if (target >= count) return false;
               const adopted = await adoptColumn(target);
               if (adopted) {
@@ -2284,32 +2632,43 @@ function PdfExtractedDocumentView({
               return false;
             }
             const startColumn = getCurrentLeftColumn();
-            if (startColumn > 0) {
+            const range = pagedRangeRef.current;
+            const backTargetColumn = startColumn - cols;
+            // Do not expose a trimmed window's first column when it starts
+            // with a blank phase spacer; prepend the previous pages instead so
+            // the backward step lands on a full column of text.
+            const canAdoptBackColumn =
+              startColumn > 0 &&
+              backTargetColumn >= 0 &&
+              (backTargetColumn > 0 ||
+                range.start <= 1 ||
+                pagedPrefixHeightRef.current <= 0.5);
+            if (canAdoptBackColumn) {
               const adopted = await adoptColumn(
-                Math.max(0, startColumn - cols),
+                Math.max(0, backTargetColumn),
               );
               if (adopted) {
                 pushPagedHistory(pagedForwardStackRef.current, startSnapshot);
               }
               return adopted;
             }
-            const range = pagedRangeRef.current;
             if (range.start <= 1) {
               return startColumn > 0;
             }
-            // Remember the first visible content of the current window so the
-            // prepended pages can be measured against it after reflow.
-            const referenceAnchor = computePagedAnchorForColumn(0);
+            // Prepend earlier pages. Keep the currently displayed anchor as the
+            // reference, then move one spread back from its new column.
+            const referenceAnchor = currentAnchorRef.current;
             let newStart = Math.max(1, range.start - PAGED_EXTEND_BATCH);
-            pinnedPagedAnchorRef.current = null;
+            setPagedPrefixHeight(getPreferredPagedPrefix(newStart));
             applyPagedRange({ start: newStart, end: range.end });
-            await waitForPagedRangeRendered(
+            const prependRendered = await waitForPagedRangeRendered(
               newStart,
               range.end,
               PAGED_NAV_TIMEOUT_MS,
               token,
             );
             if (token !== navTokenRef.current) return false;
+            if (!prependRendered) return false;
             await waitForPagedRangeRuntimes(
               newStart,
               range.start - 1,
@@ -2319,6 +2678,7 @@ function PdfExtractedDocumentView({
             if (token !== navTokenRef.current) return false;
             await waitAnimationFrames(2);
             count = await measurePagedColumnsSettled();
+            if (token !== navTokenRef.current) return false;
             let referenceColumn = await locatePagedColumnForAnchor(
               referenceAnchor.page,
               referenceAnchor.offset,
@@ -2335,20 +2695,24 @@ function PdfExtractedDocumentView({
             }
             let attempts = 0;
             while (
-              referenceColumn < cols &&
               newStart > 1 &&
-              attempts < 8
+              attempts < 8 &&
+              (referenceColumn < cols ||
+                (referenceColumn === cols &&
+                  pagedPrefixHeightRef.current > 0.5))
             ) {
               const prevStart = newStart;
               newStart = Math.max(1, newStart - 1);
+              setPagedPrefixHeight(getPreferredPagedPrefix(newStart));
               applyPagedRange({ start: newStart, end: range.end });
-              await waitForPagedRangeRendered(
+              const rendered = await waitForPagedRangeRendered(
                 newStart,
                 range.end,
                 PAGED_NAV_TIMEOUT_MS,
                 token,
               );
               if (token !== navTokenRef.current) return false;
+              if (!rendered) return false;
               await waitForPagedRangeRuntimes(
                 newStart,
                 prevStart - 1,
@@ -2358,6 +2722,7 @@ function PdfExtractedDocumentView({
               if (token !== navTokenRef.current) return false;
               await waitAnimationFrames(2);
               count = await measurePagedColumnsSettled();
+              if (token !== navTokenRef.current) return false;
               const nextRef = await locatePagedColumnForAnchor(
                 referenceAnchor.page,
                 referenceAnchor.offset,
@@ -2376,34 +2741,22 @@ function PdfExtractedDocumentView({
             }
             const limit = PAGED_TRIM_WINDOW_SIZE;
             if (range.end - newStart + 1 > limit) {
-              const end = Math.max(
-                referenceAnchor.page,
-                newStart + limit - 1,
+              const end = Math.min(
+                range.end,
+                Math.max(referenceAnchor.page, newStart + limit - 1),
               );
               applyPagedRange({ start: newStart, end });
-              await waitForPagedRangeRendered(
+              const rendered = await waitForPagedRangeRendered(
                 newStart,
                 end,
                 PAGED_NAV_TIMEOUT_MS,
                 token,
               );
               if (token !== navTokenRef.current) return false;
+              if (!rendered) return false;
               await waitAnimationFrames(2);
               count = await measurePagedColumnsSettled();
-              const nextRef = await locatePagedColumnForAnchor(
-                referenceAnchor.page,
-                referenceAnchor.offset,
-                undefined,
-                PAGED_NAV_TIMEOUT_MS,
-              );
               if (token !== navTokenRef.current) return false;
-              referenceColumn =
-                nextRef ??
-                computePagedColumnForAnchorNow(
-                  referenceAnchor.page,
-                  referenceAnchor.offset,
-                ) ??
-                referenceColumn;
             }
             const target = Math.max(0, referenceColumn - cols);
             const adopted = await adoptColumn(target);
@@ -2412,10 +2765,20 @@ function PdfExtractedDocumentView({
             }
             return adopted;
           } finally {
-            if (token === navTokenRef.current) {
-              navigationInFlightRef.current = false;
+              if (token === navTokenRef.current) {
+                navigationInFlightRef.current = false;
+              }
             }
-          }
+          };
+          const next = pagedTurnChainRef.current
+            .catch(() => false)
+            .then(run, run)
+            .then((result) => {
+              if (result) pagedEntryNavigateFlagRef.current = true;
+              return result;
+            });
+          pagedTurnChainRef.current = next.catch(() => false);
+          return next;
         }
         const total = Math.max(1, numPagesRef.current);
         const current = computeTopAnchor().page;
@@ -2532,6 +2895,7 @@ function PdfExtractedDocumentView({
       ensurePagedCoverageForSpread,
       extendPagedRangeForward,
       getColsPerSpread,
+      getPreferredPagedPrefix,
       goToAnchorInternal,
       locatePagedColumnForAnchor,
       measurePagedColumns,
@@ -2539,6 +2903,7 @@ function PdfExtractedDocumentView({
       restorePagedViewSnapshot,
       savePagedSnapshot,
       scrollElRef,
+      setPagedPrefixHeight,
       setPagedScrollColumn,
       trimPagedWindowStart,
       waitForPagedRangeRendered,
@@ -2546,7 +2911,7 @@ function PdfExtractedDocumentView({
     ],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     apiRef.current = handle;
     return () => {
       if (apiRef.current === handle) apiRef.current = null;
@@ -2624,10 +2989,15 @@ function PdfExtractedDocumentView({
     if (readingMode === "paginated") {
       if (box.width <= 0 || box.height <= 0) return;
       measurePagedColumns();
-      if (navigationInFlightRef.current) return;
-      if (pinnedPagedAnchorRef.current) {
-        reapplyPinnedPagedAnchor();
+      const allowDuringNav = allowPinnedSyncReflowRef.current;
+      if (allowDuringNav) allowPinnedSyncReflowRef.current = false;
+      if (
+        pinnedPagedAnchorRef.current &&
+        (!navigationInFlightRef.current || allowDuringNav)
+      ) {
+        reapplyPinnedPagedAnchor(allowDuringNav);
       }
+      if (navigationInFlightRef.current) return;
       // Clamp scroll to a valid column start after reflow.
       const cols = getColsPerSpread();
       const { advance } = getPdfPagedLayoutGeometry(
@@ -2664,28 +3034,6 @@ function PdfExtractedDocumentView({
     scrollElRef,
     textStatus,
   ]);
-
-  useEffect(() => {
-    if (readingMode !== "paginated") return;
-    if (navigationInFlightRef.current) return;
-    if (
-      textStatusRef.current !== "checking" &&
-      textStatusRef.current !== "hasText"
-    ) {
-      return;
-    }
-    const target = clamp(
-      currentAnchorRef.current.page,
-      1,
-      Math.max(1, numPagesRef.current),
-    );
-    if (target !== pagedPageRef.current) {
-      showPagedPage(target);
-    } else {
-      ensurePagedRangeForPage(target);
-    }
-    void goToAnchorInternal(currentAnchorRef.current);
-  }, [ensurePagedRangeForPage, goToAnchorInternal, readingMode, showPagedPage]);
 
   // Measure extracted page heights in scrolled mode.
   useLayoutEffect(() => {
@@ -3016,15 +3364,29 @@ function PdfExtractedDocumentView({
             style={stageStyle}
           >
             {isPaged ? (
-              pagedPageNumbers.map((pageNumber) => (
-                <PdfExtractedPage
-                  key={pageNumber}
-                  session={session}
-                  pageNumber={pageNumber}
-                  registry={registry}
-                  onOpenImage={onOpenImage}
+              <>
+                <div
+                  className="neo-pdf-text-paged-prefix"
+                  aria-hidden="true"
+                  style={{
+                    height: `${pagedPrefixHeight}px`,
+                    margin: 0,
+                    padding: 0,
+                    border: 0,
+                    breakInside: "auto",
+                    pointerEvents: "none",
+                  }}
                 />
-              ))
+                {pagedPageNumbers.map((pageNumber) => (
+                  <PdfExtractedPage
+                    key={pageNumber}
+                    session={session}
+                    pageNumber={pageNumber}
+                    registry={registry}
+                    onOpenImage={onOpenImage}
+                  />
+                ))}
+              </>
             ) : (
               <div
                 className="neo-pdf-text-scroll-content"

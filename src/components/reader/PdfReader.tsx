@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import localforage from "localforage";
 import type { ReaderProps } from "./readerProps";
 import type { NoteModalState, ReadingMode } from "./readerUtils";
@@ -528,20 +535,14 @@ export default function PdfReader({
     zoomPercentRef,
   ]);
 
-  // Restore anchor after zoom / reading mode changes
-  useEffect(() => {
+  // Restore anchor after zoom / reading mode changes. Apply synchronously in
+  // the layout phase so mode-switch effects (virtualized range sync / snapshot
+  // persistence) cannot observe a transient scroll position at page 1.
+  useLayoutEffect(() => {
     const anchor = pendingRelayoutAnchorRef.current;
     if (!anchor) return;
     pendingRelayoutAnchorRef.current = null;
-    let cancelled = false;
-    const timer = setTimeout(() => {
-      if (cancelled) return;
-      void documentHandleRef.current?.goToAnchor(anchor);
-    }, 0);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
+    void documentHandleRef.current?.goToAnchor(anchor);
   }, [extractedText, readingMode, textSizePercent, zoomPercent]);
 
   // Preserve reading position across window / orientation resizes
@@ -768,7 +769,7 @@ export default function PdfReader({
     setShowSidebar,
   });
 
-  usePdfViewerInteractions({
+  const { pageOverscroll } = usePdfViewerInteractions({
     viewMounted,
     session,
     viewerRef,
@@ -997,6 +998,7 @@ export default function PdfReader({
         registry={registry}
         readingMode={effectiveReadingMode}
         zoomPercent={zoomPercent}
+        pageOverscroll={pageOverscroll}
         extractedTextMode={extractedText}
         textSizePercent={textSizePercent}
         documentHandleRef={documentHandleRef}

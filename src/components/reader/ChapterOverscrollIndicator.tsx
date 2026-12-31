@@ -7,28 +7,40 @@ interface ChapterOverscrollIndicatorProps {
   chapterOverscroll: ChapterOverscrollState | null;
   isLight: boolean;
   showTtsBar: boolean;
+  orientation?: "vertical" | "horizontal";
 }
 
 export default function ChapterOverscrollIndicator({
   chapterOverscroll,
   isLight,
   showTtsBar,
+  orientation = "vertical",
 }: ChapterOverscrollIndicatorProps) {
   if (!chapterOverscroll) return null;
 
   const overscrollRadius = 17;
   const overscrollCircumference = 2 * Math.PI * overscrollRadius;
   const isOverscrollComplete = chapterOverscroll.progress >= 1;
+  const isHorizontal = orientation === "horizontal";
 
   return (
     <div
       aria-hidden="true"
-      className={`pointer-events-none absolute left-1/2 -translate-x-1/2 z-10 ${
-        chapterOverscroll.direction === "prev"
-          ? "top-5"
-          : showTtsBar
-            ? "bottom-24"
-            : "bottom-5"
+      data-chapter-overscroll={chapterOverscroll.direction}
+      data-chapter-overscroll-orientation={orientation}
+      data-overscroll-progress={chapterOverscroll.progress.toFixed(3)}
+      className={`pointer-events-none absolute z-10 ${
+        isHorizontal
+          ? `top-1/2 -translate-y-1/2 ${
+              chapterOverscroll.direction === "prev" ? "left-3" : "right-3"
+            }`
+          : `left-1/2 -translate-x-1/2 ${
+              chapterOverscroll.direction === "prev"
+                ? "top-5"
+                : showTtsBar
+                  ? "bottom-24"
+                  : "bottom-5"
+            }`
       }`}
     >
       <div
@@ -91,7 +103,13 @@ export default function ChapterOverscrollIndicator({
           strokeLinecap="round"
           strokeLinejoin="round"
         >
-          {chapterOverscroll.direction === "prev" ? (
+          {isHorizontal ? (
+            chapterOverscroll.direction === "prev" ? (
+              <polyline points="15 18 9 12 15 6" />
+            ) : (
+              <polyline points="9 18 15 12 9 6" />
+            )
+          ) : chapterOverscroll.direction === "prev" ? (
             <polyline points="18 15 12 9 6 15" />
           ) : (
             <polyline points="6 9 12 15 18 9" />

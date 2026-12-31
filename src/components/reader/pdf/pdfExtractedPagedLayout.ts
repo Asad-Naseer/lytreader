@@ -119,6 +119,13 @@ export interface PdfPagedViewSnapshot {
   width: number;
   height: number;
   textSizePercent: number;
+  // Height of the virtual prefix spacer (truncated pages before rangeStart)
+  // within its column. Preserves column-break phase across window trims and
+  // exact restores when the snapshot layout geometry matches.
+  prefixHeight?: number;
+  // First-column phase for pages seen in this layout, so prepending trimmed
+  // pages restores the same column breaks after reopening from the library.
+  pagePhases?: Record<string, number>;
 }
 
 export const getPdfPagedViewSnapshotKey = (bookId: string): string =>
@@ -140,7 +147,16 @@ export const isPdfPagedViewSnapshot = (
     Number.isFinite(snap.cols) &&
     Number.isFinite(snap.width) &&
     Number.isFinite(snap.height) &&
-    Number.isFinite(snap.textSizePercent)
+    Number.isFinite(snap.textSizePercent) &&
+    (snap.prefixHeight === undefined ||
+      (Number.isFinite(snap.prefixHeight) && (snap.prefixHeight ?? 0) >= 0)) &&
+    (snap.pagePhases === undefined ||
+      (Boolean(snap.pagePhases) &&
+        typeof snap.pagePhases === "object" &&
+        !Array.isArray(snap.pagePhases) &&
+        Object.values(snap.pagePhases).every(
+          (value) => Number.isFinite(value) && value >= 0,
+        )))
   );
 };
 
