@@ -1534,6 +1534,11 @@ html.using-touch
   overflow-wrap: break-word;
 }
 
+.neo-pdf-text-stage--paginated .neo-pdf-text-page__paragraph {
+  orphans: 1;
+  widows: 1;
+}
+
 .neo-pdf-text-page__paragraph:last-child {
   margin-bottom: 0;
 }

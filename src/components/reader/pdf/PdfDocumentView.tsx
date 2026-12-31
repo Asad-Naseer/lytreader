@@ -794,7 +794,7 @@ export default function PdfDocumentView({
     ],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     apiRef.current = handle;
     return () => {
       if (apiRef.current === handle) apiRef.current = null;

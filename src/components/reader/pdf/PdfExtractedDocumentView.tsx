@@ -1247,6 +1247,180 @@ function PdfExtractedDocumentView({
     }
   }, [getPageTopPhase, scrollElRef]);
 
+  // Shift the paged column phase so the target anchor sits near the top of its
+  // column instead of appearing wherever it happened to fall in the flow.
+  // Page-start anchors align the page block (label + separator) to the column
+  // top; mid-page anchors align the anchor line/image to the content top.
+  const alignPagedAnchorToTop = useCallback(
+    async (
+      pageNumber: number,
+      offset: number,
+      token: number,
+      timeoutMs = PAGED_NAV_TIMEOUT_MS,
+    ): Promise<boolean> => {
+      const viewer = scrollElRef.current;
+      if (!viewer || readingModeRef.current !== "paginated") return false;
+      const deadline = performance.now() + timeoutMs;
+      const waitForReady = async () => {
+        while (true) {
+          if (token !== navTokenRef.current) return null;
+          const width = Math.max(1, viewer.clientWidth);
+          const height = Math.max(1, viewer.clientHeight);
+          const runtime = registryRef.current.get(pageNumber);
+          const pageEl =
+            (runtime?.pageEl?.isConnected ? runtime.pageEl : null) ??
+            viewer.querySelector<HTMLElement>(
+              `[data-pdf-page-number="${pageNumber}"]`,
+            );
+          if (width > 0 && height > 0 && runtime && pageEl) {
+            return { runtime, pageEl };
+          }
+          if (performance.now() >= deadline) return null;
+          await waitFrame();
+        }
+      };
+      const measurePhase = async () => {
+        const ready = await waitForReady();
+        if (!ready) return null;
+        return getPageTopPhase(ready.pageEl);
+      };
+      const measureAnchorRel = async () => {
+        const ready = await waitForReady();
+        if (!ready) return null;
+        const rect = getPdfPageAnchorRect(
+          ready.runtime,
+          ready.pageEl,
+          offset,
+        );
+        if (!rect || rect.width <= 0.1 || rect.height <= 0.1) return null;
+        const columnTop =
+          viewer.getBoundingClientRect().top + PDF_PAGED_PAD_TOP;
+        return rect.top - columnTop;
+      };
+      const applyPrefixHeight = async (next: number): Promise<boolean> => {
+        const rounded = Math.round(next * 100) / 100;
+        setPagedPrefixHeight(rounded);
+        const applyDeadline = Math.min(deadline, performance.now() + 2000);
+        while (performance.now() < applyDeadline) {
+          if (token !== navTokenRef.current) return false;
+          const prefixEl = viewer.querySelector<HTMLElement>(
+            ".neo-pdf-text-paged-prefix",
+          );
+          const applied = prefixEl
+            ? parseFloat(prefixEl.style.height || "")
+            : NaN;
+          if (Number.isFinite(applied) && Math.abs(applied - rounded) <= 0.05) {
+            // Allow layout to settle after the prefix element commits.
+            await waitAnimationFrames(1);
+            return token === navTokenRef.current;
+          }
+          await waitFrame();
+        }
+        return false;
+      };
+
+      const ready = await waitForReady();
+      if (!ready) return false;
+      const contentHeight = Math.max(1, getPagedContentHeight());
+      const lineHeight =
+        parseFloat(
+          stageRef.current
+            ? window.getComputedStyle(stageRef.current).lineHeight
+            : "",
+        ) || 27;
+
+      let alignPageBlock = offset <= 0;
+      if (!alignPageBlock) {
+        const anchorRect = getPdfPageAnchorRect(
+          ready.runtime,
+          ready.pageEl,
+          offset,
+        );
+        const firstChild = ready.pageEl.querySelector<HTMLElement>(
+          ".neo-pdf-text-page__content > *",
+        );
+        if (anchorRect && firstChild) {
+          const firstRect = firstChild.getBoundingClientRect();
+          if (
+            firstRect.width > 0.1 &&
+            firstRect.height > 0.1 &&
+            Math.abs(anchorRect.top - firstRect.top) <=
+              Math.max(4, lineHeight * 0.6)
+          ) {
+            alignPageBlock = true;
+          }
+        }
+      }
+
+      if (alignPageBlock) {
+        const phase = await measurePhase();
+        if (phase === null) return false;
+        const normalized = Math.min(phase, contentHeight - phase);
+        if (normalized <= 1) return true;
+        const next =
+          ((pagedPrefixHeightRef.current - phase) % contentHeight +
+            contentHeight) %
+          contentHeight;
+        if (!(await applyPrefixHeight(next))) return false;
+        // One correction pass handles fragmentation pushes at page headers.
+        const after = await measurePhase();
+        if (after === null) return false;
+        const afterNormalized = Math.min(after, contentHeight - after);
+        if (afterNormalized <= 1) return true;
+        if (Math.abs(after - phase) > 2) {
+          const retry =
+            ((pagedPrefixHeightRef.current - after) % contentHeight +
+              contentHeight) %
+            contentHeight;
+          return applyPrefixHeight(retry);
+        }
+        return token === navTokenRef.current;
+      }
+
+      let rel = await measureAnchorRel();
+      if (rel === null) return false;
+      const normalize = (value: number) =>
+        ((value % contentHeight) + contentHeight) % contentHeight;
+      let normRel = normalize(rel);
+      if (normRel <= 12) return true;
+      let bestPrefix = pagedPrefixHeightRef.current;
+      let bestRel = normRel;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (token !== navTokenRef.current) return false;
+        const currentPrefix = pagedPrefixHeightRef.current;
+        const next =
+          ((currentPrefix - normRel) % contentHeight + contentHeight) %
+          contentHeight;
+        if (Math.abs(next - currentPrefix) < 0.01) break;
+        if (!(await applyPrefixHeight(next))) return false;
+        const nextRel = await measureAnchorRel();
+        if (nextRel === null) break;
+        rel = nextRel;
+        normRel = normalize(rel);
+        const improved = normRel < bestRel - 0.5;
+        if (improved) {
+          bestRel = normRel;
+          bestPrefix = next;
+        }
+        if (normRel <= 12) return true;
+        if (!improved) break;
+        // Fragmentation kept the anchor attached to its page header; accept
+        // the stable position instead of oscillating between columns.
+        if (attempt > 0) break;
+      }
+      if (Math.abs(bestPrefix - pagedPrefixHeightRef.current) > 0.01) {
+        await applyPrefixHeight(bestPrefix);
+      }
+      return token === navTokenRef.current;
+    },
+    [
+      getPageTopPhase,
+      getPagedContentHeight,
+      scrollElRef,
+      setPagedPrefixHeight,
+    ],
+  );
+
   const buildPagedWindowAround = useCallback(
     (pageNumber: number, total: number): { start: number; end: number } => {
       const page = clamp(Math.round(pageNumber), 1, Math.max(1, total));
@@ -1959,6 +2133,15 @@ function PdfExtractedDocumentView({
         // Ignore font loading errors
       }
       if (token !== navTokenRef.current) return false;
+      if (rangeAdjusted || !geometryMatches) {
+        await alignPagedAnchorToTop(
+          anchor.page,
+          anchor.offset,
+          token,
+          timeoutMs,
+        );
+        if (token !== navTokenRef.current) return false;
+      }
       rememberPagedPagePhases();
       const count = await measurePagedColumnsSettled();
       if (token !== navTokenRef.current) return false;
@@ -1996,6 +2179,7 @@ function PdfExtractedDocumentView({
       return true;
     },
     [
+      alignPagedAnchorToTop,
       applyPagedRange,
       buildPagedWindowAround,
       computePagedAnchorForColumn,
@@ -2156,7 +2340,23 @@ function PdfExtractedDocumentView({
           }
           if (!handled) {
             const rangeBefore = pagedRangeRef.current;
-            showPagedPage(pageNumber);
+            if (keepVisible) {
+              showPagedPage(pageNumber);
+            } else {
+              // Anchor navigation starts the window at the target page so the
+              // prefix spacer directly controls that page's column phase and
+              // the anchor can be aligned to the top of a column.
+              const windowStart = clamp(pageNumber, 1, total);
+              const windowEnd = Math.min(
+                total,
+                windowStart + PAGED_WINDOW_SIZE - 1,
+              );
+              if (pagedPageRef.current !== windowStart) {
+                pagedPageRef.current = windowStart;
+                setPagedPage(windowStart);
+              }
+              applyPagedRange({ start: windowStart, end: windowEnd });
+            }
             if (
               pagedRangeRef.current.start !== rangeBefore.start ||
               pagedRangeRef.current.end !== rangeBefore.end
@@ -2198,6 +2398,15 @@ function PdfExtractedDocumentView({
               // Ignore font loading errors
             }
             if (token !== navTokenRef.current) return;
+            if (!keepVisible) {
+              await alignPagedAnchorToTop(
+                pageNumber,
+                anchor.offset,
+                token,
+                PAGED_RESTORE_TIMEOUT_MS,
+              );
+              if (token !== navTokenRef.current) return;
+            }
             const count = await measurePagedColumnsSettled();
             let column = await locatePagedColumnForAnchor(
               pageNumber,
@@ -2374,6 +2583,8 @@ function PdfExtractedDocumentView({
       }
     },
     [
+      alignPagedAnchorToTop,
+      applyPagedRange,
       computePagedAnchorForColumn,
       emitPosition,
       ensurePagedCoverageForSpread,
@@ -3234,6 +3445,7 @@ function PdfExtractedDocumentView({
     box.width,
     heightVersion,
     pagedPage,
+    pagedPrefixHeight,
     pagedRange.end,
     pagedRange.start,
     scrollRange.end,
