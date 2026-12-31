@@ -16,13 +16,13 @@ Linux and Android builds update from within the app (**Library sidebar → Updat
 
 ## Features
 
-* **EPUB & PDF books:** Reflowable EPUBs plus fixed-layout PDFs with selectable text, TOC navigation, in-book search, fit-width/fit-page zoom, and pinch or wheel zoom. Password-protected PDFs prompt to unlock; image-only PDFs open for viewing with text features unavailable.
+* **EPUB & PDF books:** Reflowable EPUBs plus PDFs with Extracted Text Mode (default for text PDFs) for reflowable, selectable text in Paged (including two-page spreads) and Scrolled views, and fixed-layout pages with fit-width/fit-page and pinch or wheel zoom. Password-protected PDFs prompt to unlock; image-only PDFs open for viewing with text features unavailable.
 * **Reading modes & themes:** Paged (with two-page spreads on wide screens) and Scrolled modes, adjustable font size and justification, and 9 themes (Light, Dark, Soft Dark, plus Sakura, Christmas, and Catppuccin light/dark). Tap or hold the sidebar theme button to switch or pick light/dark themes.
 * **Annotations & navigation:** Multi-color highlights with notes, Copy/Define, in-book search, TOC/Highlights/Photos sidebar, and return-to-position after jumps.
 * **Selection:** Custom theme-matched highlight and draggable start/end handles, long-press drag selection on touch, selection drags that auto-turn pages at screen edges, with native selection handles suppressed.
 * **Offline dictionary:** Single-word Define uses the offline English dictionary (Open English WordNet 2026 + CMU Pronouncing Dictionary, ~84k words). Download once from the reader prompt or Library sidebar → Offline Dictionary; web, Linux, and Android verify SHA-256 on download. Multi-word selections and holding Define still use Google.
 * **Image viewer:** Full-screen zoom and pan for illustrations, with right-click or long-press actions to copy to the clipboard or save.
-* **Read Aloud:** Offline neural Piper TTS with sentence highlighting, tap-to-jump, auto-advance, speed control, and lock-screen/headset controls.
+* **Read Aloud:** Offline neural Piper TTS for EPUB and PDF with sentence and image highlighting, tap-to-jump, auto-advance, cross-chapter navigation, speed control, and lock-screen/headset controls.
 * **Library, sync & stats:** Cover extraction, book pinning, shelf search, JSON backup/restore, daily reading stats, and Dropbox sync for books, progress, highlights, and stats.
 * **Native apps:** Linux x64 AppImage (F11 fullscreen, Ctrl+Q, Ctrl+`+`/`-`/`0` UI zoom) and Android 8.0+ APK, with built-in update checks, downloads, and install prompts.
 
@@ -61,14 +61,14 @@ Offline dictionary data: Open English WordNet 2026 (CC BY 4.0) and CMU Pronounci
 ```bash
 git clone https://github.com/Asad-Naseer/lytreader.git
 cd lytreader
-npm install
-npm run dev
+bun install
+bun run dev
 ```
 
 To build for production:
 
 ```bash
-npm run build
+bun run build
 ```
 
 > **Self-hosting note:** If deploying outside `/lytreader/` or on your own domain, update `base` in `vite.config.ts` and configure your own Dropbox App Key (`CLIENT_ID`) in `src/utils/dropbox.ts`.
