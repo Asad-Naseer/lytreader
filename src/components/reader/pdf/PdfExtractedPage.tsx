@@ -39,7 +39,7 @@ type ExtractedBlock =
   | { kind: "image"; key: string; top: number; image: PdfPageImage };
 
 interface ImageHoldState {
-  pointerId: number;
+  touchId: number;
   imageUrl: string;
   startX: number;
   startY: number;
@@ -48,6 +48,13 @@ interface ImageHoldState {
   moved: boolean;
   timer: ReturnType<typeof setTimeout> | null;
 }
+
+const findTouchById = (list: TouchList, id: number): Touch | null => {
+  for (let i = 0; i < list.length; i++) {
+    if (list[i].identifier === id) return list[i];
+  }
+  return null;
+};
 
 function PdfExtractedPage({
   session,
@@ -63,6 +70,7 @@ function PdfExtractedPage({
   const lastTouchAtRef = useRef(0);
   const suppressClickUntilRef = useRef(0);
   const onPageReadyRef = useRef(onPageReady);
+  const onOpenImageRef = useRef(onOpenImage);
   const [model, setModel] = useState<PdfPageTextModel | null>(() =>
     session.getCachedPageText(pageNumber),
   );
@@ -75,6 +83,10 @@ function PdfExtractedPage({
     onPageReadyRef.current = onPageReady;
   }, [onPageReady]);
 
+  useEffect(() => {
+    onOpenImageRef.current = onOpenImage;
+  }, [onOpenImage]);
+
   const clearHoldTimer = useCallback(() => {
     const hold = imageHoldRef.current;
     if (hold?.timer) {
@@ -82,6 +94,78 @@ function PdfExtractedPage({
       hold.timer = null;
     }
   }, []);
+
+  useEffect(() => {
+    const handleTouchMove = (event: TouchEvent) => {
+      const hold = imageHoldRef.current;
+      if (!hold) return;
+      // Once the hold indication is active, lock scrolling (vertically or
+      // horizontally, with this finger or another) while keeping the hold
+      // alive.
+      if (hold.ready) {
+        if (event.cancelable) event.preventDefault();
+        return;
+      }
+      const touch = findTouchById(event.touches, hold.touchId);
+      if (!touch) return;
+      if (
+        Math.hypot(touch.clientX - hold.startX, touch.clientY - hold.startY) >
+        10
+      ) {
+        hold.moved = true;
+        clearHoldTimer();
+        setHeldImageId(null);
+      }
+    };
+    const handleTouchEnd = (event: TouchEvent) => {
+      const hold = imageHoldRef.current;
+      if (!hold) return;
+      const touch = findTouchById(event.changedTouches, hold.touchId);
+      if (!touch) return;
+      clearHoldTimer();
+      imageHoldRef.current = null;
+      setHeldImageId(null);
+      const moved =
+        hold.moved ||
+        (!hold.ready &&
+          Math.hypot(
+            touch.clientX - hold.startX,
+            touch.clientY - hold.startY,
+          ) > 10);
+      const heldLongEnough =
+        hold.ready || Date.now() - hold.startTime >= IMAGE_HOLD_MS;
+      if (moved || !heldLongEnough) return;
+      if (event.cancelable) event.preventDefault();
+      lastTouchAtRef.current = Date.now();
+      suppressClickUntilRef.current = Date.now() + 650;
+      onOpenImageRef.current?.(hold.imageUrl);
+    };
+    const handleTouchCancel = (event: TouchEvent) => {
+      const hold = imageHoldRef.current;
+      if (!hold) return;
+      if (!findTouchById(event.changedTouches, hold.touchId)) return;
+      clearHoldTimer();
+      imageHoldRef.current = null;
+      setHeldImageId(null);
+    };
+    const handleWheel = (event: WheelEvent) => {
+      if (imageHoldRef.current?.ready && event.cancelable) {
+        event.preventDefault();
+      }
+    };
+    window.addEventListener("touchmove", handleTouchMove, { passive: false });
+    window.addEventListener("touchend", handleTouchEnd, { passive: false });
+    window.addEventListener("touchcancel", handleTouchCancel, {
+      passive: true,
+    });
+    window.addEventListener("wheel", handleWheel, { passive: false });
+    return () => {
+      window.removeEventListener("touchmove", handleTouchMove);
+      window.removeEventListener("touchend", handleTouchEnd);
+      window.removeEventListener("touchcancel", handleTouchCancel);
+      window.removeEventListener("wheel", handleWheel);
+    };
+  }, [clearHoldTimer]);
 
   useEffect(() => {
     let cancelled = false;
@@ -147,23 +231,25 @@ function PdfExtractedPage({
     };
   }, [images, model, pageNumber, registry]);
 
-  const handleImagePointerDown = (
+  const handleImageTouchStart = (
     image: PdfPageImage,
-    event: React.PointerEvent<HTMLButtonElement>,
+    event: React.TouchEvent<HTMLButtonElement>,
   ) => {
-    if (event.pointerType !== "touch") return;
+    if (imageHoldRef.current) return;
+    if (event.touches.length !== 1) return;
     // A tap that dismisses an open highlight/selection card must not leak into
     // an image long-press on the same gesture.
     if (document.querySelector("[data-reader-context-card]")) return;
+    const touch = event.changedTouches[0] ?? event.touches[0];
+    if (!touch) return;
     lastTouchAtRef.current = Date.now();
     clearHoldTimer();
     setHeldImageId(null);
-    const pointerId = event.pointerId;
     const hold: ImageHoldState = {
-      pointerId,
+      touchId: touch.identifier,
       imageUrl: image.url,
-      startX: event.clientX,
-      startY: event.clientY,
+      startX: touch.clientX,
+      startY: touch.clientY,
       startTime: Date.now(),
       ready: false,
       moved: false,
@@ -182,53 +268,6 @@ function PdfExtractedPage({
       }
     }, IMAGE_HOLD_MS);
     imageHoldRef.current = hold;
-  };
-
-  const handleImagePointerMove = (
-    event: React.PointerEvent<HTMLButtonElement>,
-  ) => {
-    if (event.pointerType !== "touch") return;
-    const hold = imageHoldRef.current;
-    if (!hold || hold.pointerId !== event.pointerId) return;
-    if (
-      Math.hypot(
-        event.clientX - hold.startX,
-        event.clientY - hold.startY,
-      ) > 10
-    ) {
-      hold.moved = true;
-      clearHoldTimer();
-      setHeldImageId(null);
-    }
-  };
-
-  const finishImageHold = (
-    event: React.PointerEvent<HTMLButtonElement>,
-    cancelled: boolean,
-  ) => {
-    if (event.pointerType !== "touch") return;
-    const hold = imageHoldRef.current;
-    if (!hold || hold.pointerId !== event.pointerId) return;
-    clearHoldTimer();
-    imageHoldRef.current = null;
-    setHeldImageId(null);
-    const movedNow =
-      Math.hypot(event.clientX - hold.startX, event.clientY - hold.startY) > 10;
-    const heldLongEnough =
-      hold.ready || Date.now() - hold.startTime >= IMAGE_HOLD_MS;
-    if (
-      cancelled ||
-      hold.moved ||
-      movedNow ||
-      !heldLongEnough
-    ) {
-      return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    lastTouchAtRef.current = Date.now();
-    suppressClickUntilRef.current = Date.now() + 650;
-    onOpenImage?.(hold.imageUrl);
   };
 
   const handleImageDoubleClick = (
@@ -336,12 +375,7 @@ function PdfExtractedPage({
                     }}
                     aria-label={`Open page ${pageNumber} image`}
                     onMouseDown={(event) => event.preventDefault()}
-                    onPointerDown={(event) =>
-                      handleImagePointerDown(image, event)
-                    }
-                    onPointerMove={handleImagePointerMove}
-                    onPointerUp={(event) => finishImageHold(event, false)}
-                    onPointerCancel={(event) => finishImageHold(event, true)}
+                    onTouchStart={(event) => handleImageTouchStart(image, event)}
                     onDoubleClick={(event) =>
                       handleImageDoubleClick(image, event)
                     }

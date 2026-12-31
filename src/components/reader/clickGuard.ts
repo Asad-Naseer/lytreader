@@ -11,7 +11,7 @@
 let guardUntil = 0;
 let guardPersistent = false;
 let guardTimer: ReturnType<typeof setTimeout> | null = null;
-let guardAttached = false;
+const guardedTargets = new Set<EventTarget>();
 
 const clearGuardTimer = () => {
   if (guardTimer) {
@@ -20,11 +20,61 @@ const clearGuardTimer = () => {
   }
 };
 
+const collectGuardTargets = (): EventTarget[] => {
+  if (typeof window === "undefined") return [];
+  const targets: EventTarget[] = [];
+  const seen = new Set<EventTarget>();
+  const addFrameTree = (win: Window) => {
+    if (seen.has(win)) return;
+    seen.add(win);
+    targets.push(win);
+    let doc: Document | null = null;
+    try {
+      doc = win.document;
+    } catch {
+      return;
+    }
+    if (!doc) return;
+    for (const frame of doc.querySelectorAll("iframe")) {
+      try {
+        const childWindow = frame.contentWindow;
+        if (childWindow) addFrameTree(childWindow);
+      } catch {
+        // Ignore cross-origin frames.
+      }
+    }
+  };
+  addFrameTree(window);
+  return targets;
+};
+
+const attachGuard = () => {
+  for (const target of collectGuardTargets()) {
+    if (guardedTargets.has(target)) continue;
+    guardedTargets.add(target);
+    target.addEventListener(
+      "pointerdown",
+      handlePointerDownCapture as EventListener,
+      true,
+    );
+    target.addEventListener("click", handleClickCapture as EventListener, true);
+  }
+};
+
 const detachGuard = () => {
-  if (!guardAttached || typeof window === "undefined") return;
-  guardAttached = false;
-  window.removeEventListener("pointerdown", handlePointerDownCapture, true);
-  window.removeEventListener("click", handleClickCapture, true);
+  for (const target of guardedTargets) {
+    target.removeEventListener(
+      "pointerdown",
+      handlePointerDownCapture as EventListener,
+      true,
+    );
+    target.removeEventListener(
+      "click",
+      handleClickCapture as EventListener,
+      true,
+    );
+  }
+  guardedTargets.clear();
 };
 
 const disarmGuard = () => {
@@ -63,9 +113,5 @@ export function armSyntheticClickGuard(durationMs = 700) {
       disarmGuard();
     }, durationMs);
   }
-  if (!guardAttached) {
-    guardAttached = true;
-    window.addEventListener("pointerdown", handlePointerDownCapture, true);
-    window.addEventListener("click", handleClickCapture, true);
-  }
+  attachGuard();
 }

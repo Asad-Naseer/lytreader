@@ -1453,6 +1453,9 @@ export function usePdfSelection({
       }
       const activeImageHold = imageHoldRef.current;
       if (activeImageHold) {
+        // Another finger touching/scrolling elsewhere must not cancel an
+        // active image hold.
+        if (event.touches.length > 1) return;
         if (activeImageHold.timer) clearTimeout(activeImageHold.timer);
         removeImageHoldFeedback(activeImageHold);
         imageHoldRef.current = null;
@@ -1559,6 +1562,13 @@ export function usePdfSelection({
     const onTouchMove = (event: TouchEvent) => {
       const holding = imageHoldRef.current;
       if (holding) {
+        // Once the hold indication is active, lock scrolling (vertically or
+        // horizontally, with this finger or another) while keeping the hold
+        // alive.
+        if (holding.ready) {
+          if (event.cancelable) event.preventDefault();
+          return;
+        }
         const touch = findTouch(event.touches, holding.touchId);
         if (
           touch &&
@@ -1642,10 +1652,11 @@ export function usePdfSelection({
         imageHoldRef.current = null;
         const moved =
           holding.moved ||
-          Math.hypot(
-            touch.clientX - holding.startX,
-            touch.clientY - holding.startY,
-          ) > 10;
+          (!holding.ready &&
+            Math.hypot(
+              touch.clientX - holding.startX,
+              touch.clientY - holding.startY,
+            ) > 10);
         const held =
           holding.ready || Date.now() - holding.startTime >= FIXED_IMAGE_HOLD_MS;
         if (!moved && held && openImageRef?.current) {
@@ -1685,10 +1696,13 @@ export function usePdfSelection({
       dismissedHighlightOnGestureRef.current = false;
     };
 
-    const onTouchCancel = () => {
+    const onTouchCancel = (event: TouchEvent) => {
       pendingTouchDismissRef.current = null;
       const holding = imageHoldRef.current;
       if (holding) {
+        // Ignore cancellations of other fingers (for example while scrolling
+        // elsewhere); only the held touch itself can cancel the hold.
+        if (!findTouch(event.changedTouches, holding.touchId)) return;
         if (holding.timer) clearTimeout(holding.timer);
         removeImageHoldFeedback(holding);
         imageHoldRef.current = null;
@@ -1704,6 +1718,11 @@ export function usePdfSelection({
     window.addEventListener("pointerup", onPointerUp, true);
     window.addEventListener("pointercancel", onPointerCancel, true);
     viewer.addEventListener("dblclick", onDblClick);
+    const onWheel = (event: WheelEvent) => {
+      if (imageHoldRef.current?.ready && event.cancelable) {
+        event.preventDefault();
+      }
+    };
     viewer.addEventListener("touchstart", onTouchStart, { passive: true });
     const touchMoveOptions: AddEventListenerOptions = { passive: false };
     // Track move/end on window so a drag survives the original touch target
@@ -1711,6 +1730,7 @@ export function usePdfSelection({
     window.addEventListener("touchmove", onTouchMove, touchMoveOptions);
     window.addEventListener("touchend", onTouchEnd, { passive: false });
     window.addEventListener("touchcancel", onTouchCancel, { passive: true });
+    window.addEventListener("wheel", onWheel, { passive: false });
 
     return () => {
       viewer.removeEventListener("pointerdown", onPointerDown);
@@ -1722,6 +1742,7 @@ export function usePdfSelection({
       window.removeEventListener("touchmove", onTouchMove);
       window.removeEventListener("touchend", onTouchEnd);
       window.removeEventListener("touchcancel", onTouchCancel);
+      window.removeEventListener("wheel", onWheel);
       const touching = touchDragRef.current;
       if (touching) clearTouchTimer(touching);
       touchDragRef.current = null;
