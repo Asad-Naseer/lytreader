@@ -16,6 +16,7 @@ import {
   buildNormalizedReadAloudText,
   splitNormalizedTextIntoSentences,
 } from "../../../utils/readAloudText";
+import { encodePdfImageAnchor } from "./pdfExtractedPagedLayout";
 import type {
   ContextCardAnchor,
   SelectionHandlePoint,
@@ -616,13 +617,34 @@ export const getPdfFirstRectForRange = (
   return rects[0] ?? null;
 };
 
+export interface PdfReadAloudImageBounds {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  pageWidth: number;
+  pageHeight: number;
+}
+
+export interface PdfReadAloudImageInfo {
+  index: number;
+  bounds: PdfReadAloudImageBounds;
+}
+
+export interface PdfReadAloudImageSource extends PdfReadAloudImageBounds {
+  index: number;
+}
+
 export interface PdfReadAloudSentence {
   index: number;
   page: number;
+  /** Text start offset, or the encoded image anchor offset for image items. */
   start: number;
+  /** Text end offset, or encoded anchor offset + 1 for image items. */
   end: number;
   text: string;
   speechText: string;
+  image?: PdfReadAloudImageInfo;
 }
 
 export const extractPdfPageSentences = (
@@ -646,6 +668,76 @@ export const extractPdfPageSentences = (
       text: span.text,
       speechText: span.speechText,
     });
+  }
+  return out;
+};
+
+const getPdfSentenceTop = (
+  model: PdfPageTextModel,
+  sentence: PdfReadAloudSentence,
+): number => {
+  for (let i = 0; i < model.items.length; i++) {
+    const item = model.items[i];
+    if (!item || !item.str || item.end <= item.start) continue;
+    if (item.end > sentence.start) return item.y;
+  }
+  return Number.POSITIVE_INFINITY;
+};
+
+/**
+ * Merge page images into the read-aloud sentence sequence in visual order.
+ * Image items speak "Image" and carry an image anchor offset so navigation
+ * works across both extracted-text and fixed-layout modes.
+ */
+export const mergePdfReadAloudImages = (
+  model: PdfPageTextModel,
+  sentences: PdfReadAloudSentence[],
+  images: PdfReadAloudImageSource[],
+): PdfReadAloudSentence[] => {
+  if (images.length === 0) return sentences;
+  const sortedImages = images
+    .slice()
+    .sort((a, b) => a.top - b.top || a.left - b.left || a.index - b.index);
+  const out: PdfReadAloudSentence[] = [];
+  let nextImage = 0;
+  const pushImage = (source: PdfReadAloudImageSource) => {
+    const anchor = encodePdfImageAnchor(
+      model.pageNumber,
+      model.chars,
+      source.index,
+    );
+    out.push({
+      index: out.length,
+      page: model.pageNumber,
+      start: anchor.offset,
+      end: anchor.offset + 1,
+      text: "Image",
+      speechText: "Image",
+      image: {
+        index: source.index,
+        bounds: {
+          left: source.left,
+          top: source.top,
+          width: source.width,
+          height: source.height,
+          pageWidth: source.pageWidth,
+          pageHeight: source.pageHeight,
+        },
+      },
+    });
+  };
+  for (const sentence of sentences) {
+    const sentenceTop = getPdfSentenceTop(model, sentence);
+    while (
+      nextImage < sortedImages.length &&
+      sortedImages[nextImage].top < sentenceTop
+    ) {
+      pushImage(sortedImages[nextImage++]);
+    }
+    out.push({ ...sentence, index: out.length });
+  }
+  while (nextImage < sortedImages.length) {
+    pushImage(sortedImages[nextImage++]);
   }
   return out;
 };

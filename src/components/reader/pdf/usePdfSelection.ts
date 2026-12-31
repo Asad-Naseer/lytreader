@@ -1453,12 +1453,15 @@ export function usePdfSelection({
       }
       const activeImageHold = imageHoldRef.current;
       if (activeImageHold) {
-        // Another finger touching/scrolling elsewhere must not cancel an
-        // active image hold.
-        if (event.touches.length > 1) return;
-        if (activeImageHold.timer) clearTimeout(activeImageHold.timer);
+        if (activeImageHold.timer) {
+          clearTimeout(activeImageHold.timer);
+          activeImageHold.timer = null;
+        }
         removeImageHoldFeedback(activeImageHold);
         imageHoldRef.current = null;
+        // Image hold is single-finger only; a second touch (e.g. pinch zoom)
+        // cancels it and must not start a new hold or selection.
+        if (event.touches.length > 1) return;
       }
       if (event.touches.length !== 1) return;
       const touch = event.touches[0];
@@ -1562,9 +1565,18 @@ export function usePdfSelection({
     const onTouchMove = (event: TouchEvent) => {
       const holding = imageHoldRef.current;
       if (holding) {
-        // Once the hold indication is active, lock scrolling (vertically or
-        // horizontally, with this finger or another) while keeping the hold
-        // alive.
+        if (event.touches.length > 1) {
+          if (holding.timer) {
+            clearTimeout(holding.timer);
+            holding.timer = null;
+          }
+          holding.moved = true;
+          removeImageHoldFeedback(holding);
+          imageHoldRef.current = null;
+          return;
+        }
+        // Once the hold indication is active, lock scrolling while keeping
+        // the single-finger hold alive.
         if (holding.ready) {
           if (event.cancelable) event.preventDefault();
           return;
@@ -1650,6 +1662,8 @@ export function usePdfSelection({
         }
         removeImageHoldFeedback(holding);
         imageHoldRef.current = null;
+        // Another finger is still down: never open from a multi-touch gesture.
+        if (event.touches.length > 0) return;
         const moved =
           holding.moved ||
           (!holding.ready &&

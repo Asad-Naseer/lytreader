@@ -5,11 +5,16 @@ export interface ViewportRect {
   bottom: number;
 }
 
+export interface ReadAloudImageInfo {
+  element: Element;
+}
+
 export interface ReadAloudSentence {
   index: number;
   text: string;
   speechText: string;
   range: Range;
+  image?: ReadAloudImageInfo;
 }
 
 interface SegmenterCtor {
@@ -277,6 +282,9 @@ export const splitNormalizedTextIntoSentences = (
   return out;
 };
 
+const SVG_IMAGE_SKIP_ANCESTORS =
+  "defs, symbol, mask, clipPath, pattern, marker";
+
 export const extractChapterSentences = (
   doc: Document | null | undefined,
 ): ReadAloudSentence[] => {
@@ -285,6 +293,7 @@ export const extractChapterSentences = (
   const win = doc.defaultView;
   const sentences: ReadAloudSentence[] = [];
   let currentTextNodes: Text[] = [];
+  const imageInstances = new WeakSet<Element>();
 
   const flushBlock = () => {
     if (currentTextNodes.length === 0) return;
@@ -375,21 +384,64 @@ export const extractChapterSentences = (
     }
   };
 
+  const isHiddenElement = (el: Element, style: CSSStyleDeclaration | null) =>
+    el.getAttribute("aria-hidden") === "true" ||
+    Boolean(
+      style && (style.display === "none" || style.visibility === "hidden"),
+    );
+
+  const appendImageSentence = (imageEl: Element) => {
+    if (imageInstances.has(imageEl)) return;
+    if (imageEl.getAttribute("aria-hidden") === "true") return;
+    const imageStyle = win ? win.getComputedStyle(imageEl) : null;
+    if (isHiddenElement(imageEl, imageStyle)) return;
+    if (imageEl.namespaceURI === "http://www.w3.org/2000/svg") {
+      if (
+        typeof imageEl.closest === "function" &&
+        imageEl.closest(SVG_IMAGE_SKIP_ANCESTORS)
+      ) {
+        return;
+      }
+    }
+    let range: Range;
+    try {
+      range = doc.createRange();
+      range.selectNode(imageEl);
+    } catch {
+      return;
+    }
+    imageInstances.add(imageEl);
+    flushBlock();
+    sentences.push({
+      index: sentences.length,
+      text: "Image",
+      speechText: "Image",
+      range,
+      image: { element: imageEl },
+    });
+  };
+
   const walk = (node: Node) => {
     if (node.nodeType === Node.ELEMENT_NODE) {
       const el = node as Element;
       const tag = el.tagName.toUpperCase();
-
-      if (SKIP_TAGS.has(tag)) return;
-      if (el.getAttribute("aria-hidden") === "true") return;
-
       const style = win ? win.getComputedStyle(el) : null;
-      if (
-        style &&
-        (style.display === "none" || style.visibility === "hidden")
-      ) {
+      if (isHiddenElement(el, style)) return;
+
+      if (tag === "IMG") {
+        appendImageSentence(el);
         return;
       }
+
+      if (tag === "SVG") {
+        const svgImages = el.querySelectorAll("image");
+        for (let i = 0; i < svgImages.length; i++) {
+          appendImageSentence(svgImages[i]);
+        }
+        return;
+      }
+
+      if (SKIP_TAGS.has(tag)) return;
 
       if (tag === "BR" || tag === "HR") {
         flushBlock();

@@ -3,7 +3,12 @@ import { READ_ALOUD_HIGHLIGHT_COLORS, type ShelfTheme } from "../theme";
 import { getCaretRangeAtPoint } from "../components/reader/selectionDomUtils";
 import type { ReadAloudSentence, ViewportRect } from "./readAloudText";
 
-export { extractChapterSentences, type ReadAloudSentence, type ViewportRect } from "./readAloudText";
+export {
+  extractChapterSentences,
+  type ReadAloudImageInfo,
+  type ReadAloudSentence,
+  type ViewportRect,
+} from "./readAloudText";
 
 export const PIPER_VOICE_ID = "en_GB-jenny_dioco-medium";
 
@@ -12,13 +17,42 @@ export const TTS_SPEED_STORAGE_KEY = "reader-tts-speed";
 
 const TTS_HIGHLIGHT_ATTR = "data-lyt-tts-highlight";
 
-export const isRangeInPaginatedViewport = (
-  range: Range | null | undefined,
+const getImageSentenceRect = (
+  sentence: ReadAloudSentence,
+): DOMRect | null => {
+  if (!sentence.image) return null;
+  const element = sentence.image.element;
+  if (!element.isConnected) return null;
+  return element.getBoundingClientRect();
+};
+
+export const getSentenceClientRects = (
+  sentence: ReadAloudSentence,
+): DOMRect[] => {
+  if (sentence.image) {
+    const rect = getImageSentenceRect(sentence);
+    return rect && (rect.width > 0 || rect.height > 0) ? [rect] : [];
+  }
+  return Array.from(sentence.range.getClientRects());
+};
+
+export const getSentenceBoundingRect = (
+  sentence: ReadAloudSentence,
+): DOMRect => {
+  if (sentence.image) {
+    const rect = getImageSentenceRect(sentence);
+    return rect ?? new DOMRect(0, 0, 0, 0);
+  }
+  return sentence.range.getBoundingClientRect();
+};
+
+export const isSentenceInPaginatedViewport = (
+  sentence: ReadAloudSentence | null | undefined,
   viewerEl: HTMLElement | null | undefined,
   doc: Document | null | undefined,
 ): boolean => {
-  if (!range || !viewerEl || !doc?.defaultView) return true;
-  const rects = Array.from(range.getClientRects()).filter(
+  if (!sentence || !viewerEl || !doc?.defaultView) return true;
+  const rects = getSentenceClientRects(sentence).filter(
     (r) => r.width > 0 && r.height > 0,
   );
   if (rects.length === 0) return true;
@@ -71,7 +105,7 @@ export const findStartingSentenceIndex = (
     let firstOverlappingIdx = -1;
 
     for (let i = 0; i < sentences.length; i++) {
-      const rects = Array.from(sentences[i].range.getClientRects()).filter(
+      const rects = getSentenceClientRects(sentences[i]).filter(
         (r) => r.width > 0.5 && r.height > 0.5,
       );
       if (rects.length === 0) continue;
@@ -115,7 +149,7 @@ export const findStartingSentenceIndex = (
   }
 
   for (let i = 0; i < sentences.length; i++) {
-    const rect = sentences[i].range.getBoundingClientRect();
+    const rect = getSentenceBoundingRect(sentences[i]);
     if (rect.width === 0 && rect.height === 0) continue;
 
     const bottomInViewport = offsetTop + rect.bottom - viewportRect.top;
@@ -152,7 +186,7 @@ export const findSentenceIndexAtPoint = (
     padX: number,
     padY: number,
   ): boolean => {
-    const rects = sentence.range.getClientRects();
+    const rects = getSentenceClientRects(sentence);
     for (let i = 0; i < rects.length; i++) {
       const r = rects[i];
       if (r.width <= 0 && r.height <= 0) continue;
@@ -168,11 +202,18 @@ export const findSentenceIndexAtPoint = (
     return false;
   };
 
+  for (let i = 0; i < sentences.length; i++) {
+    const sentence = sentences[i];
+    if (!sentence.image) continue;
+    if (isPointNearSentence(sentence, 2, 2)) return i;
+  }
+
   const caretRange = getCaretRangeAtPoint(doc, clientX, clientY);
 
   if (caretRange) {
     for (let i = 0; i < sentences.length; i++) {
       const s = sentences[i];
+      if (s.image) continue;
       try {
         if (
           s.range.compareBoundaryPoints(Range.START_TO_START, caretRange) <=
@@ -192,7 +233,7 @@ export const findSentenceIndexAtPoint = (
   let bestScore = Infinity;
 
   for (let i = 0; i < sentences.length; i++) {
-    const rects = sentences[i].range.getClientRects();
+    const rects = getSentenceClientRects(sentences[i]);
     for (let j = 0; j < rects.length; j++) {
       const r = rects[j];
       if (r.width <= 0 || r.height <= 0) continue;
@@ -272,11 +313,11 @@ const mergeLineRects = (rects: DOMRect[]): SimpleRect[] => {
 };
 
 export const getSentenceViewportRects = (
-  range: Range | null | undefined,
+  sentence: ReadAloudSentence | null | undefined,
   containerEl: HTMLElement | null | undefined,
   doc: Document | null | undefined,
 ): ViewportRect[] => {
-  if (!range || !containerEl || !doc?.defaultView) return [];
+  if (!sentence || !containerEl || !doc?.defaultView) return [];
 
   const containerRect = containerEl.getBoundingClientRect();
   const iframeEl = doc.defaultView.frameElement as HTMLElement | null;
@@ -284,10 +325,13 @@ export const getSentenceViewportRects = (
   const offsetLeft = iframeRect ? iframeRect.left - containerRect.left : 0;
   const offsetTop = iframeRect ? iframeRect.top - containerRect.top : 0;
 
-  const merged = mergeLineRects(Array.from(range.getClientRects()));
+  const merged = sentence.image
+    ? getSentenceClientRects(sentence)
+    : mergeLineRects(Array.from(sentence.range.getClientRects()));
   const out: ViewportRect[] = [];
 
   for (const r of merged) {
+    if (r.right - r.left <= 0.5 || r.bottom - r.top <= 0.5) continue;
     const left = offsetLeft + r.left;
     const top = offsetTop + r.top;
     const right = offsetLeft + r.right;
@@ -313,19 +357,26 @@ export const clearSentenceHighlight = (doc: Document | null | undefined) => {
   existing.forEach((el) => el.remove());
 };
 
-export const highlightSentenceRange = (
+export const highlightSentence = (
   doc: Document | null | undefined,
-  range: Range | null | undefined,
+  sentence: ReadAloudSentence | null | undefined,
   theme: ShelfTheme,
 ) => {
-  if (!doc?.documentElement || !range) return;
+  if (!doc?.documentElement || !sentence) return;
 
   clearSentenceHighlight(doc);
 
   const win = doc.defaultView;
   const scrollX = win?.scrollX ?? doc.documentElement.scrollLeft ?? 0;
   const scrollY = win?.scrollY ?? doc.documentElement.scrollTop ?? 0;
-  const rects = mergeLineRects(Array.from(range.getClientRects()));
+  const imageRect = sentence.image
+    ? getImageSentenceRect(sentence)
+    : null;
+  const rects = sentence.image
+    ? imageRect && imageRect.width > 0.5 && imageRect.height > 0.5
+      ? [imageRect]
+      : []
+    : mergeLineRects(Array.from(sentence.range.getClientRects()));
 
   if (rects.length === 0) return;
 
@@ -342,18 +393,37 @@ export const highlightSentenceRange = (
   const { background: bgColor, border: borderColor } =
     READ_ALOUD_HIGHLIGHT_COLORS[theme] ?? READ_ALOUD_HIGHLIGHT_COLORS.light;
 
-  for (const r of rects) {
-    const box = doc.createElement("div");
-    box.style.position = "absolute";
-    box.style.left = `${r.left + scrollX - 2}px`;
-    box.style.top = `${r.top + scrollY}px`;
-    box.style.width = `${r.right - r.left + 4}px`;
-    box.style.height = `${r.bottom - r.top}px`;
-    box.style.backgroundColor = bgColor;
-    box.style.borderBottom = `1.5px solid ${borderColor}`;
-    box.style.borderRadius = "3px";
-    box.style.pointerEvents = "none";
-    layer.appendChild(box);
+  if (sentence.image) {
+    for (const r of rects) {
+      const box = doc.createElement("div");
+      box.className = "neo-epub-tts-rect neo-epub-tts-image-rect";
+      box.style.position = "absolute";
+      box.style.left = `${r.left + scrollX}px`;
+      box.style.top = `${r.top + scrollY}px`;
+      box.style.width = `${r.right - r.left}px`;
+      box.style.height = `${r.bottom - r.top}px`;
+      box.style.backgroundColor = bgColor;
+      box.style.border = `1.5px solid ${borderColor}`;
+      box.style.boxSizing = "border-box";
+      box.style.borderRadius = "3px";
+      box.style.pointerEvents = "none";
+      layer.appendChild(box);
+    }
+  } else {
+    for (const r of rects) {
+      const box = doc.createElement("div");
+      box.className = "neo-epub-tts-rect";
+      box.style.position = "absolute";
+      box.style.left = `${r.left + scrollX - 2}px`;
+      box.style.top = `${r.top + scrollY}px`;
+      box.style.width = `${r.right - r.left + 4}px`;
+      box.style.height = `${r.bottom - r.top}px`;
+      box.style.backgroundColor = bgColor;
+      box.style.borderBottom = `1.5px solid ${borderColor}`;
+      box.style.borderRadius = "3px";
+      box.style.pointerEvents = "none";
+      layer.appendChild(box);
+    }
   }
 
   // Append to <html> after <body> so body DOM indices & CFIs remain untouched
@@ -361,15 +431,15 @@ export const highlightSentenceRange = (
 };
 
 export const scrollSentenceIntoView = (
-  range: Range | null | undefined,
+  sentence: ReadAloudSentence | null | undefined,
   viewerEl: HTMLElement | null | undefined,
   doc: Document | null | undefined,
   readingMode: ReadingMode = "scrolled",
 ) => {
   if (readingMode === "paginated") return;
-  if (!range || !viewerEl || !doc?.defaultView) return;
+  if (!sentence || !viewerEl || !doc?.defaultView) return;
 
-  const rect = range.getBoundingClientRect();
+  const rect = getSentenceBoundingRect(sentence);
   if (rect.width === 0 && rect.height === 0) return;
 
   const epubContainer = viewerEl.querySelector(

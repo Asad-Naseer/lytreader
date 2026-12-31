@@ -8,7 +8,7 @@ import {
   findSentenceIndexAtPoint,
   findStartingSentenceIndex,
   getSentenceViewportRects,
-  highlightSentenceRange,
+  highlightSentence,
   scrollSentenceIntoView,
   type ReadAloudSentence,
   type ViewportRect,
@@ -20,8 +20,9 @@ import { useReadAloudEffects } from "./useReadAloudEffects";
 import {
   ensureSentenceVisibleInPaginated as ensureSentenceVisibleInPaginatedImpl,
   getActiveReaderDoc as getActiveReaderDocImpl,
-  isRangeNearViewport as isRangeNearViewportImpl,
+  isSentenceNearViewport as isSentenceNearViewportImpl,
 } from "./readAloudDom";
+import { navigateChapterForTts } from "./readAloudChapterNavigation";
 
 export type { TtsStage } from "./useTtsEngine";
 
@@ -133,12 +134,12 @@ export function useReadAloud({
       },
     });
 
-  const isRangeNearViewport = (
-    range: Range | null | undefined,
+  const isSentenceNearViewport = (
+    sentence: ReadAloudSentence | null | undefined,
     doc: Document | null | undefined,
   ): boolean =>
-    isRangeNearViewportImpl(
-      range,
+    isSentenceNearViewportImpl(
+      sentence,
       doc,
       viewerRef.current,
       readingModeRef.current,
@@ -235,7 +236,12 @@ export function useReadAloud({
     let doc = ttsDocRef.current;
     let sentence = ttsSentencesRef.current[ttsIndexRef.current];
 
-    if (doc !== liveDoc || !doc?.defaultView || !doc.body?.isConnected) {
+    if (
+      doc !== liveDoc ||
+      !doc?.defaultView ||
+      !doc.body?.isConnected ||
+      Boolean(sentence?.image && !sentence.image.element.isConnected)
+    ) {
       const prevIdx = ttsIndexRef.current;
       const sentences = extractChapterSentences(liveDoc);
       if (sentences.length > 0) {
@@ -253,7 +259,7 @@ export function useReadAloud({
     }
 
     if (!doc || !sentence) return;
-    highlightSentenceRange(doc, sentence.range, themeRef.current);
+    highlightSentence(doc, sentence, themeRef.current);
     setTtsHighlightVersion((v) => v + 1);
   };
 
@@ -266,105 +272,41 @@ export function useReadAloud({
     if (!doc || !sentence || !doc.defaultView || !doc.body?.isConnected) {
       return [];
     }
-    return getSentenceViewportRects(sentence.range, containerEl, doc);
+    return getSentenceViewportRects(sentence, containerEl, doc);
   };
 
-  const advanceToNextChapterForTts = async (
+  const getChapterNavigationDeps = () => ({
+    rendition: renditionRef.current,
+    book: bookRef.current,
+    viewerRef,
+    readingModeRef,
+    hasUserInputRef,
+    scrollAnimTargetRef,
+    isClosingRef,
+    ttsSessionGenRef,
+  });
+
+  const advanceToNextChapterForTts = (
     prevDoc: Document | null,
     expectedGen: number,
-  ): Promise<Document | null> => {
-    const activeRendition = renditionRef.current;
-    const activeBook = bookRef.current;
-    if (!activeRendition || !activeBook) return null;
+  ): Promise<Document | null> =>
+    navigateChapterForTts(
+      "next",
+      prevDoc,
+      expectedGen,
+      getChapterNavigationDeps(),
+    );
 
-    const currentLoc = activeRendition.currentLocation?.() as any;
-    const totalSpineItems = activeBook.spine?.spineItems?.length ?? 0;
-    const currentSpineIndex = currentLoc?.start?.index;
-    if (
-      totalSpineItems > 0 &&
-      typeof currentSpineIndex === "number" &&
-      currentSpineIndex >= totalSpineItems - 1
-    ) {
-      return null;
-    }
-
-    hasUserInputRef.current = true;
-    scrollAnimTargetRef.current = null;
-
-    let settled = false;
-    let cleanupWait: () => void = () => {};
-
-    const renderedPromise = new Promise<Document | null>((resolve) => {
-      const onRendered = (_section: unknown, contents: any) => {
-        const doc =
-          contents?.document ||
-          viewerRef.current?.querySelector("iframe")?.contentDocument ||
-          null;
-        if (doc && doc !== prevDoc) {
-          settled = true;
-          cleanupWait?.();
-          resolve(doc);
-        }
-      };
-
-      const timeoutId = setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          cleanupWait?.();
-          const fallbackDoc =
-            viewerRef.current?.querySelector("iframe")?.contentDocument || null;
-          resolve(fallbackDoc && fallbackDoc !== prevDoc ? fallbackDoc : null);
-        }
-      }, 2500);
-
-      cleanupWait = () => {
-        clearTimeout(timeoutId);
-        activeRendition.off("rendered", onRendered);
-      };
-
-      activeRendition.on("rendered", onRendered);
-    });
-
-    try {
-      await activeRendition.next();
-      if (
-        readingModeRef.current === "paginated" &&
-        expectedGen === ttsSessionGenRef.current &&
-        !isClosingRef.current
-      ) {
-        const afterLoc = activeRendition.currentLocation?.() as any;
-        const afterDoc =
-          viewerRef.current?.querySelector("iframe")?.contentDocument || null;
-        if (
-          afterDoc === prevDoc &&
-          typeof currentSpineIndex === "number" &&
-          afterLoc?.start?.index === currentSpineIndex
-        ) {
-          const nextSection = activeBook.spine?.get(currentSpineIndex + 1);
-          if (nextSection?.href) {
-            await activeRendition.display(nextSection.href);
-          }
-        }
-      }
-    } catch {
-      cleanupWait?.();
-      return null;
-    }
-
-    if (expectedGen !== ttsSessionGenRef.current || isClosingRef.current) {
-      cleanupWait?.();
-      return null;
-    }
-
-    const immediateDoc =
-      viewerRef.current?.querySelector("iframe")?.contentDocument || null;
-    if (immediateDoc && immediateDoc !== prevDoc && immediateDoc.body) {
-      cleanupWait?.();
-      return immediateDoc;
-    }
-
-    return renderedPromise;
-  };
+  const retreatToPreviousChapterForTts = (
+    prevDoc: Document | null,
+    expectedGen: number,
+  ): Promise<Document | null> =>
+    navigateChapterForTts(
+      "prev",
+      prevDoc,
+      expectedGen,
+      getChapterNavigationDeps(),
+    );
 
   const playSentenceAt = async (index: number, expectedGen: number) => {
     if (expectedGen !== ttsSessionGenRef.current || isClosingRef.current) {
@@ -442,13 +384,13 @@ export function useReadAloud({
       if (expectedGen !== ttsSessionGenRef.current || isClosingRef.current) {
         return;
       }
-      highlightSentenceRange(doc, sentence.range, themeRef.current);
+      highlightSentence(doc, sentence, themeRef.current);
       setTtsHighlightVersion((v) => v + 1);
     } else {
-      highlightSentenceRange(doc, sentence.range, themeRef.current);
+      highlightSentence(doc, sentence, themeRef.current);
       setTtsHighlightVersion((v) => v + 1);
       scrollSentenceIntoView(
-        sentence.range,
+        sentence,
         viewerRef.current,
         doc,
         readingModeRef.current,
@@ -571,7 +513,7 @@ export function useReadAloud({
       !sameDoc ||
       !hasSentences ||
       !currentSentence ||
-      !isRangeNearViewport(currentSentence.range, activeDoc)
+      !isSentenceNearViewport(currentSentence, activeDoc)
     ) {
       targetIndex = prepareChapterSentences(activeDoc, true);
     }
@@ -605,6 +547,40 @@ export function useReadAloud({
     startOrResumeReadAloud();
   };
 
+  const focusSentenceWithoutPlaying = (targetIdx: number) => {
+    const sentence = ttsSentencesRef.current[targetIdx];
+    const doc = ttsDocRef.current;
+    if (!sentence || !doc) return;
+    ttsIndexRef.current = targetIdx;
+    const gen = ttsSessionGenRef.current;
+
+    if (readingModeRef.current === "paginated") {
+      void (async () => {
+        await ensureSentenceVisibleInPaginated(sentence, doc);
+        if (
+          gen !== ttsSessionGenRef.current ||
+          isClosingRef.current ||
+          ttsDocRef.current !== doc ||
+          ttsSentencesRef.current[targetIdx] !== sentence
+        ) {
+          return;
+        }
+        highlightSentence(doc, sentence, themeRef.current);
+        setTtsHighlightVersion((v) => v + 1);
+      })();
+      return;
+    }
+
+    highlightSentence(doc, sentence, themeRef.current);
+    setTtsHighlightVersion((v) => v + 1);
+    scrollSentenceIntoView(
+      sentence,
+      viewerRef.current,
+      doc,
+      readingModeRef.current,
+    );
+  };
+
   const handleStepTtsSentence = (delta: -1 | 1) => {
     hasUserInputRef.current = true;
     const activeDoc = getActiveReaderDoc();
@@ -617,47 +593,142 @@ export function useReadAloud({
     if (ttsSentencesRef.current.length === 0) return;
 
     const currentIdx = ttsIndexRef.current;
+    const sentenceCount = ttsSentencesRef.current.length;
+    const playing = ttsIsPlayingRef.current;
+
+    if (delta < 0 && currentIdx <= 0) {
+      if (playing) unlockTtsAudio();
+      cancelPendingTtsWork();
+      const gen = ttsSessionGenRef.current;
+      void (async () => {
+        const moved = await retreatToPreviousChapterForTts(
+          ttsDocRef.current,
+          gen,
+        );
+        if (
+          gen !== ttsSessionGenRef.current ||
+          isClosingRef.current ||
+          !ttsBarOpenRef.current
+        ) {
+          return;
+        }
+        if (!moved) {
+          if (playing) {
+            setTtsIsPlaying(true);
+            void playSentenceAt(0, gen);
+          } else {
+            focusSentenceWithoutPlaying(0);
+          }
+          return;
+        }
+
+        let doc: Document | null = moved;
+        let hops = 0;
+        while (doc && hops < 5) {
+          await new Promise((r) => setTimeout(r, 80));
+          if (
+            gen !== ttsSessionGenRef.current ||
+            isClosingRef.current ||
+            !ttsBarOpenRef.current
+          ) {
+            return;
+          }
+          prepareChapterSentences(doc, false);
+          if (ttsSentencesRef.current.length > 0) break;
+          hops += 1;
+          doc = await retreatToPreviousChapterForTts(doc, gen);
+        }
+        if (
+          gen !== ttsSessionGenRef.current ||
+          isClosingRef.current ||
+          !ttsBarOpenRef.current
+        ) {
+          return;
+        }
+        if (!doc || ttsSentencesRef.current.length === 0) {
+          setTtsIsPlaying(false);
+          setTtsStage("idle");
+          setTtsDownloadPercent(null);
+          return;
+        }
+
+        const targetIdx = ttsSentencesRef.current.length - 1;
+        if (playing) {
+          setTtsIsPlaying(true);
+          void playSentenceAt(targetIdx, gen);
+        } else {
+          focusSentenceWithoutPlaying(targetIdx);
+        }
+      })();
+      return;
+    }
+
+    if (delta > 0 && currentIdx >= sentenceCount - 1 && !playing) {
+      cancelPendingTtsWork();
+      const gen = ttsSessionGenRef.current;
+      void (async () => {
+        const moved = await advanceToNextChapterForTts(
+          ttsDocRef.current,
+          gen,
+        );
+        if (
+          gen !== ttsSessionGenRef.current ||
+          isClosingRef.current ||
+          !ttsBarOpenRef.current
+        ) {
+          return;
+        }
+        if (!moved) {
+          focusSentenceWithoutPlaying(sentenceCount - 1);
+          return;
+        }
+
+        let doc: Document | null = moved;
+        let hops = 0;
+        while (doc && hops < 5) {
+          await new Promise((r) => setTimeout(r, 80));
+          if (
+            gen !== ttsSessionGenRef.current ||
+            isClosingRef.current ||
+            !ttsBarOpenRef.current
+          ) {
+            return;
+          }
+          prepareChapterSentences(doc, false);
+          if (ttsSentencesRef.current.length > 0) break;
+          hops += 1;
+          doc = await advanceToNextChapterForTts(doc, gen);
+        }
+        if (
+          gen !== ttsSessionGenRef.current ||
+          isClosingRef.current ||
+          !ttsBarOpenRef.current
+        ) {
+          return;
+        }
+        if (!doc || ttsSentencesRef.current.length === 0) {
+          setTtsIsPlaying(false);
+          setTtsStage("idle");
+          setTtsDownloadPercent(null);
+          return;
+        }
+
+        focusSentenceWithoutPlaying(0);
+      })();
+      return;
+    }
+
     const nextIdx = delta < 0 ? Math.max(0, currentIdx - 1) : currentIdx + 1;
 
-    if (ttsIsPlayingRef.current) {
+    if (playing) {
       unlockTtsAudio();
       cancelPendingTtsWork();
       void playSentenceAt(nextIdx, ttsSessionGenRef.current);
       return;
     }
 
-    const clampedIdx = Math.min(
-      Math.max(0, nextIdx),
-      ttsSentencesRef.current.length - 1,
-    );
-    ttsIndexRef.current = clampedIdx;
-    const sentence = ttsSentencesRef.current[clampedIdx];
-    if (sentence) {
-      void (async () => {
-        if (readingModeRef.current === "paginated") {
-          await ensureSentenceVisibleInPaginated(sentence, ttsDocRef.current);
-          highlightSentenceRange(
-            ttsDocRef.current,
-            sentence.range,
-            themeRef.current,
-          );
-          setTtsHighlightVersion((v) => v + 1);
-        } else {
-          highlightSentenceRange(
-            ttsDocRef.current,
-            sentence.range,
-            themeRef.current,
-          );
-          setTtsHighlightVersion((v) => v + 1);
-          scrollSentenceIntoView(
-            sentence.range,
-            viewerRef.current,
-            ttsDocRef.current,
-            readingModeRef.current,
-          );
-        }
-      })();
-    }
+    const clampedIdx = Math.min(Math.max(0, nextIdx), sentenceCount - 1);
+    focusSentenceWithoutPlaying(clampedIdx);
   };
 
   const cycleTtsSpeed = () => {

@@ -1,5 +1,6 @@
 import {
-  isRangeInPaginatedViewport,
+  getSentenceBoundingRect,
+  isSentenceInPaginatedViewport,
   type ReadAloudSentence,
 } from "../../utils/readAloud";
 import type { ReadingMode } from "./readerUtils";
@@ -47,7 +48,7 @@ export const ensureSentenceVisibleInPaginated = async (
   },
 ) => {
   if (deps.readingMode !== "paginated" || !sentence || !doc) return;
-  if (isRangeInPaginatedViewport(sentence.range, deps.viewerEl, doc)) {
+  if (isSentenceInPaginatedViewport(sentence, deps.viewerEl, doc)) {
     return;
   }
   const contents = getContentsForDoc(
@@ -55,21 +56,27 @@ export const ensureSentenceVisibleInPaginated = async (
     deps.activeContents,
     doc,
   );
-  if (
-    !deps.rendition ||
-    !contents ||
-    typeof contents.cfiFromRange !== "function"
-  ) {
+  if (!deps.rendition || !contents) {
     return;
   }
   try {
-    const collapsed = doc.createRange();
-    collapsed.setStart(
-      sentence.range.startContainer,
-      sentence.range.startOffset,
-    );
-    collapsed.collapse(true);
-    const rawCfi = contents.cfiFromRange(collapsed);
+    let rawCfi: unknown = null;
+    if (sentence.image) {
+      if (typeof contents.cfiFromNode === "function") {
+        rawCfi = contents.cfiFromNode(sentence.image.element);
+      }
+      if (!rawCfi && typeof contents.cfiFromRange === "function") {
+        rawCfi = contents.cfiFromRange(sentence.range);
+      }
+    } else if (typeof contents.cfiFromRange === "function") {
+      const collapsed = doc.createRange();
+      collapsed.setStart(
+        sentence.range.startContainer,
+        sentence.range.startOffset,
+      );
+      collapsed.collapse(true);
+      rawCfi = contents.cfiFromRange(collapsed);
+    }
     const cfi =
       typeof rawCfi === "string" ? rawCfi : rawCfi?.toString?.() ?? "";
     if (cfi) {
@@ -81,19 +88,19 @@ export const ensureSentenceVisibleInPaginated = async (
   }
 };
 
-export const isRangeNearViewport = (
-  range: Range | null | undefined,
+export const isSentenceNearViewport = (
+  sentence: ReadAloudSentence | null | undefined,
   doc: Document | null | undefined,
   viewerEl: HTMLDivElement | null,
   readingMode: ReadingMode,
 ): boolean => {
-  if (!range || !viewerEl || !doc?.defaultView) return false;
+  if (!sentence || !viewerEl || !doc?.defaultView) return false;
 
   if (readingMode === "paginated") {
-    return isRangeInPaginatedViewport(range, viewerEl, doc);
+    return isSentenceInPaginatedViewport(sentence, viewerEl, doc);
   }
 
-  const rect = range.getBoundingClientRect();
+  const rect = getSentenceBoundingRect(sentence);
   if (rect.width === 0 && rect.height === 0) return false;
 
   const epubContainer = viewerEl.querySelector(

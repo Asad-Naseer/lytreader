@@ -1385,6 +1385,14 @@ html.using-touch
   overflow: visible;
 }
 
+.neo-pdf-text-image-overlay-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  overflow: visible;
+}
+
 .neo-pdf-extracted-highlight-rect {
   opacity: 0.3;
 }
@@ -1424,6 +1432,11 @@ html.using-touch
 .neo-pdf-text-stage--paginated
   .neo-pdf-text-page:not([data-pdf-page-number="1"]) {
   padding-top: calc(var(--neo-pdf-lh, 32px) * 2 - 1px);
+}
+
+.neo-pdf-text-stage--paginated .neo-pdf-text-page--column-break {
+  break-before: column;
+  column-break-before: always;
 }
 
 .neo-pdf-text-stage--paginated

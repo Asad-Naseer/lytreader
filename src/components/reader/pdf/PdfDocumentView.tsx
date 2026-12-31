@@ -16,6 +16,9 @@ import {
   findAnchorOffsetAtPointInPage,
   getPdfRangeClientRect,
 } from "./pdfPageRuntime";
+import type { PdfTtsHighlight } from "./usePdfReadAloud";
+import { decodePdfAnchorOffset } from "./pdfExtractedPagedLayout";
+import { getPdfFixedImageClientRect } from "./pdfReadAloudGeometry";
 
 export interface PdfZoomFocusSettle {
   pageNumber: number;
@@ -54,13 +57,7 @@ interface PdfDocumentViewProps {
   viewerRef: RefObject<HTMLDivElement | null>;
   registry: PdfPageRegistry;
   highlightSegmentsByPage: Map<number, PdfPageHighlightSegment[]>;
-  ttsHighlight: {
-    page: number;
-    start: number;
-    end: number;
-    background: string;
-    border: string;
-  } | null;
+  ttsHighlight: PdfTtsHighlight | null;
   apiRef: { current: PdfDocumentHandle | null };
   selectionRange?: PdfRangeAnchor | null;
   onPositionChange: (anchor: PdfPointAnchor, percentage: number) => void;
@@ -504,6 +501,33 @@ export default function PdfDocumentView({
     [computeScrolledAnchor, emitPosition],
   );
 
+  const resolveAnchorTargetRect = useCallback(
+    async (
+      runtime: NonNullable<ReturnType<PdfPageRegistry["get"]>>,
+      pageNumber: number,
+      offset: number,
+    ): Promise<DOMRect | null> => {
+      const chars = runtime.textModel.chars;
+      const decoded = decodePdfAnchorOffset(chars, offset);
+      if (decoded.kind === "image") {
+        const regions = await sessionRef.current
+          .getPageImageRegions(pageNumber)
+          .catch(() => []);
+        const region = regions[decoded.imageIndex];
+        if (!region) return null;
+        return getPdfFixedImageClientRect(runtime, region);
+      }
+      if (chars <= 0) return null;
+      const clampedOffset = clamp(decoded.offset, 0, Math.max(0, chars - 1));
+      return getPdfRangeClientRect(
+        runtime,
+        clampedOffset,
+        Math.min(chars, clampedOffset + 1),
+      );
+    },
+    [],
+  );
+
   const scrollWithinPagedPage = useCallback(
     async (pageNumber: number, offset: number) => {
       const el = scrollElRef.current;
@@ -516,16 +540,14 @@ export default function PdfDocumentView({
       const overflowY = layout.height - el.clientHeight;
       let nextLeft = overflowX > 0 ? Math.round(overflowX / 2) : 0;
       let nextTop = 0;
-      if (offset > 0 && runtime.textModel.chars > 0) {
-        const clampedOffset = clamp(offset, 0, runtime.textModel.chars - 1);
-        const rect = getPdfRangeClientRect(
+      if (offset > 0) {
+        const rect = await resolveAnchorTargetRect(
           runtime,
-          clampedOffset,
-          Math.min(runtime.textModel.chars, clampedOffset + 1),
+          pageNumber,
+          offset,
         );
         if (rect) {
           const elRect = el.getBoundingClientRect();
-          const pageRect = runtime.pageEl.getBoundingClientRect();
           if (overflowY > 0) {
             const relTop = rect.top - elRect.top;
             if (relTop < 8 || relTop > el.clientHeight * 0.55) {
@@ -546,12 +568,11 @@ export default function PdfDocumentView({
               );
             }
           }
-          void pageRect;
         }
       }
       el.scrollTo({ left: nextLeft, top: nextTop, behavior: "auto" });
     },
-    [scrollElRef, waitForPageRuntime],
+    [resolveAnchorTargetRect, scrollElRef, waitForPageRuntime],
   );
 
   const goToAnchorInternal = useCallback(
@@ -589,16 +610,11 @@ export default function PdfDocumentView({
       await waitForFrame();
       if (anchor.offset > 0) {
         const runtime = await waitForPageRuntime(pageNumber, 900);
-        if (runtime && runtime.textModel.chars > 0) {
-          const clampedOffset = clamp(
-            anchor.offset,
-            0,
-            Math.max(0, runtime.textModel.chars - 1),
-          );
-          const rangeAnchor = getPdfRangeClientRect(
+        if (runtime) {
+          const rangeAnchor = await resolveAnchorTargetRect(
             runtime,
-            clampedOffset,
-            Math.min(runtime.textModel.chars, clampedOffset + 1),
+            pageNumber,
+            anchor.offset,
           );
           if (rangeAnchor) {
             const elRect = el.getBoundingClientRect();
@@ -619,6 +635,7 @@ export default function PdfDocumentView({
     },
     [
       emitPosition,
+      resolveAnchorTargetRect,
       scrollElRef,
       waitForLayout,
       waitForPageRuntime,
@@ -824,14 +841,9 @@ export default function PdfDocumentView({
     layoutResult.totalHeight - topSpacer - consumedHeight,
   );
 
-  const getPageTts = (pageNumber: number) => {
+  const getPageTts = (pageNumber: number): PdfTtsHighlight | null => {
     if (!ttsHighlight || ttsHighlight.page !== pageNumber) return null;
-    return {
-      start: ttsHighlight.start,
-      end: ttsHighlight.end,
-      background: ttsHighlight.background,
-      border: ttsHighlight.border,
-    };
+    return ttsHighlight;
   };
 
   return (

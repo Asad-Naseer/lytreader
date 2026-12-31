@@ -193,8 +193,8 @@ export const isPdfPagedViewSnapshot = (
             Number.isFinite(Number(key)) &&
             Number(key) >= 1 &&
             Number.isFinite(value) &&
-            value >= -200 &&
-            value <= 200,
+            value >= -4096 &&
+            value <= 4096,
         )))
   );
 };

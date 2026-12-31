@@ -25,6 +25,8 @@ interface PassageAccumulator {
   lineHeight: number;
 }
 
+const passagesCache = new WeakMap<PdfPageTextModel, PdfPagePassage[]>();
+
 /**
  * Group the page's text items into paragraph-like passages using their
  * rendered line geometry. Consecutive lines stay in the same passage;
@@ -33,6 +35,8 @@ interface PassageAccumulator {
 export const getPdfPagePassages = (
   model: PdfPageTextModel,
 ): PdfPagePassage[] => {
+  const cached = passagesCache.get(model);
+  if (cached) return cached;
   const passages: PdfPagePassage[] = [];
   let current: PassageAccumulator | null = null;
 
@@ -115,5 +119,6 @@ export const getPdfPagePassages = (
   }
 
   flush();
+  passagesCache.set(model, passages);
   return passages;
 };

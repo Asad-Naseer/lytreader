@@ -19,9 +19,16 @@ import { getPdfPageRectForOffsets } from "./pdfPageRuntime";
 import {
   extractPdfPageSentences,
   getPdfAnchorFromPoint,
+  mergePdfReadAloudImages,
   pdfTextEndsMidSentence,
+  type PdfReadAloudImageInfo,
+  type PdfReadAloudImageSource,
   type PdfReadAloudSentence,
 } from "./pdfSelectionUtils";
+import {
+  getPdfExtractedImageElementRect,
+  getPdfReadAloudItemClientRects,
+} from "./pdfReadAloudGeometry";
 import { normalizeSelectionRects } from "../selectionGeometry";
 
 interface UsePdfReadAloudParams {
@@ -49,6 +56,7 @@ export interface PdfTtsHighlight {
   end: number;
   background: string;
   border: string;
+  image?: PdfReadAloudImageInfo | null;
 }
 
 export function usePdfReadAloud({
@@ -79,6 +87,7 @@ export function usePdfReadAloud({
     page: number;
     start: number;
     end: number;
+    image?: PdfReadAloudImageInfo;
   } | null>(null);
 
   const themeRef = useRef(theme);
@@ -193,6 +202,7 @@ export function usePdfReadAloud({
       end: activeSentence.end,
       background: colors.background,
       border: colors.border,
+      ...(activeSentence.image ? { image: activeSentence.image } : {}),
     };
   }, [activeSentence, theme]);
 
@@ -216,6 +226,54 @@ export function usePdfReadAloud({
     });
   };
 
+  const mapPageImageSources = (
+    images: Array<{
+      left: number;
+      top: number;
+      width: number;
+      height: number;
+      pageWidth: number;
+      pageHeight: number;
+    }>,
+  ): PdfReadAloudImageSource[] =>
+    images.map((image, index) => ({
+      index,
+      left: image.left,
+      top: image.top,
+      width: image.width,
+      height: image.height,
+      pageWidth: image.pageWidth,
+      pageHeight: image.pageHeight,
+    }));
+
+  const loadPageImageSources = async (
+    page: number,
+  ): Promise<PdfReadAloudImageSource[]> => {
+    const activeSession = sessionRef.current;
+    if (!activeSession) return [];
+    try {
+      if (extractedTextRef.current) {
+        const images = await activeSession.getPageImages(page);
+        return mapPageImageSources(images);
+      }
+      const regions = await activeSession.getPageImageRegions(page);
+      return mapPageImageSources(regions);
+    } catch {
+      return [];
+    }
+  };
+
+  const getCachedPageImageSources = (
+    page: number,
+  ): PdfReadAloudImageSource[] => {
+    const activeSession = sessionRef.current;
+    if (!activeSession) return [];
+    const images = extractedTextRef.current
+      ? activeSession.getCachedPageImages(page)
+      : activeSession.getCachedPageImageRegions(page);
+    return images ? mapPageImageSources(images) : [];
+  };
+
   const ensureSentenceVisible = async (sentence: PdfReadAloudSentence) => {
     const activeSession = sessionRef.current;
     if (!activeSession) return;
@@ -232,7 +290,11 @@ export function usePdfReadAloud({
     const runtime = await waitForRuntime(sentence.page, 700);
     const viewer = viewerRef.current;
     if (!runtime || !viewer) return;
-    const rect = getPdfPageRelativeRectsForSentence(runtime, sentence);
+    const rect = getPdfReadAloudItemClientRects(
+      runtime,
+      sentence,
+      extractedTextRef.current,
+    );
     if (rect.length === 0) return;
     const viewerRect = viewer.getBoundingClientRect();
     const first = rect[rect.length - 1];
@@ -307,26 +369,48 @@ export function usePdfReadAloud({
     setTtsHighlightVersion((v) => v + 1);
   };
 
-  const loadSentencesForPage = async (
+  const installPageSentences = (
+    page: number,
+    sentences: PdfReadAloudSentence[],
+  ) => {
+    sentencesRef.current = sentences;
+    pageRef.current = page;
+    runIdRef.current += 1;
+    ttsPrefetchMapRef.current.clear();
+  };
+
+  const readPageSentences = async (
     page: number,
     expectedGen: number,
   ): Promise<PdfReadAloudSentence[] | null> => {
     const activeSession = sessionRef.current;
     if (!activeSession) return null;
     try {
-      const model = await activeSession.getPageText(page);
+      const [model, images] = await Promise.all([
+        activeSession.getPageText(page),
+        loadPageImageSources(page),
+      ]);
       if (expectedGen !== ttsSessionGenRef.current || isClosingRef.current) {
         return null;
       }
-      const sentences = extractPdfPageSentences(model);
-      sentencesRef.current = sentences;
-      pageRef.current = page;
-      runIdRef.current += 1;
-      ttsPrefetchMapRef.current.clear();
-      return sentences;
+      return mergePdfReadAloudImages(
+        model,
+        extractPdfPageSentences(model),
+        images,
+      );
     } catch {
       return null;
     }
+  };
+
+  const loadSentencesForPage = async (
+    page: number,
+    expectedGen: number,
+  ): Promise<PdfReadAloudSentence[] | null> => {
+    const sentences = await readPageSentences(page, expectedGen);
+    if (sentences === null) return null;
+    installPageSentences(page, sentences);
+    return sentences;
   };
 
   const advanceToNextPage = async (
@@ -343,20 +427,67 @@ export function usePdfReadAloud({
       ) {
         return false;
       }
-      const sentences = await loadSentencesForPage(page, expectedGen);
-      if (expectedGen !== ttsSessionGenRef.current || isClosingRef.current) {
+      const sentences = await readPageSentences(page, expectedGen);
+      if (
+        expectedGen !== ttsSessionGenRef.current ||
+        isClosingRef.current
+      ) {
         return false;
       }
       if (sentences && sentences.length > 0) {
+        installPageSentences(page, sentences);
         indexRef.current = 0;
         hasUserInputRef.current = true;
-        await goToAnchorRef.current({
-          page,
-          offset: sentences[0].start,
-        });
+        await goToAnchorRef.current(
+          {
+            page,
+            offset: sentences[0].start,
+          },
+          { keepVisible: true },
+        );
         return true;
       }
       page += 1;
+      hops += 1;
+    }
+    return false;
+  };
+
+  const retreatToPreviousPage = async (
+    expectedGen: number,
+  ): Promise<boolean> => {
+    const activeSession = sessionRef.current;
+    if (!activeSession) return false;
+    let page = pageRef.current - 1;
+    let hops = 0;
+    while (page >= 1 && hops < 8) {
+      if (
+        expectedGen !== ttsSessionGenRef.current ||
+        isClosingRef.current
+      ) {
+        return false;
+      }
+      const sentences = await readPageSentences(page, expectedGen);
+      if (
+        expectedGen !== ttsSessionGenRef.current ||
+        isClosingRef.current
+      ) {
+        return false;
+      }
+      if (sentences && sentences.length > 0) {
+        installPageSentences(page, sentences);
+        indexRef.current = sentences.length - 1;
+        hasUserInputRef.current = true;
+        await goToAnchorRef.current(
+          {
+            page,
+            offset: sentences[sentences.length - 1].start,
+          },
+          { keepVisible: true },
+        );
+        return true;
+      }
+      page -= 1;
       hops += 1;
     }
     return false;
@@ -413,7 +544,12 @@ export function usePdfReadAloud({
       void getOrPrefetchSentenceAudio(runId, index + 1)?.catch(() => {});
     }
 
-    setActiveSentence({ page, start: sentence.start, end: sentence.end });
+    setActiveSentence({
+      page,
+      start: sentence.start,
+      end: sentence.end,
+      ...(sentence.image ? { image: sentence.image } : {}),
+    });
     if (readingModeRef.current === "paginated") {
       await goToAnchorRef.current(
         { page, offset: sentence.start },
@@ -564,27 +700,41 @@ export function usePdfReadAloud({
       .sort((a, b) => a.pageNumber - b.pageNumber);
     for (const runtime of runtimes) {
       const chars = runtime.textModel.chars;
-      if (chars <= 0) continue;
-      const sentences = extractPdfPageSentences(runtime.textModel);
+      const sentences = mergePdfReadAloudImages(
+        runtime.textModel,
+        extractPdfPageSentences(runtime.textModel),
+        getCachedPageImageSources(runtime.pageNumber),
+      );
       if (sentences.length === 0) continue;
       const skipLeadingContinuation = await pageContinuesFromPrevious(
         runtime.pageNumber,
       );
       if (!ttsBarOpenRef.current || isClosingRef.current) return null;
-      for (
-        let index = skipLeadingContinuation ? 1 : 0;
-        index < sentences.length;
-        index++
-      ) {
-        const start = Math.max(
-          0,
-          Math.min(chars - 1, Math.floor(sentences[index].start)),
-        );
-        const rect = getPdfPageRectForOffsets(
-          runtime,
-          start,
-          Math.min(chars, start + 1),
-        )[0];
+      const continuationIndex = skipLeadingContinuation
+        ? sentences.findIndex((sentence) => !sentence.image)
+        : -1;
+      for (let index = 0; index < sentences.length; index++) {
+        if (index === continuationIndex) continue;
+        const sentence = sentences[index];
+        let rect: DOMRect | null = null;
+        if (sentence.image) {
+          rect = getPdfExtractedImageElementRect(
+            runtime.pageEl,
+            sentence.image.index,
+          );
+        } else {
+          if (chars <= 0) continue;
+          const start = Math.max(
+            0,
+            Math.min(chars - 1, Math.floor(sentence.start)),
+          );
+          rect =
+            getPdfPageRectForOffsets(
+              runtime,
+              start,
+              Math.min(chars, start + 1),
+            )[0] ?? null;
+        }
         if (!rect || rect.width <= 0.5 || rect.height <= 0.5) continue;
         const startsOnExtractedPage =
           rect.right > viewerRect.left + 1 &&
@@ -625,7 +775,12 @@ export function usePdfReadAloud({
       indexRef.current < sentencesRef.current.length
     ) {
       const sentence = sentencesRef.current[indexRef.current];
-      if (sentence && anchor.offset < sentence.end) {
+      const canResume =
+        sentence &&
+        (sentence.image
+          ? anchor.offset >= sentence.start && anchor.offset < sentence.end
+          : anchor.offset < sentence.end);
+      if (sentence && canResume) {
         setTtsIsPlaying(true);
         void playSentenceAt(indexRef.current, gen);
         return;
@@ -653,7 +808,7 @@ export function usePdfReadAloud({
     if (!sentences) {
       sentences = await loadSentencesForPage(page, gen);
       if (gen !== ttsSessionGenRef.current || isClosingRef.current) return;
-      // Skip forward over image-only pages
+      // Skip forward over pages with no text or images
       let hops = 0;
       while ((!sentences || sentences.length === 0) && page < numPagesRef.current && hops < 8) {
         page += 1;
@@ -681,11 +836,23 @@ export function usePdfReadAloud({
             .catch(() => null);
           if (gen !== ttsSessionGenRef.current || isClosingRef.current) return;
           if (previousModel && pdfTextEndsMidSentence(previousModel.flatText)) {
-            targetIndex = 1;
+            const firstTextIndex = sentences.findIndex(
+              (sentence) => !sentence.image,
+            );
+            if (
+              firstTextIndex >= 0 &&
+              firstTextIndex + 1 < sentences.length
+            ) {
+              targetIndex = firstTextIndex + 1;
+            }
           }
         }
       } else if (page === anchor.page && anchor.offset > 0) {
-        const found = sentences.findIndex((s) => s.end > anchor.offset);
+        const found = sentences.findIndex((s) =>
+          s.image
+            ? anchor.offset >= s.start && anchor.offset < s.end
+            : s.end > anchor.offset,
+        );
         targetIndex = found >= 0 ? found : sentences.length - 1;
       }
     }
@@ -731,40 +898,22 @@ export function usePdfReadAloud({
     void playSentenceAt(targetIdx, gen);
   };
 
-  const handleStepTtsSentence = (delta: -1 | 1) => {
-    hasUserInputRef.current = true;
-    if (sentencesRef.current.length === 0) return;
-    const currentIdx = indexRef.current;
-    const nextIdx = Math.min(
-      Math.max(0, currentIdx + delta),
-      sentencesRef.current.length - 1,
-    );
-    if (ttsIsPlayingRef.current) {
-      if (delta > 0 && currentIdx + 1 >= sentencesRef.current.length) {
-        cancelPendingTtsWork();
-        const gen = ttsSessionGenRef.current;
-        void playSentenceAt(sentencesRef.current.length, gen);
-        return;
-      }
-      unlockTtsAudio();
-      cancelPendingTtsWork();
-      const gen = ttsSessionGenRef.current;
-      void playSentenceAt(nextIdx, gen);
-      return;
-    }
-    indexRef.current = nextIdx;
-    const sentence = sentencesRef.current[nextIdx];
+  const focusSentenceWithoutPlaying = (targetIdx: number) => {
+    const sentence = sentencesRef.current[targetIdx];
     if (!sentence) return;
+    indexRef.current = targetIdx;
+    const page = pageRef.current;
     setActiveSentence({
-      page: pageRef.current,
+      page,
       start: sentence.start,
       end: sentence.end,
+      ...(sentence.image ? { image: sentence.image } : {}),
     });
     setTtsHighlightVersion((v) => v + 1);
     if (readingModeRef.current === "paginated") {
       void goToAnchorRef.current(
         {
-          page: pageRef.current,
+          page,
           offset: sentence.start,
         },
         { keepVisible: true },
@@ -772,6 +921,85 @@ export function usePdfReadAloud({
     } else {
       void ensureSentenceVisible(sentence);
     }
+  };
+
+  const handleStepTtsSentence = (delta: -1 | 1) => {
+    hasUserInputRef.current = true;
+    if (sentencesRef.current.length === 0) return;
+    const currentIdx = indexRef.current;
+    const sentenceCount = sentencesRef.current.length;
+    const playing = ttsIsPlayingRef.current;
+
+    if (delta < 0 && currentIdx <= 0) {
+      if (playing) unlockTtsAudio();
+      cancelPendingTtsWork();
+      const gen = ttsSessionGenRef.current;
+      void (async () => {
+        const moved = await retreatToPreviousPage(gen);
+        if (
+          gen !== ttsSessionGenRef.current ||
+          isClosingRef.current ||
+          !ttsBarOpenRef.current
+        ) {
+          return;
+        }
+        if (!moved) {
+          if (playing) {
+            setTtsIsPlaying(true);
+            void playSentenceAt(0, gen);
+          } else {
+            focusSentenceWithoutPlaying(0);
+          }
+          return;
+        }
+        const targetIdx = Math.max(0, sentencesRef.current.length - 1);
+        if (playing) {
+          setTtsIsPlaying(true);
+          void playSentenceAt(targetIdx, gen);
+        } else {
+          focusSentenceWithoutPlaying(targetIdx);
+        }
+      })();
+      return;
+    }
+
+    if (delta > 0 && currentIdx >= sentenceCount - 1) {
+      cancelPendingTtsWork();
+      const gen = ttsSessionGenRef.current;
+      if (playing) {
+        void playSentenceAt(sentenceCount, gen);
+        return;
+      }
+      void (async () => {
+        const moved = await advanceToNextPage(gen);
+        if (
+          gen !== ttsSessionGenRef.current ||
+          isClosingRef.current ||
+          !ttsBarOpenRef.current
+        ) {
+          return;
+        }
+        if (!moved) {
+          focusSentenceWithoutPlaying(sentenceCount - 1);
+          return;
+        }
+        focusSentenceWithoutPlaying(0);
+      })();
+      return;
+    }
+
+    const nextIdx = Math.min(
+      Math.max(0, currentIdx + delta),
+      sentenceCount - 1,
+    );
+    if (playing) {
+      unlockTtsAudio();
+      cancelPendingTtsWork();
+      const gen = ttsSessionGenRef.current;
+      void playSentenceAt(nextIdx, gen);
+      return;
+    }
+    focusSentenceWithoutPlaying(nextIdx);
   };
 
   const cycleTtsSpeed = () => {
@@ -789,30 +1017,61 @@ export function usePdfReadAloud({
     void localforage.setItem(TTS_SPEED_STORAGE_KEY, nextSpeed);
   };
 
-  const jumpToSentenceAtPoint = (clientX: number, clientY: number): boolean => {
-    if (!ttsBarOpenRef.current) return false;
-    const hit = getPdfAnchorFromPoint(registry, clientX, clientY);
-    if (!hit) return false;
-    if (hit.anchor.page !== pageRef.current) return false;
-    if (sentencesRef.current.length === 0) return false;
-    let targetIdx = sentencesRef.current.findIndex(
-      (s) => hit.anchor.offset >= s.start && hit.anchor.offset < s.end,
+  const findSentenceIndexForAnchor = (
+    sentences: PdfReadAloudSentence[],
+    offset: number,
+  ): number => {
+    let targetIdx = sentences.findIndex(
+      (s) => offset >= s.start && offset < s.end,
     );
     if (targetIdx < 0) {
       let bestDist = Infinity;
-      sentencesRef.current.forEach((s, index) => {
-        const dist =
-          hit.anchor.offset < s.start
-            ? s.start - hit.anchor.offset
-            : hit.anchor.offset - s.end;
+      sentences.forEach((s, index) => {
+        const dist = offset < s.start ? s.start - offset : offset - s.end;
         if (dist < bestDist) {
           bestDist = dist;
           targetIdx = index;
         }
       });
     }
-    if (targetIdx < 0) return false;
-    jumpToSentence(targetIdx);
+    return targetIdx;
+  };
+
+  const jumpToSentenceAtPoint = (clientX: number, clientY: number): boolean => {
+    if (!ttsBarOpenRef.current) return false;
+    const hit = getPdfAnchorFromPoint(registry, clientX, clientY);
+    if (!hit) return false;
+    const targetPage = hit.anchor.page;
+    const currentSentences = sentencesRef.current;
+    if (targetPage === pageRef.current && currentSentences.length > 0) {
+      const targetIdx = findSentenceIndexForAnchor(
+        currentSentences,
+        hit.anchor.offset,
+      );
+      if (targetIdx < 0) return false;
+      jumpToSentence(targetIdx);
+      return true;
+    }
+    const expectedGen = ttsSessionGenRef.current;
+    void (async () => {
+      const loaded = await readPageSentences(targetPage, expectedGen);
+      if (
+        !loaded ||
+        loaded.length === 0 ||
+        expectedGen !== ttsSessionGenRef.current ||
+        isClosingRef.current ||
+        !ttsBarOpenRef.current
+      ) {
+        return;
+      }
+      const targetIdx = findSentenceIndexForAnchor(
+        loaded,
+        hit.anchor.offset,
+      );
+      if (targetIdx < 0) return;
+      installPageSentences(targetPage, loaded);
+      jumpToSentence(targetIdx);
+    })();
     return true;
   };
 
@@ -823,10 +1082,10 @@ export function usePdfReadAloud({
     const runtime = registry.get(activeSentence.page);
     if (!runtime) return [];
     const containerRect = containerEl.getBoundingClientRect();
-    const raw = getPdfPageRectForOffsets(
+    const raw = getPdfReadAloudItemClientRects(
       runtime,
-      activeSentence.start,
-      activeSentence.end,
+      activeSentence,
+      extractedTextRef.current,
     );
     const relRects = raw.map((rect) => ({
       left: rect.left - containerRect.left,
@@ -931,11 +1190,4 @@ export function usePdfReadAloud({
     getActiveSentenceRects,
     jumpToSentenceAtPoint,
   };
-}
-
-function getPdfPageRelativeRectsForSentence(
-  runtime: ReturnType<PdfPageRegistry["get"]> & object,
-  sentence: PdfReadAloudSentence,
-): DOMRect[] {
-  return getPdfPageRectForOffsets(runtime, sentence.start, sentence.end);
 }

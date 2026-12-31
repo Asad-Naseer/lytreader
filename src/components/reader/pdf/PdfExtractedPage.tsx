@@ -29,6 +29,7 @@ interface PdfExtractedPageProps {
   onPageReady?: (pageNumber: number) => void;
   topPadding?: number;
   topMargin?: number;
+  columnBreakBefore?: boolean;
 }
 
 const needsSpaceBetween = (prev: string, next: string): boolean => {
@@ -66,6 +67,7 @@ function PdfExtractedPage({
   onPageReady,
   topPadding,
   topMargin,
+  columnBreakBefore,
 }: PdfExtractedPageProps) {
   const pageElRef = useRef<HTMLElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -99,77 +101,133 @@ function PdfExtractedPage({
     }
   }, []);
 
-  useEffect(() => {
-    const handleTouchMove = (event: TouchEvent) => {
-      const hold = imageHoldRef.current;
-      if (!hold) return;
-      // Once the hold indication is active, lock scrolling (vertically or
-      // horizontally, with this finger or another) while keeping the hold
-      // alive.
-      if (hold.ready) {
-        if (event.cancelable) event.preventDefault();
-        return;
-      }
-      const touch = findTouchById(event.touches, hold.touchId);
-      if (!touch) return;
-      if (
-        Math.hypot(touch.clientX - hold.startX, touch.clientY - hold.startY) >
-        10
-      ) {
-        hold.moved = true;
-        clearHoldTimer();
-        setHeldImageId(null);
-      }
-    };
-    const handleTouchEnd = (event: TouchEvent) => {
-      const hold = imageHoldRef.current;
-      if (!hold) return;
-      const touch = findTouchById(event.changedTouches, hold.touchId);
-      if (!touch) return;
-      clearHoldTimer();
-      imageHoldRef.current = null;
-      setHeldImageId(null);
-      const moved =
-        hold.moved ||
-        (!hold.ready &&
-          Math.hypot(
-            touch.clientX - hold.startX,
-            touch.clientY - hold.startY,
-          ) > 10);
-      const heldLongEnough =
-        hold.ready || Date.now() - hold.startTime >= IMAGE_HOLD_MS;
-      if (moved || !heldLongEnough) return;
+  // Window listeners for an active image long-press are attached only while
+  // a hold is actually in progress. Attaching them per mounted page for its
+  // whole lifetime left several non-passive touchmove/wheel listeners on
+  // window, which delayed touch scrolling in the reader.
+  const attachedHoldListenersRef = useRef<{
+    start: (event: TouchEvent) => void;
+    move: (event: TouchEvent) => void;
+    end: (event: TouchEvent) => void;
+    cancel: (event: TouchEvent) => void;
+    wheel: (event: WheelEvent) => void;
+  } | null>(null);
+
+  const detachHoldListeners = useCallback(() => {
+    const attached = attachedHoldListenersRef.current;
+    if (!attached) return;
+    attachedHoldListenersRef.current = null;
+    window.removeEventListener("touchstart", attached.start);
+    window.removeEventListener("touchmove", attached.move);
+    window.removeEventListener("touchend", attached.end);
+    window.removeEventListener("touchcancel", attached.cancel);
+    window.removeEventListener("wheel", attached.wheel);
+  }, []);
+
+  const cancelHold = () => {
+    if (!imageHoldRef.current) return;
+    clearHoldTimer();
+    imageHoldRef.current = null;
+    setHeldImageId(null);
+    detachHoldListeners();
+  };
+
+  const handleHoldTouchStart = (event: TouchEvent) => {
+    if (event.touches.length > 1) cancelHold();
+  };
+
+  const handleHoldTouchMove = (event: TouchEvent) => {
+    const hold = imageHoldRef.current;
+    if (!hold) return;
+    if (event.touches.length > 1) {
+      cancelHold();
+      return;
+    }
+    // Once the hold indication is active, lock scrolling while keeping the
+    // single-finger hold alive.
+    if (hold.ready) {
       if (event.cancelable) event.preventDefault();
-      lastTouchAtRef.current = Date.now();
-      suppressClickUntilRef.current = Date.now() + 650;
-      onOpenImageRef.current?.(hold.imageUrl);
+      return;
+    }
+    const touch = findTouchById(event.touches, hold.touchId);
+    if (!touch) return;
+    if (
+      Math.hypot(touch.clientX - hold.startX, touch.clientY - hold.startY) >
+      10
+    ) {
+      hold.moved = true;
+      cancelHold();
+    }
+  };
+
+  const handleHoldTouchEnd = (event: TouchEvent) => {
+    const hold = imageHoldRef.current;
+    if (!hold) return;
+    const touch = findTouchById(event.changedTouches, hold.touchId);
+    if (!touch) return;
+    if (event.touches.length > 0) {
+      // Another finger is still down: never open from a multi-touch gesture.
+      cancelHold();
+      return;
+    }
+    clearHoldTimer();
+    imageHoldRef.current = null;
+    setHeldImageId(null);
+    detachHoldListeners();
+    const moved =
+      hold.moved ||
+      (!hold.ready &&
+        Math.hypot(
+          touch.clientX - hold.startX,
+          touch.clientY - hold.startY,
+        ) > 10);
+    const heldLongEnough =
+      hold.ready || Date.now() - hold.startTime >= IMAGE_HOLD_MS;
+    if (moved || !heldLongEnough) return;
+    if (event.cancelable) event.preventDefault();
+    lastTouchAtRef.current = Date.now();
+    suppressClickUntilRef.current = Date.now() + 650;
+    onOpenImageRef.current?.(hold.imageUrl);
+  };
+
+  const handleHoldTouchCancel = (event: TouchEvent) => {
+    const hold = imageHoldRef.current;
+    if (!hold) return;
+    if (!findTouchById(event.changedTouches, hold.touchId)) return;
+    clearHoldTimer();
+    imageHoldRef.current = null;
+    setHeldImageId(null);
+    detachHoldListeners();
+  };
+
+  const handleHoldWheel = (event: WheelEvent) => {
+    if (imageHoldRef.current?.ready && event.cancelable) {
+      event.preventDefault();
+    }
+  };
+
+  const attachHoldListeners = () => {
+    if (attachedHoldListenersRef.current) return;
+    const handlers = {
+      start: handleHoldTouchStart,
+      move: handleHoldTouchMove,
+      end: handleHoldTouchEnd,
+      cancel: handleHoldTouchCancel,
+      wheel: handleHoldWheel,
     };
-    const handleTouchCancel = (event: TouchEvent) => {
-      const hold = imageHoldRef.current;
-      if (!hold) return;
-      if (!findTouchById(event.changedTouches, hold.touchId)) return;
-      clearHoldTimer();
-      imageHoldRef.current = null;
-      setHeldImageId(null);
-    };
-    const handleWheel = (event: WheelEvent) => {
-      if (imageHoldRef.current?.ready && event.cancelable) {
-        event.preventDefault();
-      }
-    };
-    window.addEventListener("touchmove", handleTouchMove, { passive: false });
-    window.addEventListener("touchend", handleTouchEnd, { passive: false });
-    window.addEventListener("touchcancel", handleTouchCancel, {
-      passive: true,
-    });
-    window.addEventListener("wheel", handleWheel, { passive: false });
+    attachedHoldListenersRef.current = handlers;
+    window.addEventListener("touchstart", handlers.start, { passive: true });
+    window.addEventListener("touchmove", handlers.move, { passive: false });
+    window.addEventListener("touchend", handlers.end, { passive: false });
+    window.addEventListener("touchcancel", handlers.cancel, { passive: true });
+    window.addEventListener("wheel", handlers.wheel, { passive: false });
+  };
+
+  useEffect(() => {
     return () => {
-      window.removeEventListener("touchmove", handleTouchMove);
-      window.removeEventListener("touchend", handleTouchEnd);
-      window.removeEventListener("touchcancel", handleTouchCancel);
-      window.removeEventListener("wheel", handleWheel);
+      detachHoldListeners();
     };
-  }, [clearHoldTimer]);
+  }, [detachHoldListeners]);
 
   useEffect(() => {
     let cancelled = false;
@@ -202,8 +260,9 @@ function PdfExtractedPage({
       cancelled = true;
       clearHoldTimer();
       imageHoldRef.current = null;
+      detachHoldListeners();
     };
-  }, [clearHoldTimer, session, pageNumber]);
+  }, [clearHoldTimer, detachHoldListeners, session, pageNumber]);
 
   useLayoutEffect(() => {
     // Wait for both text and image metadata before registering the runtime:
@@ -239,6 +298,10 @@ function PdfExtractedPage({
     image: PdfPageImage,
     event: React.TouchEvent<HTMLButtonElement>,
   ) => {
+    if (event.touches.length > 1) {
+      cancelHold();
+      return;
+    }
     if (imageHoldRef.current) return;
     if (event.touches.length !== 1) return;
     // A tap that dismisses an open highlight/selection card must not leak into
@@ -272,6 +335,7 @@ function PdfExtractedPage({
       }
     }, IMAGE_HOLD_MS);
     imageHoldRef.current = hold;
+    attachHoldListeners();
   };
 
   const handleImageDoubleClick = (
@@ -329,7 +393,9 @@ function PdfExtractedPage({
   return (
     <section
       ref={pageElRef}
-      className="neo-pdf-text-page"
+      className={`neo-pdf-text-page${
+        columnBreakBefore ? " neo-pdf-text-page--column-break" : ""
+      }`}
       data-pdf-page-number={pageNumber}
       data-pdf-text-page="true"
       data-pdf-page-loading={isLoading ? "true" : undefined}

@@ -126,6 +126,7 @@ export function usePdfViewerInteractions({
     let touchLastX = 0;
     let touchLastY = 0;
     let touchOverflowX = false;
+    let touchEdgeWithoutOverflowX = false;
     let touchEdgeDir: "prev" | "next" | null = null;
     // Raw overscroll progress: 1 is the turn threshold, up to 1.35 surplus so
     // a slight reverse movement does not immediately un-ready the ring.
@@ -288,6 +289,7 @@ export function usePdfViewerInteractions({
       clearPageOverscroll();
       if (event.touches.length !== 1) {
         touchActive = false;
+        touchEdgeWithoutOverflowX = false;
         touchEdgeDir = null;
         touchEdgeProgress = 0;
         touchEdgeReady = false;
@@ -302,9 +304,18 @@ export function usePdfViewerInteractions({
       touchLastY = touch.clientY;
       touchStartTime = Date.now();
       touchFirstMoveAt = 0;
-      touchOverflowX =
-        !viewer.classList.contains("neo-pdf-text-view--paginated") &&
-        viewer.scrollWidth > viewer.clientWidth + 2;
+      const isExtractedPaginated = viewer.classList.contains(
+        "neo-pdf-text-view--paginated",
+      );
+      const hasOverflowX = viewer.scrollWidth > viewer.clientWidth + 2;
+      touchOverflowX = !isExtractedPaginated && hasOverflowX;
+      // Zoomed enough to scroll vertically only: no horizontal pan is
+      // possible, so treat both horizontal edges as reached and keep the
+      // edge-turn indicator/threshold gesture available.
+      touchEdgeWithoutOverflowX =
+        !isExtractedPaginated &&
+        !hasOverflowX &&
+        viewer.scrollHeight > viewer.clientHeight + 2;
       touchEdgeDir = null;
       touchEdgeProgress = 0;
       touchEdgeReady = false;
@@ -344,7 +355,7 @@ export function usePdfViewerInteractions({
 
       if (
         readingModeRef.current !== "paginated" ||
-        !touchOverflowX ||
+        (!touchOverflowX && !touchEdgeWithoutOverflowX) ||
         touchEdgeTurnFired ||
         overlayBlockingRef.current ||
         isTouchSelecting() ||
@@ -360,8 +371,11 @@ export function usePdfViewerInteractions({
         0,
         viewer.scrollWidth - viewer.clientWidth,
       );
-      const dir: "prev" | "next" | null =
-        stepX < 0 && viewer.scrollLeft >= maxScrollLeft - 1.5
+      const dir: "prev" | "next" | null = touchEdgeWithoutOverflowX
+        ? stepX < 0
+          ? "next"
+          : "prev"
+        : stepX < 0 && viewer.scrollLeft >= maxScrollLeft - 1.5
           ? "next"
           : stepX > 0 && viewer.scrollLeft <= 1.5
             ? "prev"
@@ -436,6 +450,7 @@ export function usePdfViewerInteractions({
       const edgeDir = touchEdgeDir;
       const edgeReady = touchEdgeReady;
       touchActive = false;
+      touchEdgeWithoutOverflowX = false;
       touchEdgeDir = null;
       touchEdgeProgress = 0;
       touchEdgeReady = false;
@@ -497,6 +512,7 @@ export function usePdfViewerInteractions({
     const handleTouchCancel = () => {
       touchActive = false;
       touchMoved = true;
+      touchEdgeWithoutOverflowX = false;
       touchEdgeDir = null;
       touchEdgeProgress = 0;
       touchEdgeReady = false;

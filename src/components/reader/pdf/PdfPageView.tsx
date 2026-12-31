@@ -14,6 +14,8 @@ import {
   normalizeHighlightColor,
   type HighlightColor,
 } from "../../../utils/highlightColors";
+import { getPdfFixedImageRelativeRect } from "./pdfReadAloudGeometry";
+import type { PdfTtsHighlight } from "./usePdfReadAloud";
 
 export interface PdfPageHighlightSegment {
   key: string;
@@ -30,7 +32,7 @@ interface PdfPageViewProps {
   scaleFactor: number;
   registry: PdfPageRegistry;
   highlightSegments?: PdfPageHighlightSegment[];
-  ttsHighlight?: { start: number; end: number; background: string; border: string } | null;
+  ttsHighlight?: PdfTtsHighlight | null;
   onPageReady?: (pageNumber: number) => void;
   onLinkClick?: (link: PdfLinkArea) => void;
 }
@@ -308,13 +310,43 @@ function PdfPageView({
     layer.replaceChildren(fragment);
   }, [highlightSegments, textReady, scaleFactor]);
 
-  // Draw Read Aloud sentence highlight
+  // Draw Read Aloud sentence or image highlight
   useEffect(() => {
     const layer = ttsLayerRef.current;
     const runtime = runtimeRef.current;
     if (!layer) return;
-    if (!runtime || !textReady || !ttsHighlight || ttsHighlight.end <= ttsHighlight.start) {
+    if (
+      !ttsHighlight ||
+      (!ttsHighlight.image && ttsHighlight.end <= ttsHighlight.start)
+    ) {
       layer.replaceChildren();
+      return;
+    }
+    if (!runtime || !textReady) {
+      layer.replaceChildren();
+      return;
+    }
+    const fragment = document.createDocumentFragment();
+    if (ttsHighlight.image) {
+      const rel = getPdfFixedImageRelativeRect(
+        runtime.pageEl,
+        ttsHighlight.image.bounds,
+      );
+      if (!rel) {
+        layer.replaceChildren();
+        return;
+      }
+      const div = document.createElement("div");
+      div.className = "neo-pdf-tts-rect neo-pdf-tts-image-rect";
+      div.style.left = `${rel.left}px`;
+      div.style.top = `${rel.top}px`;
+      div.style.width = `${rel.width}px`;
+      div.style.height = `${rel.height}px`;
+      div.style.backgroundColor = ttsHighlight.background;
+      div.style.border = `1.5px solid ${ttsHighlight.border}`;
+      div.style.boxSizing = "border-box";
+      fragment.appendChild(div);
+      layer.replaceChildren(fragment);
       return;
     }
     const rawRects = getPdfPageRelativeRects(
@@ -327,7 +359,6 @@ function PdfPageView({
       return;
     }
     const merged = normalizeSelectionRects(rawRects);
-    const fragment = document.createDocumentFragment();
     for (const rect of merged) {
       const div = document.createElement("div");
       div.className = "neo-pdf-tts-rect";

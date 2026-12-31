@@ -4,7 +4,7 @@ import {
   TTS_SPEED_OPTIONS,
   TTS_SPEED_STORAGE_KEY,
   type ReadAloudSentence,
-  highlightSentenceRange,
+  highlightSentence,
 } from "../../utils/readAloud";
 import type { ShelfTheme } from "../../theme";
 
@@ -83,7 +83,7 @@ export function useReadAloudEffects({
 
     const timer = setTimeout(() => {
       if (ttsDocRef.current === doc && doc.defaultView && doc.body?.isConnected) {
-        highlightSentenceRange(doc, sentence.range, theme);
+        highlightSentence(doc, sentence, theme);
         setTtsHighlightVersion((v) => v + 1);
       }
     }, 60);
