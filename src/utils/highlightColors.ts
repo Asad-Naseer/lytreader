@@ -60,9 +60,9 @@ export const HIGHLIGHT_COLOR_CONFIG: Record<
   },
   red: {
     label: "Red",
-    fill: "#ef4444",
-    dotClass: "bg-red-500",
-    streakClass: "bg-red-500",
+    fill: "#dc2626",
+    dotClass: "bg-red-600",
+    streakClass: "bg-red-600",
   },
 };
 
