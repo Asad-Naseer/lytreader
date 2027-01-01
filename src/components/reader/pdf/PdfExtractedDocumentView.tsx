@@ -433,6 +433,7 @@ function PdfExtractedDocumentView({
   >({});
   const pagedPageTopMarginRef = useRef<Record<number, number>>({});
   const pagedPagePhasesRef = useRef<Map<number, number>>(new Map());
+  const rememberPagedPagePhasesRef = useRef<() => void>(() => {});
   const pagedFrontMatterBreakEndRef = useRef(0);
   const pagedFrontMatterEndRef = useRef(0);
   const [scrollRange, setScrollRange] = useState<{ start: number; end: number }>(
@@ -598,12 +599,19 @@ function PdfExtractedDocumentView({
   useEffect(() => {
     pagedBackStackRef.current = [];
     pagedForwardStackRef.current = [];
-    pagedPagePhasesRef.current.clear();
     pagedPageTopPaddingRef.current = {};
     setPagedPageTopPaddingState({});
     pagedPageTopMarginRef.current = {};
     setPagedPageTopMarginState({});
   }, [box.height, box.width, isDoublePage, readingMode, textSizePercent]);
+
+  // Page phases only depend on paginated geometry, not on the active reading
+  // mode. Keep them across scrolled/paginated toggles so returning to paged
+  // mode can restore the original column breaks instead of restarting pages
+  // at the top of a column.
+  useEffect(() => {
+    pagedPagePhasesRef.current.clear();
+  }, [box.height, box.width, isDoublePage, textSizePercent]);
 
   useLayoutEffect(() => {
     const configKey = `${textSizePercent}:${Math.round(box.width)}`;
@@ -774,6 +782,7 @@ function PdfExtractedDocumentView({
         maxColumn,
       );
       const range = pagedRangeRef.current;
+      rememberPagedPagePhasesRef.current();
       const pagePhases: Record<string, number> = {};
       for (const [page, phase] of pagedPagePhasesRef.current) {
         if (
@@ -865,6 +874,7 @@ function PdfExtractedDocumentView({
   useEffect(
     () => () => {
       if (readingModeRef.current === "paginated") {
+        rememberPagedPagePhasesRef.current();
         savePagedSnapshotRef.current(currentAnchorRef.current);
       }
     },
@@ -1589,6 +1599,39 @@ function PdfExtractedDocumentView({
       }
     }
   }, [getPageTopPhase, scrollElRef]);
+
+  rememberPagedPagePhasesRef.current = rememberPagedPagePhases;
+
+  const mergePagedSnapshotPagePhases = useCallback(
+    (snapshot: PdfPagedViewSnapshot) => {
+      if (!snapshot.pagePhases) return;
+      const viewer = scrollElRef.current;
+      if (!viewer) return;
+      const width = Math.max(1, viewer.clientWidth);
+      const height = Math.max(1, viewer.clientHeight);
+      const cols = getColsPerSpread();
+      if (
+        Math.abs(width - snapshot.width) > 1 ||
+        Math.abs(height - snapshot.height) > 1 ||
+        snapshot.cols !== cols ||
+        snapshot.textSizePercent !== textSizePercent
+      ) {
+        return;
+      }
+      for (const [key, value] of Object.entries(snapshot.pagePhases)) {
+        const page = Number(key);
+        if (
+          Number.isFinite(page) &&
+          page >= 1 &&
+          Number.isFinite(value) &&
+          value >= 0
+        ) {
+          pagedPagePhasesRef.current.set(Math.round(page), value);
+        }
+      }
+    },
+    [getColsPerSpread, scrollElRef, textSizePercent],
+  );
 
   // Shift the paged column phase so the target anchor sits near the top of its
   // column instead of appearing wherever it happened to fall in the flow.
@@ -3008,18 +3051,8 @@ function PdfExtractedDocumentView({
         pagedPageRef.current = anchor.page;
         setPagedPage(anchor.page);
       }
-      if (!rangeAdjusted && geometryMatches && snapshot.pagePhases) {
-        for (const [key, value] of Object.entries(snapshot.pagePhases)) {
-          const page = Number(key);
-          if (
-            Number.isFinite(page) &&
-            page >= 1 &&
-            Number.isFinite(value) &&
-            value >= 0
-          ) {
-            pagedPagePhasesRef.current.set(Math.round(page), value);
-          }
-        }
+      if (geometryMatches) {
+        mergePagedSnapshotPagePhases(snapshot);
       }
       const savedPrefix =
         start <= pagedFrontMatterBreakEndRef.current
@@ -3152,6 +3185,7 @@ function PdfExtractedDocumentView({
       getPreferredPagedPrefix,
       locatePagedColumnForAnchor,
       measurePagedColumnsSettled,
+      mergePagedSnapshotPagePhases,
       rememberPagedPagePhases,
       savePagedSnapshot,
       scrollElRef,
@@ -3288,20 +3322,22 @@ function PdfExtractedDocumentView({
           if (!keepVisible) {
             const snapshot = await loadPagedSnapshot();
             if (token !== navTokenRef.current) return;
-            if (
-              snapshot &&
-              isSamePdfPointAnchor(snapshot.anchor, anchor) &&
-              anchor.page >= snapshot.rangeStart &&
-              anchor.page <= snapshot.rangeEnd &&
-              snapshot.rangeStart >= 1 &&
-              snapshot.rangeStart <= total
-            ) {
-              handled = await restorePagedViewSnapshot(
-                snapshot,
-                token,
-                PAGED_RESTORE_TIMEOUT_MS,
-              );
-              if (token !== navTokenRef.current) return;
+            if (snapshot) {
+              mergePagedSnapshotPagePhases(snapshot);
+              if (
+                isSamePdfPointAnchor(snapshot.anchor, anchor) &&
+                anchor.page >= snapshot.rangeStart &&
+                anchor.page <= snapshot.rangeEnd &&
+                snapshot.rangeStart >= 1 &&
+                snapshot.rangeStart <= total
+              ) {
+                handled = await restorePagedViewSnapshot(
+                  snapshot,
+                  token,
+                  PAGED_RESTORE_TIMEOUT_MS,
+                );
+                if (token !== navTokenRef.current) return;
+              }
             }
           }
           if (!handled) {
@@ -3601,6 +3637,7 @@ function PdfExtractedDocumentView({
       loadScrolledSnapshot,
       locatePagedColumnForAnchor,
       measurePagedColumnsSettled,
+      mergePagedSnapshotPagePhases,
       restorePagedViewSnapshot,
       restoreScrolledViewSnapshot,
       savePagedSnapshot,
