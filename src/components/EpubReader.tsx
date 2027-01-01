@@ -68,6 +68,7 @@ export default function EpubReader({
     currentPercentage,
     definitionResult,
     dictionaryPromptQuery,
+    explicitNavigationDepthRef,
     fontSize,
     fontSizeRef,
     getCurrentCfi,
@@ -230,6 +231,7 @@ export default function EpubReader({
     hasUserInputRef,
     lastKnownCfiRef,
     getCurrentCfi,
+    explicitNavigationDepthRef,
   });
 
   const displayCfi = async (cfi: string) => {

@@ -143,6 +143,9 @@ export default function PdfReader({
   const openNoteModalRef = useRef<(cfi: string) => void>(() => {});
   const openImageRef = useRef<(url: string) => void>(() => {});
   const suppressClickUntilRef = useRef(0);
+  const readingJumpMarkerRef = useRef<
+    ((anchor: PdfPointAnchor) => void) | null
+  >(null);
 
   // State
   const [currentAnchor, setCurrentAnchor] = useState<PdfPointAnchor>({
@@ -403,11 +406,17 @@ export default function PdfReader({
   const goToAnchor = useCallback(
     async (
       anchor: PdfPointAnchor,
-      opts?: { keepVisible?: boolean },
+      opts?: { keepVisible?: boolean; readingJump?: boolean },
     ) => {
+      if (opts?.readingJump) {
+        readingJumpMarkerRef.current?.(anchor);
+      }
       const handle = documentHandleRef.current;
       if (!handle) return;
-      await handle.goToAnchor(anchor, opts);
+      await handle.goToAnchor(
+        anchor,
+        opts?.keepVisible ? { keepVisible: true } : undefined,
+      );
     },
     [],
   );
@@ -441,12 +450,15 @@ export default function PdfReader({
     isClosingRef,
     hasCompletedInitialDisplayRef,
     getCurrentPercentage: () => currentPercentageRef.current,
+    getCurrentAnchor,
   });
   const {
     initReadingAnchor,
+    markReadingJump,
     onPositionChange: recordPositionStats,
     flushClosingPercentage,
   } = stats;
+  readingJumpMarkerRef.current = markReadingJump;
 
   const {
     handlePositionChange,
@@ -542,8 +554,8 @@ export default function PdfReader({
     const anchor = pendingRelayoutAnchorRef.current;
     if (!anchor) return;
     pendingRelayoutAnchorRef.current = null;
-    void documentHandleRef.current?.goToAnchor(anchor);
-  }, [extractedText, readingMode, textSizePercent, zoomPercent]);
+    void goToAnchor(anchor, { readingJump: true });
+  }, [extractedText, goToAnchor, readingMode, textSizePercent, zoomPercent]);
 
   // Preserve reading position across window / orientation resizes
   useEffect(() => {
@@ -562,7 +574,7 @@ export default function PdfReader({
         const anchor = resizeAnchor;
         resizeAnchor = null;
         if (!anchor || isClosingRef.current) return;
-        void documentHandleRef.current?.goToAnchor(anchor);
+        void goToAnchor(anchor, { readingJump: true });
       }, 180);
     };
     window.addEventListener("resize", handleResize);
@@ -572,7 +584,7 @@ export default function PdfReader({
       window.removeEventListener("orientationchange", handleResize);
       if (timer) clearTimeout(timer);
     };
-  }, [viewMounted]);
+  }, [goToAnchor, viewMounted]);
 
   const toggleLightDarkTheme = useCallback(() => {
     const next = getToggledLightDarkTheme(
@@ -767,6 +779,7 @@ export default function PdfReader({
     setNoteModal,
     setShowSearch,
     setShowSidebar,
+    markReadingJumpRef: readingJumpMarkerRef,
   });
 
   const { pageOverscroll } = usePdfViewerInteractions({

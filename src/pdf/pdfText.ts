@@ -78,12 +78,55 @@ const needsSyntheticSpace = (
   return gap > Math.max(1, Math.min(prev.height, next.height) * 0.14);
 };
 
+/**
+ * Detect fake-bold/drop-shadow overprints where a PDF draws the same text run
+ * twice with a tiny offset. Both copies are returned by pdf.js; we keep one.
+ */
+const isOverprintDuplicate = (
+  prev: PdfPageTextItem,
+  next: PdfPageTextItem,
+): boolean => {
+  if (!prev.str || !next.str) return false;
+  if (!prev.str.trim()) return false;
+  if (prev.str !== next.str) return false;
+  const minHeight = Math.min(prev.height, next.height);
+  if (minHeight <= 0) return false;
+  if (
+    Math.abs(prev.height - next.height) >
+    Math.max(0.75, Math.max(prev.height, next.height) * 0.1)
+  ) {
+    return false;
+  }
+  const prevCenterY = prev.y + prev.height / 2;
+  const nextCenterY = next.y + next.height / 2;
+  if (
+    Math.abs(prevCenterY - nextCenterY) >
+    Math.max(0.75, minHeight * 0.15)
+  ) {
+    return false;
+  }
+  const overlap =
+    Math.min(prev.x + prev.width, next.x + next.width) -
+    Math.max(prev.x, next.x);
+  const minWidth = Math.min(prev.width, next.width);
+  if (minWidth <= 0.5) {
+    return Math.abs(prev.x - next.x) <= Math.max(1.5, minHeight * 0.2);
+  }
+  const overlapRatio = overlap / minWidth;
+  const xDelta = Math.abs(prev.x - next.x);
+  return (
+    overlapRatio >= 0.8 ||
+    (xDelta <= Math.max(1.5, minHeight * 0.2) && overlapRatio >= 0.5)
+  );
+};
+
 export const buildPdfPageTextModel = (
   pageNumber: number,
   textContent: { items: Array<unknown> },
   viewport: ReturnType<PDFPageProxy["getViewport"]>,
 ): PdfPageTextModel => {
   const items: PdfPageTextItem[] = [];
+  const acceptedByText = new Map<string, PdfPageTextItem[]>();
   let flatText = "";
   let prevNonEmpty: PdfPageTextItem | null = null;
   let pendingBreak: "newline" | "space" | null = null;
@@ -111,6 +154,14 @@ export const buildPdfPageTextModel = (
       continue;
     }
 
+    if (raw.str.trim()) {
+      const sameText = acceptedByText.get(raw.str);
+      if (sameText?.some((prev) => isOverprintDuplicate(prev, entry))) {
+        if (raw.hasEOL) pendingBreak = "newline";
+        continue;
+      }
+    }
+
     if (prevNonEmpty) {
       let separator = "";
       if (pendingBreak === "newline") {
@@ -134,6 +185,14 @@ export const buildPdfPageTextModel = (
     flatText += raw.str;
     entry.end = flatText.length;
     items.push(entry);
+    if (raw.str.trim()) {
+      const sameText = acceptedByText.get(raw.str);
+      if (sameText) {
+        sameText.push(entry);
+      } else {
+        acceptedByText.set(raw.str, [entry]);
+      }
+    }
     prevNonEmpty = entry;
     pendingBreak = raw.hasEOL ? "newline" : null;
   }

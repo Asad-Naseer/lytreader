@@ -10,7 +10,8 @@ export const SELECTED_LIGHT_THEME_KEY = "reader-selected-light-theme";
 export const SELECTED_DARK_THEME_KEY = "reader-selected-dark-theme";
 export const LEGACY_LAST_DARK_THEME_KEY = "reader-last-dark-theme";
 export const LEGACY_SHELF_THEME_KEY = "shelf-theme";
-export const COVER_CHECKED_KEY = "lytreader-cover-checked-v3";
+export const COVER_CHECKED_KEY = "lytreader-cover-checked-v4";
+const LEGACY_COVER_CHECKED_V3_KEY = "lytreader-cover-checked-v3";
 const LEGACY_COVER_CHECKED_V2_KEY = "lytreader-cover-checked-v2";
 export const PAGE_SESSION_ID = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
@@ -62,12 +63,16 @@ export const recoverMissingBookCovers = async (
   );
   let checked: Record<string, boolean> = storedChecked ?? {};
   if (!storedChecked) {
-    // v3 forces PDF covers through the embedded-cover extractor once while
+    // v4 forces PDF covers through the card-aspect normalizer once while
     // preserving already-checked entries for non-PDF books.
     const previous =
       (await localforage.getItem<Record<string, boolean>>(
+        LEGACY_COVER_CHECKED_V3_KEY,
+      )) ??
+      (await localforage.getItem<Record<string, boolean>>(
         LEGACY_COVER_CHECKED_V2_KEY,
-      )) ?? {};
+      )) ??
+      {};
     checked = {};
     for (const book of initialBooks) {
       if (getBookFormat(book) !== "pdf" && previous[book.id]) {

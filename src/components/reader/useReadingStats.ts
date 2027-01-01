@@ -3,6 +3,15 @@ import { EpubCFI } from "epubjs";
 import { recordBookReadingStat } from "../../utils/sync";
 import { onAppActiveChange } from "../../platform";
 import { getPercentageForCfi } from "./readerDomUtils";
+import {
+  MAX_READING_TIME_INTERVAL_SECONDS,
+  MAX_SPEED_INTERVAL_SECONDS,
+  countWordsInText,
+  createReadingSpeedAccumulator,
+  isPlausibleReadingSpeed,
+  mergeSpeedCommits,
+  type ReadingSpeedCommit,
+} from "./readingSpeed";
 
 interface UseReadingStatsParams {
   bookId: string;
@@ -15,6 +24,7 @@ interface UseReadingStatsParams {
   hasUserInputRef: { readonly current: boolean };
   lastKnownCfiRef: { readonly current: string | null };
   getCurrentCfi: () => string | null;
+  explicitNavigationDepthRef: { readonly current: number };
 }
 
 export interface RelocatedCaptureResult {
@@ -28,7 +38,123 @@ export interface RelocatedCaptureResult {
   readingSecondsDelta: number;
   didUserReadMove: boolean;
   didUserNavigate: boolean;
+  speedCommit: ReadingSpeedCommit | null;
 }
+
+const getSafeRange = (rendition: any, cfi: string): Range | null => {
+  try {
+    const range = rendition?.getRange?.(cfi);
+    if (
+      range &&
+      range.startContainer &&
+      range.startContainer.ownerDocument
+    ) {
+      return range as Range;
+    }
+  } catch {
+    // Ignore transient CFI/range mismatches
+  }
+  return null;
+};
+
+const countWordsToDocEnd = (range: Range): number | null => {
+  const doc = range.startContainer.ownerDocument;
+  const root = doc?.body ?? doc?.documentElement;
+  if (!doc || !root) return null;
+  try {
+    const span = doc.createRange();
+    span.setStart(range.startContainer, range.startOffset);
+    span.setEnd(root, root.childNodes.length);
+    if (span.collapsed) return 0;
+    return countWordsInText(span.toString());
+  } catch {
+    return null;
+  }
+};
+
+const countWordsFromDocStart = (range: Range): number | null => {
+  const doc = range.startContainer.ownerDocument;
+  const root = doc?.body ?? doc?.documentElement;
+  if (!doc || !root) return null;
+  try {
+    const span = doc.createRange();
+    span.setStart(root, 0);
+    span.setEnd(range.startContainer, range.startOffset);
+    if (span.collapsed) return 0;
+    return countWordsInText(span.toString());
+  } catch {
+    return null;
+  }
+};
+
+const measureWordsBetweenCfi = (
+  rendition: any,
+  cfiHelper: any,
+  fromCfi: string,
+  toCfi: string,
+  storedFromTail: number | null,
+): { words: number; tailWordsForTo: number | null } => {
+  const r1 = getSafeRange(rendition, fromCfi);
+  const r2 = getSafeRange(rendition, toCfi);
+  const tailWordsForTo = r2 ? countWordsToDocEnd(r2) : null;
+  if (!r2) {
+    return { words: 0, tailWordsForTo };
+  }
+  const sameDoc =
+    r1 &&
+    r1.startContainer.ownerDocument === r2.startContainer.ownerDocument;
+  if (sameDoc && r1) {
+    try {
+      const doc = r1.startContainer.ownerDocument as Document;
+      const span = doc.createRange();
+      span.setStart(r1.startContainer, r1.startOffset);
+      span.setEnd(r2.startContainer, r2.startOffset);
+      if (span.collapsed) {
+        return { words: 0, tailWordsForTo };
+      }
+      return {
+        words: countWordsInText(span.toString()),
+        tailWordsForTo,
+      };
+    } catch {
+      return { words: 0, tailWordsForTo };
+    }
+  }
+  // Cross-chapter relocation: the previous chapter's iframe may already be
+  // gone, so count the previous anchor's stored tail to chapter end plus the
+  // new chapter's head up to the new anchor.
+  let fromTail: number | null = storedFromTail;
+  if (fromTail === null) {
+    if (r1) {
+      fromTail = countWordsToDocEnd(r1);
+    } else {
+      try {
+        const fromRange = rendition?.getRange?.(fromCfi) as Range | undefined;
+        if (fromRange?.startContainer?.ownerDocument) {
+          fromTail = countWordsToDocEnd(fromRange);
+        }
+      } catch {
+        fromTail = null;
+      }
+    }
+  }
+  if (fromTail === null) {
+    return { words: 0, tailWordsForTo };
+  }
+  const headTo = countWordsFromDocStart(r2);
+  if (headTo === null) {
+    return { words: 0, tailWordsForTo };
+  }
+  // cfiHelper is accepted for API symmetry with future ordering checks.
+  void cfiHelper;
+  return { words: fromTail + headTo, tailWordsForTo };
+};
+
+const computeTailWordsForCfi = (rendition: any, cfi: string): number | null => {
+  const range = getSafeRange(rendition, cfi);
+  if (!range) return null;
+  return countWordsToDocEnd(range);
+};
 
 export function useReadingStats({
   bookId,
@@ -39,12 +165,15 @@ export function useReadingStats({
   hasCompletedInitialDisplayRef,
   isApplyingSyncProgressRef,
   hasUserInputRef,
-  lastKnownCfiRef,
   getCurrentCfi,
+  explicitNavigationDepthRef,
 }: UseReadingStatsParams) {
   const readingAnchorRef = useRef<{ cfi: string; timestamp: number } | null>(
     null,
   );
+  const furthestCfiRef = useRef<string | null>(null);
+  const prevTailWordsRef = useRef<number | null>(null);
+  const speedAccumulatorRef = useRef(createReadingSpeedAccumulator());
   const visibleSinceRef = useRef<number | null>(
     document.visibilityState === "visible" ? Date.now() : null,
   );
@@ -96,6 +225,38 @@ export function useReadingStats({
     }
   };
 
+  const persistStat = (params: {
+    percentage?: number | null;
+    speedCommit?: ReadingSpeedCommit | null;
+    readingSeconds?: number;
+  }): Promise<void> => {
+    const commit = params.speedCommit;
+    const hasWords = Boolean(commit && commit.words > 0 && commit.seconds > 0);
+    const validPercent =
+      typeof params.percentage === "number" &&
+      Number.isFinite(params.percentage) &&
+      params.percentage >= 0 &&
+      params.percentage <= 100
+        ? params.percentage
+        : undefined;
+    const readingSeconds =
+      typeof params.readingSeconds === "number" && params.readingSeconds > 0
+        ? params.readingSeconds
+        : 0;
+    if (validPercent === undefined && !hasWords && readingSeconds <= 0) {
+      return Promise.resolve();
+    }
+    return recordBookReadingStat(bookId, {
+      ...(validPercent !== undefined ? { percentage: validPercent } : {}),
+      ...(hasWords
+        ? { addedWords: commit!.words, addedSeconds: commit!.seconds }
+        : {}),
+      ...(hasWords || readingSeconds > 0
+        ? { addedReadingSeconds: readingSeconds }
+        : {}),
+    }).then(() => undefined);
+  };
+
   // Track tab/WebView visibility so backgrounded time never inflates/deflates WPM
   useEffect(() => {
     const handleVisibilityTrack = () => {
@@ -112,14 +273,135 @@ export function useReadingStats({
     };
   }, []);
 
-  const flushTrailingReadingTimeBeforeOverlay = () => {
-    if (hasCompletedInitialDisplayRef.current && hasUserMovedRef.current) {
-      const trailingSec = consumeActiveElapsedSec();
-      if (trailingSec > 0 && trailingSec <= 300) {
-        void recordBookReadingStat(bookId, {
-          addedReadingSeconds: trailingSec,
-        });
+  const accumulateTrailingProgress = (
+    now: number,
+    currentCfi: string | null,
+  ): { readingSeconds: number; commit: ReadingSpeedCommit | null } => {
+    const prev = readingAnchorRef.current;
+    const elapsedRaw = consumeActiveElapsedSec(now);
+    const readingSeconds =
+      elapsedRaw > 0 && elapsedRaw <= MAX_READING_TIME_INTERVAL_SECONDS
+        ? elapsedRaw
+        : 0;
+    let commit: ReadingSpeedCommit | null = null;
+    if (!prev) {
+      return { readingSeconds, commit };
+    }
+    let cfiHelper: any = null;
+    try {
+      cfiHelper = (rendition as any)?.epubcfi || new EpubCFI();
+    } catch {
+      cfiHelper = null;
+    }
+    const compareCfi = (a: string, b: string): number => {
+      if (!cfiHelper) return 0;
+      try {
+        return cfiHelper.compare(a, b);
+      } catch {
+        return 0;
       }
+    };
+    const isBehindFurthest = (cfi: string) => {
+      const furthest = furthestCfiRef.current;
+      return Boolean(furthest && compareCfi(furthest, cfi) > 0);
+    };
+
+    if (!currentCfi || currentCfi === prev.cfi) {
+      if (
+        elapsedRaw > 0 &&
+        elapsedRaw <= MAX_SPEED_INTERVAL_SECONDS &&
+        !isBehindFurthest(prev.cfi)
+      ) {
+        const immediate = speedAccumulatorRef.current.add(0, elapsedRaw);
+        if (immediate) commit = immediate;
+      }
+      readingAnchorRef.current = { cfi: prev.cfi, timestamp: now };
+      return { readingSeconds, commit };
+    }
+
+    const isForward = compareCfi(currentCfi, prev.cfi) > 0;
+    if (isForward) {
+      let fromCfi = prev.cfi;
+      let fromTail: number | null = prevTailWordsRef.current;
+      const furthest = furthestCfiRef.current;
+      if (furthest && compareCfi(furthest, prev.cfi) > 0) {
+        // Advancing past previously counted content: only count words beyond
+        // the furthest point already reached.
+        fromCfi = furthest;
+        fromTail = null;
+      }
+      const advancesPast = compareCfi(currentCfi, fromCfi) > 0;
+      if (advancesPast) {
+        if (elapsedRaw > 0 && elapsedRaw <= MAX_SPEED_INTERVAL_SECONDS) {
+          const measured = measureWordsBetweenCfi(
+            rendition,
+            cfiHelper,
+            fromCfi,
+            currentCfi,
+            fromTail,
+          );
+          prevTailWordsRef.current =
+            measured.tailWordsForTo ??
+            computeTailWordsForCfi(rendition, currentCfi);
+          if (measured.words > 0) {
+            if (isPlausibleReadingSpeed(measured.words, elapsedRaw)) {
+              const immediate = speedAccumulatorRef.current.add(
+                measured.words,
+                elapsedRaw,
+              );
+              if (immediate) commit = immediate;
+            } else {
+              commit = speedAccumulatorRef.current.flush();
+              speedAccumulatorRef.current.reset();
+            }
+          } else {
+            const immediate = speedAccumulatorRef.current.add(0, elapsedRaw);
+            if (immediate) commit = immediate;
+          }
+        } else if (elapsedRaw > MAX_SPEED_INTERVAL_SECONDS) {
+          commit = speedAccumulatorRef.current.flush();
+          speedAccumulatorRef.current.reset();
+          prevTailWordsRef.current = computeTailWordsForCfi(
+            rendition,
+            currentCfi,
+          );
+        } else {
+          prevTailWordsRef.current = computeTailWordsForCfi(
+            rendition,
+            currentCfi,
+          );
+        }
+        if (
+          !furthestCfiRef.current ||
+          compareCfi(currentCfi, furthestCfiRef.current) > 0
+        ) {
+          furthestCfiRef.current = currentCfi;
+        }
+      } else {
+        prevTailWordsRef.current = computeTailWordsForCfi(
+          rendition,
+          currentCfi,
+        );
+      }
+    } else {
+      prevTailWordsRef.current = computeTailWordsForCfi(rendition, currentCfi);
+    }
+    readingAnchorRef.current = { cfi: currentCfi, timestamp: now };
+    return { readingSeconds, commit };
+  };
+
+  const flushTrailingReadingTimeBeforeOverlay = () => {
+    const now = Date.now();
+    if (hasCompletedInitialDisplayRef.current && hasUserMovedRef.current) {
+      const prev = readingAnchorRef.current;
+      const cfi = prev ? getCurrentCfi() || prev.cfi : null;
+      const trailing = accumulateTrailingProgress(now, cfi);
+      const pending = speedAccumulatorRef.current.flush();
+      const commit = mergeSpeedCommits(trailing.commit, pending);
+      void persistStat({
+        speedCommit: commit,
+        readingSeconds: trailing.readingSeconds,
+      });
     } else {
       accumulatedActiveMsRef.current = 0;
     }
@@ -132,23 +414,21 @@ export function useReadingStats({
       pauseActiveReadingTimer();
       return;
     }
-    const trailingSec = consumeActiveElapsedSec();
+    const now = Date.now();
     const cfi =
       overlayCfiRef.current ||
       getCurrentCfi() ||
-      readingAnchorRef.current?.cfi;
+      readingAnchorRef.current?.cfi ||
+      null;
+    const trailing = accumulateTrailingProgress(now, cfi);
+    const pending = speedAccumulatorRef.current.flush();
+    const commit = mergeSpeedCommits(trailing.commit, pending);
     const finalPercent = getPercentageForCfi(book, cfi);
-    const validTrailingSec =
-      trailingSec > 0 && trailingSec <= 300 ? trailingSec : 0;
-
-    if (finalPercent !== null || validTrailingSec > 0) {
-      await recordBookReadingStat(bookId, {
-        ...(finalPercent !== null ? { percentage: finalPercent } : {}),
-        ...(validTrailingSec > 0
-          ? { addedReadingSeconds: validTrailingSec }
-          : {}),
-      });
-    }
+    await persistStat({
+      percentage: finalPercent,
+      speedCommit: commit,
+      readingSeconds: trailing.readingSeconds,
+    });
   };
 
   // Flush reading progress when the Android app is backgrounded, and resume on return.
@@ -188,6 +468,9 @@ export function useReadingStats({
 
   const resetReadingStats = (preserveUserMoved = false) => {
     readingAnchorRef.current = null;
+    furthestCfiRef.current = null;
+    prevTailWordsRef.current = null;
+    speedAccumulatorRef.current.reset();
     accumulatedActiveMsRef.current = 0;
     visibleSinceRef.current = isReaderVisible() ? Date.now() : null;
     skipNextReadingTrackRef.current = false;
@@ -199,12 +482,18 @@ export function useReadingStats({
   };
 
   const initReadingAnchor = (startCfi: string) => {
-    readingAnchorRef.current = { cfi: startCfi, timestamp: Date.now() };
+    const pending = speedAccumulatorRef.current.flush();
+    if (pending) {
+      void persistStat({ speedCommit: pending, readingSeconds: 0 });
+    }
+    speedAccumulatorRef.current.reset();
+    const now = Date.now();
+    readingAnchorRef.current = { cfi: startCfi, timestamp: now };
+    furthestCfiRef.current = startCfi;
+    prevTailWordsRef.current = computeTailWordsForCfi(rendition, startCfi);
     accumulatedActiveMsRef.current = 0;
     visibleSinceRef.current =
-      isReaderVisible() && overlayCfiRef.current === null
-        ? Date.now()
-        : null;
+      isReaderVisible() && overlayCfiRef.current === null ? now : null;
   };
 
   const captureRelocationDelta = (
@@ -222,97 +511,172 @@ export function useReadingStats({
     let readingSecondsDelta = 0;
     let didUserReadMove = false;
     let didUserNavigate = false;
+    let speedCommit: ReadingSpeedCommit | null = null;
+
+    const prevAnchor = readingAnchorRef.current;
+    const isRestoringInitial =
+      restoreIgnoreCfiRef.current !== null &&
+      newCfi === restoreIgnoreCfiRef.current;
 
     if (isCompletedInitial && !isOverlayOpen && !isSyncJump) {
-      const elapsedSec = consumeActiveElapsedSec(now);
-      const prevAnchor = readingAnchorRef.current;
-      const isRestoringInitial =
-        restoreIgnoreCfiRef.current !== null &&
-        newCfi === restoreIgnoreCfiRef.current;
-
-      if (!hasUserInputRef.current) {
+      if (!hasUserInputRef.current || !prevAnchor) {
         readingAnchorRef.current = { cfi: newCfi, timestamp: now };
-      } else if (skipNextReadingTrackRef.current || !prevAnchor) {
-        skipNextReadingTrackRef.current = false;
-        if (!isRestoringInitial) {
-          if (
-            (prevAnchor && newCfi !== prevAnchor.cfi) ||
-            (lastKnownCfiRef.current && newCfi !== lastKnownCfiRef.current)
-          ) {
-            didUserNavigate = true;
-          }
+        furthestCfiRef.current = newCfi;
+        prevTailWordsRef.current = computeTailWordsForCfi(
+          newRendition,
+          newCfi,
+        );
+      } else if (newCfi === prevAnchor.cfi) {
+        if (skipNextReadingTrackRef.current) {
+          skipNextReadingTrackRef.current = false;
         }
         if (isRestoringInitial) {
           restoreIgnoreCfiRef.current = null;
         }
         readingAnchorRef.current = { cfi: newCfi, timestamp: now };
+        if (!furthestCfiRef.current) furthestCfiRef.current = newCfi;
       } else {
-        didUserReadMove = newCfi !== prevAnchor.cfi;
-        if (!isRestoringInitial && didUserReadMove) {
-          didUserNavigate = true;
-        }
-        if (isRestoringInitial) {
-          restoreIgnoreCfiRef.current = null;
-        }
-        try {
-          const cfiHelper = (newRendition as any).epubcfi || new EpubCFI();
-          const isForward = cfiHelper.compare(newCfi, prevAnchor.cfi) > 0;
-
-          if (isForward && elapsedSec >= 1 && elapsedSec <= 180) {
-            const r1 = newRendition.getRange(prevAnchor.cfi);
-            const r2 = newRendition.getRange(newCfi);
-            if (
-              r1 &&
-              r2 &&
-              r1.startContainer?.ownerDocument &&
-              r1.startContainer.ownerDocument ===
-                r2.startContainer?.ownerDocument
-            ) {
-              const doc = r1.startContainer.ownerDocument;
-              const span = doc.createRange();
-              span.setStart(r1.startContainer, r1.startOffset);
-              span.setEnd(r2.startContainer, r2.startOffset);
-              const segmentText = span.toString().trim();
-              let count = 0;
-              if (segmentText) {
-                let inWord = false;
-                for (let i = 0; i < segmentText.length; i++) {
-                  if (/\s/.test(segmentText[i])) {
-                    inWord = false;
-                  } else if (!inWord) {
-                    count += 1;
-                    inWord = true;
-                  }
+        const explicitNav = explicitNavigationDepthRef.current > 0;
+        const isJump =
+          skipNextReadingTrackRef.current ||
+          explicitNav ||
+          isRestoringInitial;
+        if (isJump) {
+          const elapsedRaw = consumeActiveElapsedSec(now);
+          readingSecondsDelta =
+            elapsedRaw > 0 && elapsedRaw <= MAX_READING_TIME_INTERVAL_SECONDS
+              ? elapsedRaw
+              : 0;
+          if (skipNextReadingTrackRef.current) {
+            skipNextReadingTrackRef.current = false;
+          }
+          if (isRestoringInitial) {
+            restoreIgnoreCfiRef.current = null;
+          }
+          speedCommit = speedAccumulatorRef.current.flush();
+          speedAccumulatorRef.current.reset();
+          didUserReadMove = false;
+          didUserNavigate =
+            !isRestoringInitial &&
+            newCfi !== prevAnchor.cfi &&
+            !isSyncJump;
+          if (didUserNavigate) {
+            hasUserMovedRef.current = true;
+            restoreIgnoreCfiRef.current = null;
+          }
+          readingAnchorRef.current = { cfi: newCfi, timestamp: now };
+          furthestCfiRef.current = newCfi;
+          prevTailWordsRef.current = computeTailWordsForCfi(
+            newRendition,
+            newCfi,
+          );
+        } else {
+          didUserReadMove = newCfi !== prevAnchor.cfi;
+          didUserNavigate = !isRestoringInitial && didUserReadMove;
+          if (isRestoringInitial) {
+            restoreIgnoreCfiRef.current = null;
+          }
+          let cfiHelper: any = null;
+          let isForward = false;
+          try {
+            cfiHelper = (newRendition as any).epubcfi || new EpubCFI();
+            isForward = cfiHelper.compare(newCfi, prevAnchor.cfi) > 0;
+          } catch {
+            isForward = false;
+          }
+          const elapsedRaw = consumeActiveElapsedSec(now);
+          let advancesPast = isForward;
+          let fromCfi = prevAnchor.cfi;
+          let fromTail = prevTailWordsRef.current;
+          if (isForward) {
+            const furthest = furthestCfiRef.current;
+            if (furthest && cfiHelper) {
+              try {
+                if (cfiHelper.compare(furthest, prevAnchor.cfi) > 0) {
+                  fromCfi = furthest;
+                  fromTail = null;
                 }
-              }
-              const instantWpm = count > 0 ? (count / elapsedSec) * 60 : 0;
-              if (
-                count >= 3 &&
-                count <= 2500 &&
-                instantWpm >= 20 &&
-                instantWpm <= 1000
-              ) {
-                wordsDelta = count;
-                activeSecondsDelta = elapsedSec;
+                advancesPast = cfiHelper.compare(newCfi, fromCfi) > 0;
+              } catch {
+                advancesPast = fromCfi === prevAnchor.cfi;
               }
             }
           }
-        } catch {
-          // Ignore transient range mismatch on chapter boundary
-        }
-        if (
-          (didUserReadMove || didUserNavigate) &&
-          elapsedSec > 0 &&
-          elapsedSec <= 300
-        ) {
-          readingSecondsDelta = elapsedSec;
-        }
-        readingAnchorRef.current = { cfi: newCfi, timestamp: now };
-      }
 
-      if (didUserNavigate || wordsDelta > 0) {
-        restoreIgnoreCfiRef.current = null;
-        hasUserMovedRef.current = true;
+          if (isForward && advancesPast) {
+            if (
+              elapsedRaw > 0 &&
+              elapsedRaw <= MAX_SPEED_INTERVAL_SECONDS
+            ) {
+              const measured = measureWordsBetweenCfi(
+                newRendition,
+                cfiHelper,
+                fromCfi,
+                newCfi,
+                fromTail,
+              );
+              prevTailWordsRef.current =
+                measured.tailWordsForTo ??
+                computeTailWordsForCfi(newRendition, newCfi);
+              if (measured.words > 0) {
+                wordsDelta = measured.words;
+                if (!isPlausibleReadingSpeed(measured.words, elapsedRaw)) {
+                  speedCommit = speedAccumulatorRef.current.flush();
+                  speedAccumulatorRef.current.reset();
+                  wordsDelta = 0;
+                } else {
+                  activeSecondsDelta = elapsedRaw;
+                  const immediate = speedAccumulatorRef.current.add(
+                    measured.words,
+                    elapsedRaw,
+                  );
+                  if (immediate) {
+                    speedCommit = immediate;
+                    wordsDelta = immediate.words;
+                    activeSecondsDelta = immediate.seconds;
+                  }
+                }
+              } else {
+                speedAccumulatorRef.current.add(0, elapsedRaw);
+              }
+            } else if (elapsedRaw > MAX_SPEED_INTERVAL_SECONDS) {
+              speedCommit = speedAccumulatorRef.current.flush();
+              speedAccumulatorRef.current.reset();
+              prevTailWordsRef.current = computeTailWordsForCfi(
+                newRendition,
+                newCfi,
+              );
+            } else {
+              prevTailWordsRef.current = computeTailWordsForCfi(
+                newRendition,
+                newCfi,
+              );
+            }
+            if (
+              !furthestCfiRef.current ||
+              cfiHelper?.compare(newCfi, furthestCfiRef.current) > 0
+            ) {
+              furthestCfiRef.current = newCfi;
+            }
+          } else {
+            prevTailWordsRef.current = computeTailWordsForCfi(
+              newRendition,
+              newCfi,
+            );
+          }
+
+          readingSecondsDelta =
+            elapsedRaw > 0 &&
+            elapsedRaw <= MAX_READING_TIME_INTERVAL_SECONDS &&
+            (didUserReadMove || didUserNavigate)
+              ? elapsedRaw
+              : 0;
+          if (didUserNavigate || wordsDelta > 0) {
+            restoreIgnoreCfiRef.current = null;
+            hasUserMovedRef.current = true;
+          }
+          readingAnchorRef.current = { cfi: newCfi, timestamp: now };
+        }
       }
     }
 
@@ -327,6 +691,7 @@ export function useReadingStats({
       readingSecondsDelta,
       didUserReadMove,
       didUserNavigate,
+      speedCommit,
     };
   };
 
@@ -339,11 +704,10 @@ export function useReadingStats({
       isCompletedInitial,
       isSyncJump,
       isOverlayOpen,
-      wordsDelta,
-      activeSecondsDelta,
       readingSecondsDelta,
       didUserReadMove,
       didUserNavigate,
+      speedCommit,
     } = captured;
 
     const shouldRecordPercentage =
@@ -353,24 +717,29 @@ export function useReadingStats({
       validPercent !== null &&
       !isOverlayOpen &&
       (didUserReadMove || didUserNavigate);
-    const shouldRecordWords =
-      !isSyncJump && wordsDelta > 0 && activeSecondsDelta > 0;
+    const shouldRecordSpeed =
+      !isSyncJump &&
+      Boolean(speedCommit && speedCommit.words > 0 && speedCommit.seconds > 0);
     const shouldRecordReadingTime =
       !isSyncJump && readingSecondsDelta > 0 && !isOverlayOpen;
 
     if (
       isCompletedInitial &&
-      (shouldRecordPercentage || shouldRecordWords || shouldRecordReadingTime)
+      (shouldRecordPercentage || shouldRecordSpeed || shouldRecordReadingTime)
     ) {
       void recordBookReadingStat(bookId, {
         ...(shouldRecordPercentage && validPercent !== null
           ? { percentage: validPercent }
           : {}),
-        ...(shouldRecordWords
-          ? { addedWords: wordsDelta, addedSeconds: activeSecondsDelta }
+        ...(shouldRecordSpeed && speedCommit
+          ? { addedWords: speedCommit.words, addedSeconds: speedCommit.seconds }
           : {}),
-        ...(shouldRecordReadingTime
-          ? { addedReadingSeconds: readingSecondsDelta }
+        ...(shouldRecordSpeed || shouldRecordReadingTime
+          ? {
+              addedReadingSeconds: shouldRecordReadingTime
+                ? readingSecondsDelta
+                : 0,
+            }
           : {}),
       });
     }

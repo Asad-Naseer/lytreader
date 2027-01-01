@@ -7,6 +7,15 @@ import {
   comparePdfAnchors,
   type PdfPointAnchor,
 } from "../../../pdf/pdfText";
+import {
+  MAX_READING_TIME_INTERVAL_SECONDS,
+  MAX_SPEED_INTERVAL_SECONDS,
+  countWordsInRange,
+  createReadingSpeedAccumulator,
+  isPlausibleReadingSpeed,
+  mergeSpeedCommits,
+  type ReadingSpeedCommit,
+} from "../readingSpeed";
 
 interface UsePdfReadingStatsParams {
   bookId: string;
@@ -15,22 +24,10 @@ interface UsePdfReadingStatsParams {
   isClosingRef: RefObject<boolean>;
   hasCompletedInitialDisplayRef: RefObject<boolean>;
   getCurrentPercentage: () => number;
+  getCurrentAnchor?: () => PdfPointAnchor;
 }
 
-const countWordsInText = (text: string): number => {
-  let count = 0;
-  let inWord = false;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (/\s/.test(ch)) {
-      inWord = false;
-    } else if (!inWord) {
-      count += 1;
-      inWord = true;
-    }
-  }
-  return count;
-};
+const JUMP_IGNORE_WINDOW_MS = 1500;
 
 const countWordsBetweenAnchors = (
   session: PdfSession | null,
@@ -52,13 +49,15 @@ const countWordsBetweenAnchors = (
   for (let page = normFrom.page; page <= lastPage; page++) {
     const model = session.getCachedPageText(page);
     if (!model) return 0;
-    const start = page === normFrom.page ? normFrom.offset : 0;
-    const end = page === normTo.page ? normTo.offset : model.chars;
+    const start =
+      page === normFrom.page
+        ? Math.min(normFrom.offset, model.chars)
+        : 0;
+    const end =
+      page === normTo.page ? Math.min(normTo.offset, model.chars) : model.chars;
     if (end <= start) continue;
-    total += countWordsInText(
-      model.flatText.slice(Math.min(start, model.chars), Math.min(end, model.chars)),
-    );
-    if (total > 3000) return total;
+    total += countWordsInRange(model.flatText, start, end);
+    if (total > 5000) return total;
   }
   return total;
 };
@@ -70,10 +69,17 @@ export function usePdfReadingStats({
   isClosingRef,
   hasCompletedInitialDisplayRef,
   getCurrentPercentage,
+  getCurrentAnchor,
 }: UsePdfReadingStatsParams) {
   const readingAnchorRef = useRef<{ anchor: PdfPointAnchor; timestamp: number } | null>(
     null,
   );
+  const furthestAnchorRef = useRef<PdfPointAnchor | null>(null);
+  const speedAccumulatorRef = useRef(createReadingSpeedAccumulator());
+  const pendingJumpRef = useRef<{ anchor: PdfPointAnchor; at: number } | null>(
+    null,
+  );
+  const jumpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const visibleSinceRef = useRef<number | null>(
     document.visibilityState === "visible" ? Date.now() : null,
   );
@@ -81,11 +87,14 @@ export function usePdfReadingStats({
   const appActiveRef = useRef(true);
   const overlayOpenRef = useRef(overlayOpen);
   overlayOpenRef.current = overlayOpen;
+  const overlayWasOpenRef = useRef(overlayOpen);
   const hasUserMovedRef = useRef(false);
   const sessionRef = useRef(session);
   sessionRef.current = session;
   const getCurrentPercentageRef = useRef(getCurrentPercentage);
   getCurrentPercentageRef.current = getCurrentPercentage;
+  const getCurrentAnchorRef = useRef(getCurrentAnchor);
+  getCurrentAnchorRef.current = getCurrentAnchor;
 
   const isReaderActive = () =>
     document.visibilityState === "visible" &&
@@ -93,18 +102,23 @@ export function usePdfReadingStats({
     !overlayOpenRef.current &&
     !isClosingRef.current;
 
-  const consumeActiveElapsedSec = useCallback((now = Date.now()): number => {
-    const liveMs =
-      visibleSinceRef.current !== null ? now - visibleSinceRef.current : 0;
-    const elapsedSec = Math.max(
-      0,
-      (accumulatedActiveMsRef.current + liveMs) / 1000,
-    );
-    accumulatedActiveMsRef.current = 0;
-    visibleSinceRef.current =
-      isReaderActive() && readingAnchorRef.current ? now : null;
-    return elapsedSec;
-  }, [isClosingRef]);
+  const consumeActiveElapsedSec = useCallback(
+    (now = Date.now()): number => {
+      const liveMs =
+        visibleSinceRef.current !== null ? now - visibleSinceRef.current : 0;
+      const elapsedSec = Math.max(
+        0,
+        (accumulatedActiveMsRef.current + liveMs) / 1000,
+      );
+      accumulatedActiveMsRef.current = 0;
+      visibleSinceRef.current =
+        isReaderActive() && readingAnchorRef.current && !pendingJumpRef.current
+          ? now
+          : null;
+      return elapsedSec;
+    },
+    [isClosingRef],
+  );
 
   const pauseActiveReadingTimer = useCallback((now = Date.now()) => {
     if (visibleSinceRef.current !== null) {
@@ -118,11 +132,188 @@ export function usePdfReadingStats({
 
   const resumeActiveReadingTimer = useCallback(
     (now = Date.now()) => {
-      if (isReaderActive() && readingAnchorRef.current && visibleSinceRef.current === null) {
+      if (
+        isReaderActive() &&
+        readingAnchorRef.current &&
+        !pendingJumpRef.current &&
+        visibleSinceRef.current === null
+      ) {
         visibleSinceRef.current = now;
       }
     },
     [isClosingRef],
+  );
+
+  const persistStat = useCallback(
+    (params: {
+      percentage?: number;
+      speedCommit?: ReadingSpeedCommit | null;
+      readingSeconds?: number;
+    }): Promise<void> => {
+      const commit = params.speedCommit;
+      const hasWords = Boolean(commit && commit.words > 0 && commit.seconds > 0);
+      const validPercent =
+        typeof params.percentage === "number" &&
+        Number.isFinite(params.percentage) &&
+        params.percentage >= 0 &&
+        params.percentage <= 100
+          ? Math.round(params.percentage)
+          : undefined;
+      const readingSeconds =
+        typeof params.readingSeconds === "number" &&
+        Number.isFinite(params.readingSeconds) &&
+        params.readingSeconds > 0
+          ? params.readingSeconds
+          : 0;
+      if (validPercent === undefined && !hasWords && readingSeconds <= 0) {
+        return Promise.resolve();
+      }
+      return recordBookReadingStat(bookId, {
+        ...(validPercent !== undefined ? { percentage: validPercent } : {}),
+        ...(hasWords
+          ? { addedWords: commit!.words, addedSeconds: commit!.seconds }
+          : {}),
+        ...(hasWords || readingSeconds > 0
+          ? { addedReadingSeconds: readingSeconds }
+          : {}),
+      }).then(() => undefined);
+    },
+    [bookId],
+  );
+
+  const clearJumpTimer = useCallback(() => {
+    if (jumpTimerRef.current !== null) {
+      clearTimeout(jumpTimerRef.current);
+      jumpTimerRef.current = null;
+    }
+  }, []);
+
+  const accumulateInterval = useCallback(
+    (
+      prevAnchor: PdfPointAnchor,
+      nextAnchor: PdfPointAnchor,
+      elapsedSec: number,
+    ): ReadingSpeedCommit | null => {
+      if (
+        !Number.isFinite(elapsedSec) ||
+        elapsedSec <= 0 ||
+        comparePdfAnchors(nextAnchor, prevAnchor) <= 0
+      ) {
+        return null;
+      }
+      const accumulator = speedAccumulatorRef.current;
+      const furthest = furthestAnchorRef.current;
+      const effectiveFrom =
+        furthest && comparePdfAnchors(furthest, prevAnchor) > 0
+          ? furthest
+          : prevAnchor;
+      if (comparePdfAnchors(effectiveFrom, nextAnchor) >= 0) {
+        return null;
+      }
+      if (furthestAnchorRef.current === null || comparePdfAnchors(nextAnchor, furthestAnchorRef.current) > 0) {
+        furthestAnchorRef.current = { ...nextAnchor };
+      }
+      if (elapsedSec > MAX_SPEED_INTERVAL_SECONDS) {
+        const commit = accumulator.flush();
+        accumulator.reset();
+        return commit;
+      }
+      const count = countWordsBetweenAnchors(
+        sessionRef.current,
+        effectiveFrom,
+        nextAnchor,
+      );
+      if (count <= 0) {
+        return accumulator.add(0, elapsedSec);
+      }
+      if (!isPlausibleReadingSpeed(count, elapsedSec)) {
+        const commit = accumulator.flush();
+        accumulator.reset();
+        return commit;
+      }
+      return accumulator.add(count, elapsedSec);
+    },
+    [],
+  );
+
+  const flushBeforeOverlay = useCallback(
+    (now: number, currentAnchor: PdfPointAnchor | null) => {
+      if (
+        !hasCompletedInitialDisplayRef.current ||
+        !hasUserMovedRef.current
+      ) {
+        accumulatedActiveMsRef.current = 0;
+        return;
+      }
+      const prev = readingAnchorRef.current;
+      const elapsedSec = consumeActiveElapsedSec(now);
+      const validReading =
+        elapsedSec > 0 && elapsedSec <= MAX_READING_TIME_INTERVAL_SECONDS
+          ? elapsedSec
+          : 0;
+      let commit: ReadingSpeedCommit | null = null;
+      if (prev && currentAnchor) {
+        const cmp = comparePdfAnchors(prev.anchor, currentAnchor);
+        if (cmp !== 0) {
+          commit = accumulateInterval(prev.anchor, currentAnchor, elapsedSec);
+        } else if (
+          elapsedSec > 0 &&
+          elapsedSec <= MAX_SPEED_INTERVAL_SECONDS
+        ) {
+          const immediate = speedAccumulatorRef.current.add(0, elapsedSec);
+          if (immediate) commit = immediate;
+        }
+        readingAnchorRef.current = {
+          anchor: { ...currentAnchor },
+          timestamp: now,
+        };
+      }
+      const pending = speedAccumulatorRef.current.flush();
+      commit = mergeSpeedCommits(commit, pending);
+      void persistStat({
+        speedCommit: commit,
+        readingSeconds: validReading,
+      });
+    },
+    [accumulateInterval, consumeActiveElapsedSec, hasCompletedInitialDisplayRef, persistStat],
+  );
+
+  const sampleTrailing = useCallback(
+    (
+      now: number,
+      currentAnchor: PdfPointAnchor | null,
+    ): { readingSeconds: number; commit: ReadingSpeedCommit | null } => {
+      const prev = readingAnchorRef.current;
+      const elapsedSec = consumeActiveElapsedSec(now);
+      const readingSeconds =
+        elapsedSec > 0 && elapsedSec <= MAX_READING_TIME_INTERVAL_SECONDS
+          ? elapsedSec
+          : 0;
+      let commit: ReadingSpeedCommit | null = null;
+      if (
+        prev &&
+        currentAnchor &&
+        comparePdfAnchors(prev.anchor, currentAnchor) !== 0
+      ) {
+        commit = accumulateInterval(prev.anchor, currentAnchor, elapsedSec);
+      } else if (
+        prev &&
+        currentAnchor &&
+        elapsedSec > 0 &&
+        elapsedSec <= MAX_SPEED_INTERVAL_SECONDS
+      ) {
+        const immediate = speedAccumulatorRef.current.add(0, elapsedSec);
+        if (immediate) commit = immediate;
+      }
+      if (currentAnchor) {
+        readingAnchorRef.current = {
+          anchor: { ...currentAnchor },
+          timestamp: now,
+        };
+      }
+      return { readingSeconds, commit };
+    },
+    [accumulateInterval, consumeActiveElapsedSec],
   );
 
   useEffect(() => {
@@ -139,41 +330,54 @@ export function usePdfReadingStats({
 
   useEffect(() => {
     if (overlayOpen) {
+      if (!overlayWasOpenRef.current) {
+        const now = Date.now();
+        const current =
+          getCurrentAnchorRef.current?.() ??
+          readingAnchorRef.current?.anchor ??
+          null;
+        flushBeforeOverlay(now, current);
+      }
       pauseActiveReadingTimer();
     } else {
       resumeActiveReadingTimer();
     }
-  }, [overlayOpen, pauseActiveReadingTimer, resumeActiveReadingTimer]);
+    overlayWasOpenRef.current = overlayOpen;
+  }, [
+    flushBeforeOverlay,
+    overlayOpen,
+    pauseActiveReadingTimer,
+    resumeActiveReadingTimer,
+  ]);
 
-  const recordDelta = useCallback(
-    async (
-      percentage: number | null,
-      trailingSec: number,
-      words?: { count: number; seconds: number },
-    ) => {
-      const validTrailing = trailingSec > 0 && trailingSec <= 300 ? trailingSec : 0;
-      if (percentage === null && validTrailing === 0 && !words) return;
-      await recordBookReadingStat(bookId, {
-        ...(percentage !== null ? { percentage } : {}),
-        ...(validTrailing > 0 ? { addedReadingSeconds: validTrailing } : {}),
-        ...(words ? { addedWords: words.count, addedSeconds: words.seconds } : {}),
-      });
-    },
-    [bookId],
-  );
+  useEffect(() => {
+    return () => {
+      clearJumpTimer();
+    };
+  }, [clearJumpTimer]);
 
   const flushForBackground = useCallback(async () => {
     if (!sessionRef.current || isClosingRef.current || !hasUserMovedRef.current) {
       pauseActiveReadingTimer();
       return;
     }
-    const trailingSec = consumeActiveElapsedSec();
-    const percentage = getCurrentPercentageRef.current();
-    await recordDelta(
-      Number.isFinite(percentage) ? percentage : null,
-      trailingSec,
-    );
-  }, [consumeActiveElapsedSec, isClosingRef, pauseActiveReadingTimer, recordDelta]);
+    const now = Date.now();
+    const current =
+      getCurrentAnchorRef.current?.() ?? readingAnchorRef.current?.anchor ?? null;
+    const trailing = sampleTrailing(now, current);
+    const pending = speedAccumulatorRef.current.flush();
+    const commit = mergeSpeedCommits(trailing.commit, pending);
+    await persistStat({
+      percentage: getCurrentPercentageRef.current(),
+      speedCommit: commit,
+      readingSeconds: trailing.readingSeconds,
+    });
+  }, [
+    isClosingRef,
+    pauseActiveReadingTimer,
+    persistStat,
+    sampleTrailing,
+  ]);
 
   useEffect(() => {
     return onAppActiveChange((isActive) => {
@@ -187,7 +391,12 @@ export function usePdfReadingStats({
         resumeActiveReadingTimer();
       }
     });
-  }, [flushForBackground, isClosingRef, pauseActiveReadingTimer, resumeActiveReadingTimer]);
+  }, [
+    flushForBackground,
+    isClosingRef,
+    pauseActiveReadingTimer,
+    resumeActiveReadingTimer,
+  ]);
 
   useEffect(() => {
     const handleHidden = () => {
@@ -207,13 +416,16 @@ export function usePdfReadingStats({
   }, [flushForBackground, isClosingRef]);
 
   const resetReadingStats = useCallback(() => {
+    clearJumpTimer();
+    pendingJumpRef.current = null;
     readingAnchorRef.current = null;
+    furthestAnchorRef.current = null;
+    speedAccumulatorRef.current.reset();
     accumulatedActiveMsRef.current = 0;
     hasUserMovedRef.current = false;
-    visibleSinceRef.current =
-      isReaderActive() ? Date.now() : null;
+    visibleSinceRef.current = isReaderActive() ? Date.now() : null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [clearJumpTimer]);
 
   useEffect(() => {
     resetReadingStats();
@@ -221,13 +433,72 @@ export function usePdfReadingStats({
 
   const initReadingAnchor = useCallback(
     (anchor: PdfPointAnchor) => {
-      readingAnchorRef.current = { anchor, timestamp: Date.now() };
+      const pending = speedAccumulatorRef.current.flush();
+      if (pending) {
+        void persistStat({ speedCommit: pending, readingSeconds: 0 });
+      }
+      speedAccumulatorRef.current.reset();
+      clearJumpTimer();
+      pendingJumpRef.current = null;
+      const now = Date.now();
+      readingAnchorRef.current = { anchor: { ...anchor }, timestamp: now };
+      furthestAnchorRef.current = { ...anchor };
       accumulatedActiveMsRef.current = 0;
       hasUserMovedRef.current = false;
-      visibleSinceRef.current = isReaderActive() ? Date.now() : null;
+      visibleSinceRef.current = isReaderActive() ? now : null;
       // eslint-disable-next-line react-hooks/exhaustive-deps
     },
-    [],
+    [clearJumpTimer, persistStat],
+  );
+
+  const markReadingJump = useCallback(
+    (targetAnchor: PdfPointAnchor) => {
+      const now = Date.now();
+      if (hasCompletedInitialDisplayRef.current && hasUserMovedRef.current) {
+        const current =
+          getCurrentAnchorRef.current?.() ??
+          readingAnchorRef.current?.anchor ??
+          null;
+        const trailing = sampleTrailing(now, current);
+        const pending = speedAccumulatorRef.current.flush();
+        speedAccumulatorRef.current.reset();
+        const commit = mergeSpeedCommits(trailing.commit, pending);
+        void persistStat({
+          speedCommit: commit,
+          readingSeconds: trailing.readingSeconds,
+        });
+      } else {
+        speedAccumulatorRef.current.reset();
+      }
+      clearJumpTimer();
+      pendingJumpRef.current = {
+        anchor: { ...targetAnchor },
+        at: now,
+      };
+      readingAnchorRef.current = {
+        anchor: { ...targetAnchor },
+        timestamp: now,
+      };
+      furthestAnchorRef.current = { ...targetAnchor };
+      accumulatedActiveMsRef.current = 0;
+      visibleSinceRef.current = null;
+      jumpTimerRef.current = setTimeout(() => {
+        jumpTimerRef.current = null;
+        if (!pendingJumpRef.current) return;
+        pendingJumpRef.current = null;
+        if (
+          readingAnchorRef.current &&
+          visibleSinceRef.current === null &&
+          document.visibilityState === "visible" &&
+          appActiveRef.current &&
+          !overlayOpenRef.current &&
+          !isClosingRef.current
+        ) {
+          visibleSinceRef.current = Date.now();
+        }
+      }, JUMP_IGNORE_WINDOW_MS);
+    },
+    [clearJumpTimer, hasCompletedInitialDisplayRef, persistStat, sampleTrailing],
   );
 
   const onPositionChange = useCallback(
@@ -237,56 +508,86 @@ export function usePdfReadingStats({
       options?: { isSyncJump?: boolean },
     ) => {
       const now = Date.now();
-      if (!hasCompletedInitialDisplayRef.current || options?.isSyncJump) {
-        readingAnchorRef.current = { anchor, timestamp: now };
+      if (!hasCompletedInitialDisplayRef.current) {
+        readingAnchorRef.current = { anchor: { ...anchor }, timestamp: now };
+        furthestAnchorRef.current = { ...anchor };
+        return;
+      }
+      if (options?.isSyncJump) {
+        clearJumpTimer();
+        pendingJumpRef.current = null;
+        readingAnchorRef.current = { anchor: { ...anchor }, timestamp: now };
+        furthestAnchorRef.current = { ...anchor };
+        accumulatedActiveMsRef.current = 0;
+        visibleSinceRef.current = isReaderActive() ? now : null;
+        return;
+      }
+      const pendingJump = pendingJumpRef.current;
+      if (pendingJump) {
+        const age = now - pendingJump.at;
+        if (
+          age <= JUMP_IGNORE_WINDOW_MS &&
+          anchor.page !== pendingJump.anchor.page
+        ) {
+          readingAnchorRef.current = { anchor: { ...anchor }, timestamp: now };
+          accumulatedActiveMsRef.current = 0;
+          return;
+        }
+        clearJumpTimer();
+        pendingJumpRef.current = null;
+        readingAnchorRef.current = { anchor: { ...anchor }, timestamp: now };
+        furthestAnchorRef.current = { ...anchor };
+        accumulatedActiveMsRef.current = 0;
+        hasUserMovedRef.current = true;
+        if (
+          age <= JUMP_IGNORE_WINDOW_MS &&
+          visibleSinceRef.current === null &&
+          isReaderActive()
+        ) {
+          visibleSinceRef.current = now;
+        }
+        void persistStat({ percentage });
         return;
       }
       if (overlayOpenRef.current) {
-        pauseActiveReadingTimer(now);
-        readingAnchorRef.current = { anchor, timestamp: now };
+        readingAnchorRef.current = { anchor: { ...anchor }, timestamp: now };
         accumulatedActiveMsRef.current = 0;
         return;
       }
-      const elapsedSec = consumeActiveElapsedSec(now);
       const prev = readingAnchorRef.current;
-      readingAnchorRef.current = { anchor, timestamp: now };
-      if (!prev || comparePdfAnchors(prev.anchor, anchor) === 0) return;
-
-      hasUserMovedRef.current = true;
-      let words:
-        | { count: number; seconds: number }
-        | null = null;
-      const isForward = comparePdfAnchors(anchor, prev.anchor) > 0;
-      if (isForward && elapsedSec >= 1 && elapsedSec <= 180) {
-        const count = countWordsBetweenAnchors(
-          sessionRef.current,
-          prev.anchor,
-          anchor,
-        );
-        if (count >= 3 && count <= 2500) {
-          const instantWpm = (count / elapsedSec) * 60;
-          if (instantWpm >= 20 && instantWpm <= 1000) {
-            words = { count, seconds: elapsedSec };
-          }
+      if (!prev) {
+        readingAnchorRef.current = { anchor: { ...anchor }, timestamp: now };
+        if (!furthestAnchorRef.current) {
+          furthestAnchorRef.current = { ...anchor };
         }
+        return;
       }
-      const validPercent =
-        Number.isFinite(percentage) && percentage >= 0 && percentage <= 100
-          ? Math.round(percentage)
-          : null;
+      const cmp = comparePdfAnchors(prev.anchor, anchor);
+      if (cmp === 0) return;
+      const elapsedSec = consumeActiveElapsedSec(now);
+      readingAnchorRef.current = { anchor: { ...anchor }, timestamp: now };
+      hasUserMovedRef.current = true;
       const readingSeconds =
-        elapsedSec > 0 && elapsedSec <= 300 ? elapsedSec : 0;
-      if (validPercent !== null || readingSeconds > 0 || words) {
-        void recordBookReadingStat(bookId, {
-          ...(validPercent !== null ? { percentage: validPercent } : {}),
-          ...(readingSeconds > 0 ? { addedReadingSeconds: readingSeconds } : {}),
-          ...(words
-            ? { addedWords: words.count, addedSeconds: words.seconds }
-            : {}),
-        });
-      }
+        elapsedSec > 0 && elapsedSec <= MAX_READING_TIME_INTERVAL_SECONDS
+          ? elapsedSec
+          : 0;
+      const speedCommit =
+        cmp < 0 && elapsedSec > 0
+          ? accumulateInterval(prev.anchor, anchor, elapsedSec)
+          : null;
+      void persistStat({
+        percentage,
+        speedCommit,
+        readingSeconds,
+      });
     },
-    [bookId, consumeActiveElapsedSec, hasCompletedInitialDisplayRef, pauseActiveReadingTimer],
+    [
+      accumulateInterval,
+      clearJumpTimer,
+      consumeActiveElapsedSec,
+      hasCompletedInitialDisplayRef,
+      persistStat,
+    ],
   );
 
   const flushClosingPercentage = useCallback(async () => {
@@ -298,17 +599,23 @@ export function usePdfReadingStats({
       pauseActiveReadingTimer();
       return;
     }
-    const trailingSec = consumeActiveElapsedSec();
-    const percentage = getCurrentPercentageRef.current();
-    await recordDelta(
-      Number.isFinite(percentage) ? percentage : null,
-      trailingSec,
-    );
-  }, [consumeActiveElapsedSec, pauseActiveReadingTimer, recordDelta]);
+    const now = Date.now();
+    const current =
+      getCurrentAnchorRef.current?.() ?? readingAnchorRef.current?.anchor ?? null;
+    const trailing = sampleTrailing(now, current);
+    const pending = speedAccumulatorRef.current.flush();
+    const commit = mergeSpeedCommits(trailing.commit, pending);
+    await persistStat({
+      percentage: getCurrentPercentageRef.current(),
+      speedCommit: commit,
+      readingSeconds: trailing.readingSeconds,
+    });
+  }, [pauseActiveReadingTimer, persistStat, sampleTrailing]);
 
   return {
     hasUserMovedRef,
     initReadingAnchor,
+    markReadingJump,
     onPositionChange,
     flushClosingPercentage,
     pauseActiveReadingTimer,

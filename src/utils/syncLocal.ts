@@ -249,10 +249,12 @@ export const recordBookReadingStat = (
       changed = true;
     }
 
+    // Callers that commit words separately from the active-time counter pass
+    // addedReadingSeconds explicitly (including 0) so the word commit does not
+    // double-count reading time.
     const readingDelta =
-      typeof params.addedReadingSeconds === "number" &&
-      params.addedReadingSeconds > 0
-        ? params.addedReadingSeconds
+      typeof params.addedReadingSeconds === "number"
+        ? Math.max(0, params.addedReadingSeconds)
         : hasWordDelta
           ? params.addedSeconds!
           : 0;

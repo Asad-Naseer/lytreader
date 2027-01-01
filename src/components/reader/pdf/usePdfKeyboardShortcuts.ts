@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { RefObject } from "react";
 import { dispatchBackHandler } from "../../../platform";
+import type { PdfPointAnchor } from "../../../pdf/pdfText";
 import type { ReadingMode, NoteModalState } from "../readerUtils";
 import type { PdfDocumentHandle } from "./PdfDocumentView";
 
@@ -27,6 +28,7 @@ interface UsePdfKeyboardShortcutsParams {
   documentHandleRef: RefObject<PdfDocumentHandle | null>;
   hasUserInputRef: { current: boolean };
   viewerRef: RefObject<HTMLDivElement | null>;
+  markReadingJumpRef?: RefObject<((anchor: PdfPointAnchor) => void) | null>;
   setNoteModal: (value: NoteModalState | null) => void;
   setShowSearch: (value: boolean) => void;
   setShowSidebar: (value: boolean) => void;
@@ -48,6 +50,7 @@ export function usePdfKeyboardShortcuts({
   documentHandleRef,
   hasUserInputRef,
   viewerRef,
+  markReadingJumpRef,
   setNoteModal,
   setShowSearch,
   setShowSidebar,
@@ -290,17 +293,12 @@ export function usePdfKeyboardShortcuts({
       ) {
         e.preventDefault();
         hasUserInputRef.current = true;
-        if (e.code === "Home") {
-          void documentHandleRef.current?.goToAnchor({
-            page: 1,
-            offset: 0,
-          });
-        } else {
-          void documentHandleRef.current?.goToAnchor({
-            page: Math.max(1, numPagesRef.current),
-            offset: 0,
-          });
-        }
+        const target = {
+          page: e.code === "Home" ? 1 : Math.max(1, numPagesRef.current),
+          offset: 0,
+        };
+        markReadingJumpRef?.current?.(target);
+        void documentHandleRef.current?.goToAnchor(target);
       }
     };
     window.addEventListener("keydown", handleKeyDown);

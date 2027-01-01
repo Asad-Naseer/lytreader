@@ -111,6 +111,13 @@ const getUnitSquareBounds = (
   return { left, top, right, bottom };
 };
 
+const isFullPagePdfImage = (
+  width: number,
+  height: number,
+  pageWidth: number,
+  pageHeight: number,
+): boolean => width >= pageWidth * 0.9 && height >= pageHeight * 0.9;
+
 const inlinePdfImageFromArgs = (args: unknown[]): PdfRawImageData | null => {
   const first = args?.[0];
   if (!first || typeof first !== "object") return null;
@@ -450,6 +457,15 @@ export class PdfSession {
     return null;
   }
 
+  private async pageHasExtractableText(num: number): Promise<boolean> {
+    try {
+      const model = await this.getPageText(num);
+      return model.flatText.trim().length > 0;
+    } catch {
+      return false;
+    }
+  }
+
   private setPageImageRegionsFromImages(
     num: number,
     images: Array<
@@ -618,6 +634,13 @@ export class PdfSession {
 
     const images: PdfCachedPageImageData[] = [];
     let imageIndex = 0;
+    let pageHasText: boolean | null = null;
+    const hasExtractableText = async (): Promise<boolean> => {
+      if (pageHasText === null) {
+        pageHasText = await this.pageHasExtractableText(num);
+      }
+      return pageHasText;
+    };
     for (const candidate of candidates) {
       const bounds = getUnitSquareBounds(candidate.matrix);
       const width = bounds.right - bounds.left;
@@ -630,20 +653,18 @@ export class PdfSession {
       ) {
         continue;
       }
-      const blob = await getImageBlob(candidate.sourceKey, candidate.raw);
-      if (!blob || this.destroyed) continue;
       const naturalWidth = Math.max(1, Math.floor(candidate.raw.width ?? 0));
       const naturalHeight = Math.max(1, Math.floor(candidate.raw.height ?? 0));
       if (naturalWidth < 8 || naturalHeight < 8) continue;
-      // Ignore full-page background fills while keeping real full-page
-      // covers/scans in extracted text mode.
-      if (
-        width >= pageWidth * 0.9 &&
-        height >= pageHeight * 0.9 &&
-        (naturalWidth < 64 || naturalHeight < 64)
-      ) {
-        continue;
+      // Ignore full-page background layers: on text pages they are redundant
+      // page backdrops/scans, while image-only pages keep real full-page
+      // covers/scans (still skipping low-resolution background fills).
+      if (isFullPagePdfImage(width, height, pageWidth, pageHeight)) {
+        if (naturalWidth < 64 || naturalHeight < 64) continue;
+        if (await hasExtractableText()) continue;
       }
+      const blob = await getImageBlob(candidate.sourceKey, candidate.raw);
+      if (!blob || this.destroyed) continue;
       const image: PdfCachedPageImageData = {
         id: `${num}:${imageIndex++}`,
         pageNumber: num,
@@ -753,6 +774,13 @@ export class PdfSession {
     }
 
     const regions: PdfPageImageRegion[] = [];
+    let pageHasText: boolean | null = null;
+    const hasExtractableText = async (): Promise<boolean> => {
+      if (pageHasText === null) {
+        pageHasText = await this.pageHasExtractableText(num);
+      }
+      return pageHasText;
+    };
     for (const candidate of candidates) {
       const bounds = getUnitSquareBounds(candidate.matrix);
       const width = bounds.right - bounds.left;
@@ -774,12 +802,9 @@ export class PdfSession {
         Math.floor(candidate.raw.height ?? 0),
       );
       if (naturalWidth < 8 || naturalHeight < 8) continue;
-      if (
-        width >= pageWidth * 0.9 &&
-        height >= pageHeight * 0.9 &&
-        (naturalWidth < 64 || naturalHeight < 64)
-      ) {
-        continue;
+      if (isFullPagePdfImage(width, height, pageWidth, pageHeight)) {
+        if (naturalWidth < 64 || naturalHeight < 64) continue;
+        if (await hasExtractableText()) continue;
       }
       const region: PdfPageImageRegion = {
         left: bounds.left,

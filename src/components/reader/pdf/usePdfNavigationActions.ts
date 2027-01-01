@@ -27,7 +27,10 @@ interface UsePdfNavigationActionsParams {
   currentAnchorRef: { readonly current: PdfPointAnchor };
   hasUserInputRef: { current: boolean };
   openNoteModalRef: { current: (cfi: string) => void };
-  goToAnchor: (anchor: PdfPointAnchor) => Promise<void>;
+  goToAnchor: (
+    anchor: PdfPointAnchor,
+    opts?: { readingJump?: boolean },
+  ) => Promise<void>;
   closeContextUI: () => void;
   clearPendingBarToggleTimer: () => void;
   openOverlay: (setOpen: (open: boolean) => void) => void;
@@ -111,7 +114,7 @@ export function usePdfNavigationActions({
       setShowSearch(false);
       closeContextUI();
       hasUserInputRef.current = true;
-      await goToAnchor(anchor);
+      await goToAnchor(anchor, { readingJump: true });
     },
     [
       closeContextUI,
@@ -134,7 +137,7 @@ export function usePdfNavigationActions({
       setShowHeaderFooter(false);
       closeContextUI();
       hasUserInputRef.current = true;
-      await goToAnchor({ page, offset: 0 });
+      await goToAnchor({ page, offset: 0 }, { readingJump: true });
     },
     [
       closeContextUI,
@@ -158,7 +161,7 @@ export function usePdfNavigationActions({
       setShowHeaderFooter(false);
       closeContextUI();
       hasUserInputRef.current = true;
-      await goToAnchor(range.start);
+      await goToAnchor(range.start, { readingJump: true });
     },
     [
       closeContextUI,
@@ -180,7 +183,7 @@ export function usePdfNavigationActions({
     closeContextUI();
     setShowFontMenu(false);
     hasUserInputRef.current = true;
-    await goToAnchor(target);
+    await goToAnchor(target, { readingJump: true });
   }, [
     closeContextUI,
     goToAnchor,
@@ -242,7 +245,7 @@ export function usePdfNavigationActions({
         setReturnOriginCfi((prev) => prev ?? formatPdfPointAnchor(origin));
         closeContextUI();
         hasUserInputRef.current = true;
-        void goToAnchor({ page: link.pageNumber, offset: 0 });
+        void goToAnchor({ page: link.pageNumber, offset: 0 }, { readingJump: true });
       }
     },
     [

@@ -32,11 +32,6 @@ interface PdfExtractedPageProps {
   columnBreakBefore?: boolean;
 }
 
-const needsSpaceBetween = (prev: string, next: string): boolean => {
-  if (!prev || !next) return false;
-  return !/\s$/.test(prev) && !/^\s/.test(next);
-};
-
 type ExtractedBlock =
   | { kind: "text"; key: string; top: number; passage: PdfPagePassage }
   | { kind: "image"; key: string; top: number; image: PdfPageImage };
@@ -482,7 +477,7 @@ function PdfExtractedPage({
             }
             const passage = block.passage;
             const nodes: React.ReactNode[] = [];
-            let previousStr = "";
+            let previousEnd: number | null = null;
             for (
               let itemIndex = passage.itemStartIndex;
               itemIndex <= passage.itemEndIndex;
@@ -490,10 +485,10 @@ function PdfExtractedPage({
             ) {
               const item = model!.items[itemIndex];
               if (!item || item.str.length === 0) continue;
-              if (
-                nodes.length > 0 &&
-                needsSpaceBetween(previousStr, item.str)
-              ) {
+              // Mirror the separators stored in flatText (space/newline)
+              // instead of inserting a space between every pair of runs;
+              // styled headings split into multiple runs must stay contiguous.
+              if (previousEnd !== null && item.start > previousEnd) {
                 nodes.push(" ");
               }
               nodes.push(
@@ -507,7 +502,7 @@ function PdfExtractedPage({
                   {item.str}
                 </span>,
               );
-              previousStr = item.str;
+              previousEnd = item.end;
             }
             return (
               <p key={block.key} className="neo-pdf-text-page__paragraph">

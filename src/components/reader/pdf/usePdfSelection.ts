@@ -1029,17 +1029,6 @@ export function usePdfSelection({
       );
 
       if (clickCount >= 2) {
-        if (
-          findCachedPdfImageHitAtClientPoint(
-            viewer,
-            sessionRef.current,
-            event.clientX,
-            event.clientY,
-          )
-        ) {
-          markSuppressClick(250);
-          return;
-        }
         if (clickCount >= 3) {
           const paragraph = getPdfParagraphRangeAtPoint(
             registry,
@@ -1054,7 +1043,19 @@ export function usePdfSelection({
                 event.clientY,
               );
           const range = paragraph?.range ?? word?.range ?? null;
-          if (!range) return;
+          if (!range) {
+            if (
+              findCachedPdfImageHitAtClientPoint(
+                viewer,
+                sessionRef.current,
+                event.clientX,
+                event.clientY,
+              )
+            ) {
+              markSuppressClick(250);
+            }
+            return;
+          }
           beginNewSelection();
           markSuppressClick();
           setSelectionHandlesHidden(true);
@@ -1080,7 +1081,19 @@ export function usePdfSelection({
           event.clientX,
           event.clientY,
         );
-        if (!word) return;
+        if (!word) {
+          if (
+            findCachedPdfImageHitAtClientPoint(
+              viewer,
+              sessionRef.current,
+              event.clientX,
+              event.clientY,
+            )
+          ) {
+            markSuppressClick(250);
+          }
+          return;
+        }
         beginNewSelection();
         markSuppressClick();
         setSelectionHandlesHidden(true);
@@ -1372,14 +1385,23 @@ export function usePdfSelection({
       if (target?.closest?.(".neo-pdf-link")) return;
       if (target?.closest?.(".neo-pdf-text-figure__button")) return;
       if (target?.closest?.("[data-reader-context-card]")) return;
-      const imageHit = findCachedPdfImageHitAtClientPoint(
-        viewer,
-        sessionRef.current,
-        event.clientX,
-        event.clientY,
-      );
       if (openImageRef?.current && sessionRef.current) {
         event.preventDefault();
+        if (
+          getPdfWordRangeAtPoint(
+            registry,
+            event.clientX,
+            event.clientY,
+          )
+        ) {
+          return;
+        }
+        const imageHit = findCachedPdfImageHitAtClientPoint(
+          viewer,
+          sessionRef.current,
+          event.clientX,
+          event.clientY,
+        );
         const activeSession = sessionRef.current;
         if (imageHit) {
           void resolvePdfImageUrlForHit(activeSession, imageHit).then((url) => {

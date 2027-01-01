@@ -2,7 +2,7 @@ import localforage from "localforage";
 import type { PdfPageImage } from "./pdfSession";
 import type { PdfPageTextModel } from "./pdfText";
 
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 3;
 const MAX_MEMORY_BOOKS = 3;
 const KEY_PREFIX = `lytreader-pdf-extracted-v${CACHE_VERSION}`;
 
