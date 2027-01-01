@@ -1,5 +1,5 @@
 import localforage from "localforage";
-import type { ShelfTheme } from "../theme";
+import { normalizeShelfTheme } from "../theme";
 import {
   HIGHLIGHT_COLOR_ORDER_KEY,
   normalizeHighlightColorOrder,
@@ -37,16 +37,20 @@ export const applyMergedStateLocally = (
   runSerializedForSyncApply(async () => {
     const [
       freshMeta,
-      freshTheme,
+      rawFreshTheme,
       freshHighlightColorOrderRaw,
       existingKeysList,
     ] = await Promise.all([
       getSyncMeta(),
-      localforage.getItem<ShelfTheme>("reader-theme"),
+      localforage.getItem<unknown>("reader-theme"),
       localforage.getItem(HIGHLIGHT_COLOR_ORDER_KEY),
       localforage.keys(),
     ]);
     const existingKeys = new Set(existingKeysList);
+    const freshTheme = normalizeShelfTheme(rawFreshTheme);
+    if (freshTheme && rawFreshTheme !== freshTheme) {
+      await localforage.setItem("reader-theme", freshTheme);
+    }
 
     const newMeta: LocalSyncMeta = {
       bookAddedAt: {},
@@ -64,15 +68,18 @@ export const applyMergedStateLocally = (
       bookUpdates: {},
     };
 
-    if (merged.settings.theme) {
-      const mergedThemeTs = merged.settings.theme.updatedAt ?? 0;
+    const mergedTheme = normalizeShelfTheme(merged.settings.theme?.value);
+    if (mergedTheme) {
+      const mergedThemeTs = merged.settings.theme?.updatedAt ?? 0;
       if (freshMeta.themeUpdatedAt > mergedThemeTs) {
         newMeta.themeUpdatedAt = freshMeta.themeUpdatedAt;
       } else {
         newMeta.themeUpdatedAt = mergedThemeTs;
-        if (merged.settings.theme.value !== freshTheme) {
-          await localforage.setItem("reader-theme", merged.settings.theme.value);
-          appliedChanges.theme = merged.settings.theme.value;
+        if (mergedTheme !== freshTheme || rawFreshTheme !== mergedTheme) {
+          await localforage.setItem("reader-theme", mergedTheme);
+          if (rawFreshTheme !== mergedTheme) {
+            appliedChanges.theme = mergedTheme;
+          }
         }
       }
     }

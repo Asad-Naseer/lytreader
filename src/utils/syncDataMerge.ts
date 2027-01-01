@@ -1,6 +1,6 @@
 import localforage from "localforage";
 import type { BookSummary } from "../App";
-import { isShelfTheme, type ShelfTheme } from "../theme";
+import { normalizeShelfTheme, type ShelfTheme } from "../theme";
 import {
   HIGHLIGHT_COLOR_ORDER_KEY,
   normalizeHighlightColorOrder,
@@ -128,8 +128,8 @@ export const buildLocalCloudData = async (): Promise<{
             localStats[key.slice("stats-".length)] = normalizeStatsList(stats);
           }
         } else if (key === "reader-theme") {
-          const th = await localforage.getItem<ShelfTheme>(key);
-          if (isShelfTheme(th)) localTheme = th;
+          const th = await localforage.getItem<unknown>(key);
+          localTheme = normalizeShelfTheme(th);
         } else if (key === HIGHLIGHT_COLOR_ORDER_KEY) {
           const order = await localforage.getItem(key);
           if (Array.isArray(order)) {
@@ -337,6 +337,19 @@ export const mergeDailyStats = (
   return normalizeStatsList(merged);
 };
 
+const normalizeThemeSetting = (
+  setting: SyncSettings["theme"] | undefined,
+): SyncSettings["theme"] => {
+  if (!setting) return undefined;
+  const value = normalizeShelfTheme(setting.value);
+  if (!value) return undefined;
+  return {
+    value,
+    updatedAt:
+      typeof setting.updatedAt === "number" ? setting.updatedAt : 0,
+  };
+};
+
 export const mergeCloudData = (
   local: CloudData,
   remote: CloudData | null,
@@ -345,15 +358,18 @@ export const mergeCloudData = (
 
   const settings: SyncSettings = {};
 
-  if (local.settings.theme || remote.settings?.theme) {
-    const l = local.settings.theme;
-    const r = remote.settings?.theme;
-    if (!l) {
-      settings.theme = r;
-    } else if (!r) {
-      settings.theme = l;
+  const localThemeSetting = normalizeThemeSetting(local.settings.theme);
+  const remoteThemeSetting = normalizeThemeSetting(remote.settings?.theme);
+  if (localThemeSetting || remoteThemeSetting) {
+    if (!localThemeSetting) {
+      settings.theme = remoteThemeSetting;
+    } else if (!remoteThemeSetting) {
+      settings.theme = localThemeSetting;
     } else {
-      settings.theme = l.updatedAt > r.updatedAt ? l : r;
+      settings.theme =
+        localThemeSetting.updatedAt > remoteThemeSetting.updatedAt
+          ? localThemeSetting
+          : remoteThemeSetting;
     }
   }
   if (

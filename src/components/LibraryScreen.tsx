@@ -5,6 +5,8 @@ import type { AppUpdaterController } from "../platform/useAppUpdater";
 import type { ShelfTheme } from "../theme";
 import type { WebInstallTarget } from "../utils/webInstall";
 import ThemeParticles from "./ThemeParticles";
+import ThemeBloodSpace from "./ThemeBloodSpace";
+import ThemeBloodMass from "./ThemeBloodMass";
 import Navigation from "./Navigation";
 import Shelf from "./Shelf";
 import SyncToast, { type SyncToastState } from "./SyncToast";
@@ -64,7 +66,7 @@ export default function LibraryScreen({
 }: LibraryScreenProps) {
   return (
     <div
-      className={`theme-${theme} neo-app min-h-screen flex flex-col transition-colors duration-200`}
+      className={`theme-${theme} neo-app relative isolate min-h-screen flex flex-col transition-colors duration-200`}
       style={{
         paddingTop: "env(safe-area-inset-top)",
         paddingBottom: "var(--neo-safe-bottom)",
@@ -72,7 +74,9 @@ export default function LibraryScreen({
         paddingRight: "env(safe-area-inset-right)",
       }}
     >
+      <ThemeBloodSpace theme={theme} />
       <ThemeParticles theme={theme} />
+      <ThemeBloodMass theme={theme} />
       <Navigation
         setBooks={setBooks}
         pinnedIds={pinnedIds}

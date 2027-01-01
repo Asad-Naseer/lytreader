@@ -1,10 +1,18 @@
-export type HighlightColor = "blue" | "yellow" | "orange" | "pink";
+export type HighlightColor =
+  | "blue"
+  | "yellow"
+  | "orange"
+  | "pink"
+  | "green"
+  | "red";
 
 export const DEFAULT_HIGHLIGHT_COLORS: readonly HighlightColor[] = [
   "blue",
   "yellow",
   "orange",
   "pink",
+  "green",
+  "red",
 ];
 
 export const HIGHLIGHT_COLOR_ORDER_KEY = "reader-highlight-color-order";
@@ -44,13 +52,27 @@ export const HIGHLIGHT_COLOR_CONFIG: Record<
     dotClass: "bg-pink-500",
     streakClass: "bg-pink-500",
   },
+  green: {
+    label: "Green",
+    fill: "#22c55e",
+    dotClass: "bg-green-500",
+    streakClass: "bg-green-500",
+  },
+  red: {
+    label: "Red",
+    fill: "#ef4444",
+    dotClass: "bg-red-500",
+    streakClass: "bg-red-500",
+  },
 };
 
 export const isHighlightColor = (value: unknown): value is HighlightColor =>
   value === "blue" ||
   value === "yellow" ||
   value === "orange" ||
-  value === "pink";
+  value === "pink" ||
+  value === "green" ||
+  value === "red";
 
 export const normalizeHighlightColor = (color: unknown): HighlightColor =>
   isHighlightColor(color) ? color : "blue";

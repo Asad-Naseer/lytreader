@@ -337,7 +337,7 @@ function Navigation({
       />
 
       {/* TOP NAVIGATION BAR */}
-      <header className="px-3 pt-3 pb-1 sm:px-5 sm:pt-4">
+      <header className="relative z-10 px-3 pt-3 pb-1 sm:px-5 sm:pt-4">
         <nav className="neo-panel h-16 px-2.5 sm:px-4 flex items-center justify-between gap-2 sm:gap-3">
           {/* Left: Menu Button & Library Label */}
           <div className="flex items-center gap-2.5 shrink-0 min-w-0">

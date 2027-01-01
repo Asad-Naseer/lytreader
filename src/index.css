@@ -340,6 +340,39 @@ html.app-android {
   --neo-overlay: rgba(17, 17, 27, 0.72);
 }
 
+.theme-blood-dark {
+  color-scheme: dark;
+  --neo-bg: #030303;
+  --neo-bg-dots: rgba(255, 64, 87, 0.12);
+  --neo-surface: #141213;
+  --neo-surface-2: #201a1c;
+  --neo-surface-3: #2e2225;
+  --neo-ink: #f6ede9;
+  --neo-muted: #b6a3a5;
+  --neo-border: #ff4057;
+  --neo-shadow: transparent;
+  --neo-accent: #dc1f3a;
+  --neo-accent-hover: #c81935;
+  --neo-accent-ink: #fff8f5;
+  --neo-info: #8ab4ff;
+  --neo-info-hover: #a3c5ff;
+  --neo-info-ink: #0b1424;
+  --neo-info-soft: #1b2940;
+  --neo-info-soft-ink: #c7dcff;
+  --neo-danger: #ff6b7a;
+  --neo-danger-hover: #ff8592;
+  --neo-danger-ink: #24070d;
+  --neo-danger-soft: #42171e;
+  --neo-danger-soft-ink: #ffc3ca;
+  --neo-success: #7bd88f;
+  --neo-success-hover: #92e3a3;
+  --neo-success-ink: #0c2413;
+  --neo-success-soft: #173522;
+  --neo-success-soft-ink: #b9f0c5;
+  --neo-reader-bg: #0e0c0d;
+  --neo-overlay: rgba(0, 0, 0, 0.78);
+}
+
 html,
 body {
   margin: 0;
@@ -382,6 +415,44 @@ select {
   background-color: var(--neo-bg);
   background-image: radial-gradient(var(--neo-bg-dots) 1.25px, transparent 1.25px);
   background-size: 20px 20px;
+}
+
+.theme-blood-dark.neo-app {
+  background-color: var(--neo-bg);
+  background-image: none;
+}
+
+.neo-space-backdrop {
+  background:
+    radial-gradient(100% 100% at 50% 50%, transparent 52%, rgba(0, 0, 0, 0.5) 100%),
+    linear-gradient(180deg, #050505 0%, #030303 48%, #010101 100%);
+}
+
+.neo-space-star {
+  position: absolute;
+  border-radius: 999px;
+}
+
+.neo-space-star--twinkle {
+  animation-name: neo-space-twinkle;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+}
+
+@keyframes neo-space-twinkle {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .neo-space-star--twinkle {
+    animation: none;
+  }
 }
 
 .neo-reader-paper {
@@ -1166,7 +1237,7 @@ html:not(.using-touch) .neo-lift:hover {
   box-shadow: 2px 2px 0 0 var(--neo-shadow);
 }
 
-:is(.theme-dark, .theme-soft-dark, .theme-sakura-dark, .theme-christmas-dark, .theme-catppuccin-mocha) .neo-empty-icon {
+:is(.theme-dark, .theme-soft-dark, .theme-sakura-dark, .theme-christmas-dark, .theme-catppuccin-mocha, .theme-blood-dark) .neo-empty-icon {
   background-color: var(--neo-surface-2);
   color: var(--neo-ink);
 }
@@ -1243,27 +1314,27 @@ body::-webkit-scrollbar {
   }
 }
 
-html:not(.using-touch) :is(.theme-dark, .theme-soft-dark, .theme-sakura-dark, .theme-christmas-dark, .theme-catppuccin-mocha) .neo-btn:hover:not(:disabled) {
+html:not(.using-touch) :is(.theme-dark, .theme-soft-dark, .theme-sakura-dark, .theme-christmas-dark, .theme-catppuccin-mocha, .theme-blood-dark) .neo-btn:hover:not(:disabled) {
   transform: translate(-2px, -2px) scale(1.03);
 }
 
-:is(.theme-dark, .theme-soft-dark, .theme-sakura-dark, .theme-christmas-dark, .theme-catppuccin-mocha) .neo-btn:active:not(:disabled) {
+:is(.theme-dark, .theme-soft-dark, .theme-sakura-dark, .theme-christmas-dark, .theme-catppuccin-mocha, .theme-blood-dark) .neo-btn:active:not(:disabled) {
   transform: translate(2px, 2px) scale(0.985);
 }
 
-html:not(.using-touch) :is(.theme-dark, .theme-soft-dark, .theme-sakura-dark, .theme-christmas-dark, .theme-catppuccin-mocha) .group:hover .neo-book-card {
+html:not(.using-touch) :is(.theme-dark, .theme-soft-dark, .theme-sakura-dark, .theme-christmas-dark, .theme-catppuccin-mocha, .theme-blood-dark) .group:hover .neo-book-card {
   transform: translate(-3px, -3px) scale(1.02);
 }
 
-html:not(.using-touch) :is(.theme-dark, .theme-soft-dark, .theme-sakura-dark, .theme-christmas-dark, .theme-catppuccin-mocha) .neo-lift:hover {
+html:not(.using-touch) :is(.theme-dark, .theme-soft-dark, .theme-sakura-dark, .theme-christmas-dark, .theme-catppuccin-mocha, .theme-blood-dark) .neo-lift:hover {
   transform: translate(-3px, -3px) scale(1.02);
 }
 
-:is(.theme-dark, .theme-soft-dark, .theme-sakura-dark, .theme-christmas-dark, .theme-catppuccin-mocha) .neo-lift:active {
+:is(.theme-dark, .theme-soft-dark, .theme-sakura-dark, .theme-christmas-dark, .theme-catppuccin-mocha, .theme-blood-dark) .neo-lift:active {
   transform: translate(1px, 1px) scale(0.99);
 }
 
-html:not(.using-touch) :is(.theme-dark, .theme-soft-dark, .theme-sakura-dark, .theme-christmas-dark, .theme-catppuccin-mocha) .neo-menu-item:hover {
+html:not(.using-touch) :is(.theme-dark, .theme-soft-dark, .theme-sakura-dark, .theme-christmas-dark, .theme-catppuccin-mocha, .theme-blood-dark) .neo-menu-item:hover {
   transform: translate(-1px, -1px) scale(1.02);
 }
 

@@ -90,6 +90,7 @@ const DARK_SHELF_THEMES = new Set([
   "sakura-dark",
   "christmas-dark",
   "catppuccin-mocha",
+  "blood-dark",
 ]);
 const SHELF_THEME_BROWSER_BACKGROUNDS = {
   light: "#fbf5e6",
@@ -101,6 +102,7 @@ const SHELF_THEME_BROWSER_BACKGROUNDS = {
   "christmas-dark": "#142019",
   "catppuccin-latte": "#eff1f5",
   "catppuccin-mocha": "#1e1e2e",
+  "blood-dark": "#0e0c0d",
 };
 const isShelfTheme = (theme) =>
   typeof theme === "string" &&

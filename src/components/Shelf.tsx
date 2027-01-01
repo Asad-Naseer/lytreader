@@ -106,7 +106,7 @@ function Shelf({
 
   if (totalBooksCount === 0) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center p-6 text-center select-none">
+      <div className="relative z-10 flex-1 flex flex-col items-center justify-center p-6 text-center select-none">
         <div className="neo-panel p-6 sm:p-8 w-full max-w-md flex flex-col items-center">
           <div className="neo-empty-icon w-16 h-16 rounded-neo border-2 border-neo-border bg-neo-accent text-neo-accent-ink shadow-[3px_3px_0_0_var(--neo-shadow)] flex items-center justify-center mb-4">
             <svg
@@ -133,7 +133,7 @@ function Shelf({
 
   if (books.length === 0) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center p-6 text-center select-none">
+      <div className="relative z-10 flex-1 flex flex-col items-center justify-center p-6 text-center select-none">
         <div className="neo-panel px-5 py-4 max-w-md text-sm font-bold">
           No books found for "{searchQuery.trim()}"
         </div>
@@ -152,7 +152,7 @@ function Shelf({
 
   return (
     <>
-      <main className="flex-1 p-3 sm:p-5">
+      <main className="relative z-10 flex-1 p-3 sm:p-5">
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-6">
           {books.map((book) => {
             const isPinned = pinnedIds.has(book.id);

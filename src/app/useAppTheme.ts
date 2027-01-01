@@ -4,7 +4,7 @@ import {
   getToggledLightDarkTheme,
   isDarkShelfTheme,
   isLightShelfTheme,
-  isShelfTheme,
+  normalizeShelfTheme,
   type DarkShelfTheme,
   type LightShelfTheme,
   type ShelfTheme,
@@ -52,20 +52,24 @@ export function useAppTheme() {
 
     if (!isActive()) return;
 
-    const validTheme = isShelfTheme(savedTheme)
-      ? savedTheme
-      : isShelfTheme(legacyShelfTheme)
-        ? legacyShelfTheme
-        : null;
+    const validTheme =
+      normalizeShelfTheme(savedTheme) ??
+      normalizeShelfTheme(legacyShelfTheme);
     const resolvedLight: LightShelfTheme = isLightShelfTheme(savedLightTheme)
       ? savedLightTheme
       : validTheme && isLightShelfTheme(validTheme)
         ? validTheme
         : "light";
-    const resolvedDark: DarkShelfTheme = isDarkShelfTheme(savedDarkTheme)
-      ? savedDarkTheme
-      : isDarkShelfTheme(savedLegacyDarkTheme)
-        ? savedLegacyDarkTheme
+    const normalizedSavedDarkTheme = normalizeShelfTheme(savedDarkTheme);
+    const normalizedLegacyDarkTheme = normalizeShelfTheme(
+      savedLegacyDarkTheme,
+    );
+    const resolvedDark: DarkShelfTheme = isDarkShelfTheme(
+      normalizedSavedDarkTheme,
+    )
+      ? normalizedSavedDarkTheme
+      : isDarkShelfTheme(normalizedLegacyDarkTheme)
+        ? normalizedLegacyDarkTheme
         : validTheme && isDarkShelfTheme(validTheme)
           ? validTheme
           : "dark";

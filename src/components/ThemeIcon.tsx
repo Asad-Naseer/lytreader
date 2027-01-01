@@ -74,6 +74,27 @@ export default function ThemeIcon({
     );
   }
 
+  if (theme === "blood-dark") {
+    return (
+      <svg
+        className={className}
+        viewBox="0 0 24 24"
+        fill="currentColor"
+        stroke="none"
+      >
+        <path d="M12 2.4c-.32 0-.62.15-.82.4C9.7 4.87 4.4 11.3 4.4 15.2a7.6 7.6 0 0 0 15.2 0c0-3.9-5.3-10.33-6.78-12.4a1.02 1.02 0 0 0-.82-.4Z" />
+        <path
+          d="M8.6 14.2c.08 1.58 1.02 2.91 2.45 3.55"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeLinecap="round"
+          opacity="0.55"
+        />
+      </svg>
+    );
+  }
+
   if (theme === "catppuccin-latte" || theme === "catppuccin-mocha") {
     return (
       <svg

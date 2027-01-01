@@ -11,6 +11,7 @@ export const DARK_THEME_OPTIONS = [
   "sakura-dark",
   "christmas-dark",
   "catppuccin-mocha",
+  "blood-dark",
 ] as const;
 
 export type LightShelfTheme = (typeof LIGHT_THEME_OPTIONS)[number];
@@ -27,6 +28,19 @@ export const isDarkShelfTheme = (value: unknown): value is DarkShelfTheme =>
 
 export const isShelfTheme = (value: unknown): value is ShelfTheme =>
   isLightShelfTheme(value) || isDarkShelfTheme(value);
+
+const LEGACY_SHELF_THEME_ALIASES: Record<string, ShelfTheme> = {
+  "blood-light": "blood-dark",
+};
+
+/** Resolves current and retired theme ids (e.g. saved/synced Blood Light) to a valid theme. */
+export const normalizeShelfTheme = (value: unknown): ShelfTheme | null => {
+  if (isShelfTheme(value)) return value;
+  if (typeof value === "string" && value in LEGACY_SHELF_THEME_ALIASES) {
+    return LEGACY_SHELF_THEME_ALIASES[value];
+  }
+  return null;
+};
 
 export const normalizeLightShelfTheme = (
   value: unknown,
@@ -54,6 +68,7 @@ export const SHELF_THEME_LABELS: Record<ShelfTheme, string> = {
   "christmas-dark": "Christmas Dark",
   "catppuccin-latte": "Catppuccin Latte",
   "catppuccin-mocha": "Catppuccin Mocha",
+  "blood-dark": "Blood Dark",
 };
 
 export const getShelfThemeLabel = (theme: ShelfTheme): string =>
@@ -95,6 +110,7 @@ export const LIBRARY_THEME_BACKGROUNDS: Record<ShelfTheme, string> = {
   "christmas-dark": "#0f1f18",
   "catppuccin-latte": "#eff1f5",
   "catppuccin-mocha": "#181825",
+  "blood-dark": "#030303",
 };
 
 export const READER_SELECTION_COLORS: Record<
@@ -110,6 +126,7 @@ export const READER_SELECTION_COLORS: Record<
   "christmas-dark": { accent: "#3fa86e", ink: "#07150e" },
   "catppuccin-latte": { accent: "#8839ef", ink: "#f7f8ff" },
   "catppuccin-mocha": { accent: "#b4befe", ink: "#11111b" },
+  "blood-dark": { accent: "#dc1f3a", ink: "#fff8f5" },
 };
 
 export const READ_ALOUD_HIGHLIGHT_COLORS: Record<
@@ -151,6 +168,10 @@ export const READ_ALOUD_HIGHLIGHT_COLORS: Record<
   "catppuccin-mocha": {
     background: "rgba(180, 190, 254, 0.24)",
     border: "rgba(180, 190, 254, 0.78)",
+  },
+  "blood-dark": {
+    background: "rgba(255, 64, 87, 0.24)",
+    border: "rgba(255, 64, 87, 0.84)",
   },
 };
 
@@ -216,6 +237,13 @@ export const READER_THEME_COLORS: Record<ShelfTheme, ReaderThemeColors> = {
     bg: "#1e1e2e",
     bgRgb: { r: 30, g: 30, b: 46 },
     fg: "#cdd6f4",
+    minContrast: 4.5,
+  },
+  "blood-dark": {
+    isLight: false,
+    bg: "#0e0c0d",
+    bgRgb: { r: 14, g: 12, b: 13 },
+    fg: "#f4eae5",
     minContrast: 4.5,
   },
 };

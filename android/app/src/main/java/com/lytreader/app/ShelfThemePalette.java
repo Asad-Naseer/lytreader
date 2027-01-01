@@ -36,6 +36,8 @@ public final class ShelfThemePalette {
                 return Color.parseColor("#eff1f5");
             case "catppuccin-mocha":
                 return Color.parseColor("#1e1e2e");
+            case "blood-dark":
+                return Color.parseColor("#0e0c0d");
             default:
                 return Color.parseColor("#1c1c1c");
         }
@@ -63,6 +65,8 @@ public final class ShelfThemePalette {
                 return Color.parseColor("#eff1f5");
             case "catppuccin-mocha":
                 return Color.parseColor("#181825");
+            case "blood-dark":
+                return Color.parseColor("#030303");
             default:
                 return Color.parseColor("#121212");
         }
@@ -90,6 +94,8 @@ public final class ShelfThemePalette {
                 return Color.parseColor("#f7f8fc");
             case "catppuccin-mocha":
                 return Color.parseColor("#1e1e2e");
+            case "blood-dark":
+                return Color.parseColor("#141213");
             default:
                 return Color.parseColor("#1e1e1e");
         }
@@ -118,6 +124,8 @@ public final class ShelfThemePalette {
                 return Color.parseColor("#4c4f69");
             case "catppuccin-mocha":
                 return Color.parseColor("#cdd6f4");
+            case "blood-dark":
+                return Color.parseColor("#f6ede9");
             default:
                 return Color.parseColor("#fff7e6");
         }
@@ -146,6 +154,8 @@ public final class ShelfThemePalette {
                 return Color.parseColor("#4c4f69");
             case "catppuccin-mocha":
                 return Color.parseColor("#cdd6f4");
+            case "blood-dark":
+                return Color.parseColor("#ff4057");
             default:
                 return Color.parseColor("#fff7e6");
         }
@@ -162,10 +172,16 @@ public final class ShelfThemePalette {
         if ("christmas-dark".equals(theme)) {
             return Color.parseColor("#d93a40");
         }
+        if ("blood-dark".equals(theme)) {
+            return Color.parseColor("#ff6b7a");
+        }
         return Color.parseColor("#dc2626");
     }
 
     public static int dangerInkColor(String theme) {
+        if ("blood-dark".equals(theme)) {
+            return Color.parseColor("#24070d");
+        }
         if ("dark".equals(theme)) {
             return Color.parseColor("#fff7e6");
         }

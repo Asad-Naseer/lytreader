@@ -10,7 +10,7 @@ import {
 import "./App.css";
 import localforage from "localforage";
 import { showAppConfirm } from "./utils/appDialog";
-import { isShelfTheme, type ShelfTheme } from "./theme";
+import { normalizeShelfTheme, type ShelfTheme } from "./theme";
 export type { ShelfTheme } from "./theme";
 import { useAppUpdater } from "./platform/useAppUpdater";
 import {
@@ -302,8 +302,11 @@ function App() {
       setPinnedIds(pinned);
       setBookStats(stats);
 
-      if (isShelfTheme(result.appliedChanges.theme)) {
-        applySyncedTheme(result.appliedChanges.theme);
+      const syncedTheme = normalizeShelfTheme(
+        result.appliedChanges.theme,
+      );
+      if (syncedTheme) {
+        applySyncedTheme(syncedTheme);
       }
       if (result.appliedChanges.highlightColorOrder) {
         applySyncedHighlightColorOrder(
