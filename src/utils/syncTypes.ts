@@ -123,6 +123,7 @@ export interface SyncResult {
   downloadedBooks: BookSummary[];
   deletedFromCloudCount: number;
   deletedBookIds: string[];
+  failedBookIds: string[];
   metadataChanged: boolean;
   appliedChanges: SyncAppliedChanges;
 }

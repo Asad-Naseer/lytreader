@@ -286,7 +286,14 @@ function App() {
     });
 
     try {
-      const result = await syncWithDropbox();
+      const result = await syncWithDropbox({
+        onBookDownloaded: (book) => {
+          setBooks((prev) => {
+            if (prev.some((existing) => existing.id === book.id)) return prev;
+            return [...prev, book];
+          });
+        },
+      });
       const [{ timestamps, pinnedIds: pinned }, stats] = await Promise.all([
         getLibraryOrderMeta(),
         getAllBookDailyStats(),
@@ -397,16 +404,21 @@ function App() {
       if (result.metadataChanged) {
         parts.push("progress & highlights synced");
       }
+      if (result.failedBookIds.length > 0) {
+        parts.push(`${result.failedBookIds.length} failed to download`);
+      }
 
+      const hasFailures = result.failedBookIds.length > 0;
       showToast(
         {
-          status: "success",
-          message:
-            parts.length > 0
+          status: hasFailures ? "error" : "success",
+          message: hasFailures
+            ? `Sync incomplete — ${parts.join(", ")}`
+            : parts.length > 0
               ? `Synced — ${parts.join(", ")}`
               : "Sync complete — already up to date",
         },
-        4000,
+        hasFailures ? 6000 : 4000,
       );
     } catch (error) {
       if (error instanceof DropboxAuthError) {

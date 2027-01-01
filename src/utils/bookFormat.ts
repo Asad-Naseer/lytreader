@@ -32,3 +32,30 @@ export const getBookMimeType = (format: BookFormat): string =>
 
 export const isSupportedBookFilename = (name: string): boolean =>
   /\.(?:epub|pdf)$/i.test(name);
+
+export const sniffBookFormat = (
+  data: ArrayBuffer | Uint8Array | null | undefined,
+): BookFormat | null => {
+  if (!data) return null;
+  const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+  if (
+    bytes.length >= 5 &&
+    bytes[0] === 0x25 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x44 &&
+    bytes[3] === 0x46 &&
+    bytes[4] === 0x2d
+  ) {
+    return "pdf";
+  }
+  if (
+    bytes.length >= 4 &&
+    bytes[0] === 0x50 &&
+    bytes[1] === 0x4b &&
+    (bytes[2] === 0x03 || bytes[2] === 0x05 || bytes[2] === 0x07) &&
+    (bytes[3] === 0x04 || bytes[3] === 0x06 || bytes[3] === 0x08)
+  ) {
+    return "epub";
+  }
+  return null;
+};

@@ -25,6 +25,7 @@ import {
   collectHtmlImageCandidates,
   tryExtractFromMatch,
 } from "./coverImage";
+import { sniffBookFormat } from "./bookFormat";
 
 export { isValidImageDataUrl } from "./coverZip";
 
@@ -694,12 +695,39 @@ const extractViaEpubJsFallback = async (
   }
 };
 
+const EPUB_OPEN_TIMEOUT_MS = 8000;
+const EPUB_COVER_TIMEOUT_MS = 8000;
+const EPUB_METADATA_TIMEOUT_MS = 4000;
+
+const withTimeout = <T>(promise: Promise<T>, timeoutMs: number): Promise<T> =>
+  new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error("EPUB operation timed out")),
+      timeoutMs,
+    );
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+
 export const extractEpubDetails = async (
   arrayBuffer: ArrayBuffer,
   fallbackName: string,
   skipMetadata = false,
 ): Promise<{ cover: string; title: string }> => {
   const safeBuffer = toArrayBuffer(arrayBuffer);
+  // epub.js can leave its `opened` promise pending forever when given
+  // non-ZIP data (for example a PDF uploaded as .epub); reject early.
+  if (sniffBookFormat(safeBuffer) !== "epub") {
+    return { cover: "", title: fallbackName };
+  }
   const { default: ePub } = await import("epubjs");
   const epubBook = ePub(safeBuffer) as unknown as EpubBookInternal;
   let cover = "";
@@ -708,7 +736,7 @@ export const extractEpubDetails = async (
   try {
     let openedOk = false;
     try {
-      await epubBook.opened;
+      await withTimeout(epubBook.opened, EPUB_OPEN_TIMEOUT_MS);
       openedOk = true;
     } catch {
       openedOk = false;
@@ -716,15 +744,24 @@ export const extractEpubDetails = async (
 
     const zip = epubBook.archive?.zip;
     if (zip?.files) {
-      cover = await extractCoverFromZip(zip).catch(() => "");
+      cover = await withTimeout(
+        extractCoverFromZip(zip),
+        EPUB_COVER_TIMEOUT_MS,
+      ).catch(() => "");
     }
 
     if (openedOk) {
       if (!cover) {
-        cover = await extractViaEpubJsFallback(epubBook).catch(() => "");
+        cover = await withTimeout(
+          extractViaEpubJsFallback(epubBook),
+          EPUB_COVER_TIMEOUT_MS,
+        ).catch(() => "");
       }
       if (!skipMetadata) {
-        const metadata = await epubBook.loaded.metadata.catch(() => null);
+        const metadata = await withTimeout(
+          epubBook.loaded.metadata,
+          EPUB_METADATA_TIMEOUT_MS,
+        ).catch(() => null);
         if (metadata?.title) {
           title = metadata.title;
         }
