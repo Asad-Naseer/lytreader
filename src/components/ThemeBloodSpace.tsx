@@ -28,7 +28,7 @@ const createStars = (): SpaceStar[] => {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 
-  return Array.from({ length: 420 }, (_, id) => {
+  return Array.from({ length: 1680 }, (_, id) => {
     const depth = rand();
     const bright = depth > 0.955;
     const mid = depth > 0.62;

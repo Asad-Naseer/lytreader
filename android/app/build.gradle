@@ -23,8 +23,8 @@ android {
     defaultConfig {
         applicationId "com.lytreader.app"
         minSdkVersion rootProject.ext.minSdkVersion
-        versionCode 51
-        versionName "1.3.30"
+        versionCode 56
+        versionName "1.3.35"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
