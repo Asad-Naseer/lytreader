@@ -260,7 +260,7 @@ vec3 plasmaInterior(
 
 void main() {
   vec2 p2 = (gl_FragCoord.xy - 0.5 * uResolution) / uRadiusPx;
-  if (dot(p2, p2) > 4.75) discard;
+  if (dot(p2, p2) > 1.3225) discard;
 
   float localScale = max(blobRadius(atan(p2.y, p2.x)), 0.004);
   float dScene = sceneShape(p2);
@@ -368,11 +368,14 @@ void main() {
 }
 `;
 
-const MASS_EXTENT = 2.2;
+// Blob radius peaks at ~1.08; 1.15 leaves margin for antialiased edges while
+// cutting rasterized fragments by ~3.6x versus the old 2.2 extent.
+const MASS_EXTENT = 1.15;
+const COARSE_FRAME_INTERVAL_MS = 1000 / 30;
 
-const effectivePixelRatio = (): number => {
+const effectivePixelRatio = (coarsePointer: boolean): number => {
   const dpr = window.devicePixelRatio || 1;
-  const cap = window.matchMedia("(pointer: coarse)").matches ? 1.2 : 1.35;
+  const cap = coarsePointer ? 1.2 : 1.35;
   return Math.min(cap, Math.max(1, dpr));
 };
 
@@ -431,11 +434,13 @@ export default function ThemeBloodMassScene() {
 
     let width = Math.max(1, window.innerWidth);
     let height = Math.max(1, window.innerHeight);
-    let pixelRatio = effectivePixelRatio();
+    const coarsePointerQuery = window.matchMedia("(pointer: coarse)");
+    let pixelRatio = effectivePixelRatio(coarsePointerQuery.matches);
     let canvasCssSize = 1;
     let baseRadiusCss = 1;
     let elapsed = 0;
     let lastTime = 0;
+    let lastDrawTime = 0;
     let rafId = 0;
     let running = false;
     let contextLost = false;
@@ -456,7 +461,7 @@ export default function ThemeBloodMassScene() {
     const syncLayout = () => {
       width = Math.max(1, window.innerWidth);
       height = Math.max(1, window.innerHeight);
-      pixelRatio = effectivePixelRatio();
+      pixelRatio = effectivePixelRatio(coarsePointerQuery.matches);
 
       const shortSide = Math.min(width, height);
       const baseDiameterPx = Math.min(510, shortSide * 0.42);
@@ -495,7 +500,13 @@ export default function ThemeBloodMassScene() {
       const dt = Math.min(0.05, Math.max(0, (now - lastTime) / 1000));
       lastTime = now;
       elapsed += dt;
-      updateScene(elapsed);
+      if (
+        !coarsePointerQuery.matches ||
+        now - lastDrawTime >= COARSE_FRAME_INTERVAL_MS - 1
+      ) {
+        lastDrawTime = now;
+        updateScene(elapsed);
+      }
       rafId = requestAnimationFrame(frame);
     };
 
@@ -510,6 +521,7 @@ export default function ThemeBloodMassScene() {
       }
       running = true;
       lastTime = performance.now();
+      lastDrawTime = 0;
       updateScene(elapsed);
       rafId = requestAnimationFrame(frame);
     };
@@ -526,7 +538,9 @@ export default function ThemeBloodMassScene() {
     const handleResize = () => {
       const nextWidth = Math.max(1, window.innerWidth);
       const nextHeight = Math.max(1, window.innerHeight);
-      const nextPixelRatio = effectivePixelRatio();
+      const nextPixelRatio = effectivePixelRatio(
+        coarsePointerQuery.matches,
+      );
       if (
         nextWidth === width &&
         nextHeight === height &&

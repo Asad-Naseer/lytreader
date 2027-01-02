@@ -428,33 +428,6 @@ select {
     linear-gradient(180deg, #050505 0%, #030303 48%, #010101 100%);
 }
 
-.neo-space-star {
-  position: absolute;
-  border-radius: 999px;
-}
-
-.neo-space-star--twinkle {
-  animation-name: neo-space-twinkle;
-  animation-timing-function: ease-in-out;
-  animation-iteration-count: infinite;
-}
-
-@keyframes neo-space-twinkle {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.35;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .neo-space-star--twinkle {
-    animation: none;
-  }
-}
-
 .neo-reader-paper {
   color: var(--neo-ink);
   background-color: var(--neo-reader-bg);
